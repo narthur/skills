@@ -25,6 +25,8 @@
 
 **Security findings never reach this rubric.** The security review's Stage-2 false-positive filter is their scorer (confidence 1-10 → score ×10), and its floor is higher than the loop's general band: **nothing below 80 is actioned** — no 50-79 ask band for security, because upstream's 8/10 threshold is most of what buys the low false-positive rate. Sub-80 security findings are not lost, though: Step 14 lists each one, since a wrongly-dropped security finding is otherwise invisible to a non-expert forever. `bucket.py` enforces this via `SECURITY_AGENTS` / `SECURITY_FLOOR`. Details: `references/security-review.md`.
 
+**Mutation findings (Step 4c) never reach this rubric either.** A surviving or uncovered mutant on a changed line is a measured fact, not a judgment, so it is not Haiku-scored: it enters `bucket.py` at `score: 80` with `agent: "mutation"`, `risk: "low"`, `always_ask: false`, `cost_recurrence: "once"`, `behavioral: false`. Its fix is a new or stronger test, which is low on all three Step 8a dimensions (a pure addition, test-only, binding nothing), so it routes to auto-fix. What keeps that honest is not the routing but the verify rerun: a mutation fix counts as applied only when the rerun shows that exact mutant `Killed`, and every mutant left unfixed is listed in the report. Details: `references/mutation-testing.md`.
+
 ## Step 8a — the three risk dimensions and the rules that override them
 
 A finding goes to **auto-fix** when all three are low-risk; otherwise **ask-user**.

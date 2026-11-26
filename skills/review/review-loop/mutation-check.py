@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""Opt-in, diff-scoped mutation testing for review-loop (SKILL.md Step 4c).
+
+A repo opts in by defining a root package.json script `test:mutation:changed`.
+Its contract:
+  - it takes an optional base ref as its only argument;
+  - it mutates the non-test source files changed since `git merge-base HEAD <base>`
+    (working tree, so uncommitted edits count);
+  - its last line of output is `MUTATION_REPORTS <json array>`, each element
+    {package, report, files}, where `report` is a Stryker
+    mutation-testing-report-schema JSON file;
+  - it exits 0 when Stryker ran, surviving mutants included, and non-zero only
+    when Stryker itself failed.
+
+  mutation-check.py run --base <ref> --out <prefix> [--repo <dir>] [--timeout <s>]
+  mutation-check.py verify --before <prefix>.json --ids <id,id,...> --out <prefix>
+  mutation-check.py --selftest
+
+`run` reads the root package.json. With no such script it prints
+{"status": "absent"} and runs nothing. Otherwise it runs the script with <base>,
+writes the output to <prefix>.log, and prints (and writes to <prefix>.json) a
+verdict:
+  status "ran"    -> findings[]: every Survived or NoCoverage mutant on a line the
+                     working tree changed since the merge-base, framed as a test gap.
+  status "failed" -> reason: a non-zero exit, a missing MUTATION_REPORTS line, or
+                     a report that cannot be read. This is a check that did NOT run;
+                     never read it as zero findings.
+Exit 0 for ran or absent, 1 for failed, 2 for usage errors.
+
+`verify` re-runs the script with the same base (Stryker's --incremental makes the
+rerun cheap) and reports, for each id from the earlier verdict, whether that exact
+mutant is now Killed. Only `killed` ids count as fixed. Exit 0 when the rerun ran
+(whatever it found), 1 when it failed, in which case no id is confirmed.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+SCRIPT = "test:mutation:changed"
+PREFIX = "MUTATION_REPORTS "
+# The statuses that mean "no test noticed this change". Timeout, CompileError,
+# RuntimeError and Ignored are not test gaps; Killed is the goal.
+GAP_STATUSES = ("Survived", "NoCoverage")
+DEFAULT_TIMEOUT = 1500
+
+
+def _git(repo, *args):
+    return subprocess.run(
+        ["git", "-c", "core.quotePath=false", *args],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout
+
+
+def toplevel(repo):
+    return _git(repo, "rev-parse", "--show-toplevel").strip()
+
+
+def detect(root):
+    """The command that runs the opt-in script, or None when the repo has not opted in."""
+    pj = os.path.join(root, "package.json")
+    try:
+        with open(pj) as fh:
+            pkg = json.load(fh)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        # An unreadable manifest cannot say whether the repo opted in; treat it as
+        # not opted in rather than guess, and let the repo's own tooling complain.
+        return None
+    scripts = pkg.get("scripts") if isinstance(pkg, dict) else None
+    if not isinstance(scripts, dict) or SCRIPT not in scripts:
+        return None
+    pm = str(pkg.get("packageManager") or "").split("@")[0]
+    if not pm:
+        for lock, name in (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"),
+                           ("bun.lockb", "bun"), ("bun.lock", "bun")):
+            if os.path.exists(os.path.join(root, lock)):
+                pm = name
+                break
+    if pm in ("pnpm", "yarn", "bun"):
+        return [pm, "run", SCRIPT]
+    # npm passes arguments to the script only after `--`.
+    return ["npm", "run", SCRIPT, "--"]
+
+
+def parse_reports_line(text):
+    """The MUTATION_REPORTS array from the script's output, or raise ValueError."""
+    line = None
+    for raw in text.splitlines():
+        if raw.startswith(PREFIX):
+            line = raw[len(PREFIX):]
+    if line is None:
+        raise ValueError(f"no `{PREFIX.strip()}` line in the script's output")
+    try:
+        reports = json.loads(line)
+    except ValueError as e:
+        raise ValueError(f"`{PREFIX.strip()}` line is not JSON: {e}") from None
+    if not isinstance(reports, list) or not all(
+        isinstance(r, dict) and isinstance(r.get("report"), str) for r in reports
+    ):
+        raise ValueError(f"`{PREFIX.strip()}` is not a list of {{package, report, files}}")
+    return reports
+
+
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def changed_lines(diff_text):
+    """{repo-relative path: set of new-side line numbers} from a `git diff -U0`."""
+    out, path = {}, None
+    for line in diff_text.splitlines():
+        if line.startswith("+++ "):
+            target = line[4:]
+            path = None if target == "/dev/null" else target[2:] if target.startswith("b/") else target
+            continue
+        m = HUNK.match(line)
+        if m and path is not None:
+            start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+            out.setdefault(path, set()).update(range(start, start + count))
+    return out
+
+
+def branch_changes(root, base):
+    mb = _git(root, "merge-base", "HEAD", base).strip()
+    diff = _git(root, "diff", "-U0", "--no-color", "--no-ext-diff", mb, "--")
+    return mb, changed_lines(diff)
+
+
+def mutant_lines(m):
+    """The lines a mutant spans. End is exclusive, so an end at column 1 stops a line short."""
+    loc = m["location"]
+    first, last = loc["start"]["line"], loc["end"]["line"]
+    if last > first and loc["end"].get("column", 1) <= 1:
+        last -= 1
+    return range(first, last + 1)
+
+
+def snippet(source, loc, limit=60):
+    """The original text a mutant replaced, collapsed to one short line."""
+    if not isinstance(source, str):
+        return None
+    lines = source.split("\n")
+    (sl, sc), (el, ec) = (loc["start"]["line"], loc["start"]["column"]), (loc["end"]["line"], loc["end"]["column"])
+    if sl < 1 or el > len(lines):
+        return None
+    if sl == el:
+        text = lines[sl - 1][sc - 1:ec - 1]
+    else:
+        text = "\n".join([lines[sl - 1][sc - 1:], *lines[sl:el - 1], lines[el - 1][:ec - 1]])
+    return short(text, limit)
+
+
+def short(text, limit=60):
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def mutant_key(path, m):
+    loc = m["location"]
+    return "|".join([
+        path, m.get("mutatorName", ""), str(m.get("replacement", "")),
+        f'{loc["start"]["line"]}:{loc["start"]["column"]}-{loc["end"]["line"]}:{loc["end"]["column"]}',
+    ])
+
+
+def mutant_id(key):
+    return "m" + hashlib.sha1(key.encode()).hexdigest()[:8]
+
+
+def report_path(root, report, key):
+    """The repo-relative path of a report's file key.
+
+    Stryker writes keys relative to its own cwd and records that cwd as
+    projectRoot. Without projectRoot, try the repo root, then each directory
+    between the report and the repo root."""
+    candidates = []
+    if isinstance(report.get("projectRoot"), str):
+        candidates.append(report["projectRoot"])
+    candidates.append(root)
+    d = os.path.dirname(os.path.realpath(report["_path"]))
+    while d.startswith(root + os.sep):
+        candidates.append(d)
+        d = os.path.dirname(d)
+    for base in candidates:
+        full = key if os.path.isabs(key) else os.path.join(base, key)
+        if os.path.exists(full):
+            return os.path.relpath(os.path.realpath(full), root)
+    return None
+
+
+def load_reports(root, entries):
+    """[(report dict with _path)], or raise ValueError naming the report that failed."""
+    loaded = []
+    for e in entries:
+        path = e["report"] if os.path.isabs(e["report"]) else os.path.join(root, e["report"])
+        try:
+            with open(path) as fh:
+                rep = json.load(fh)
+        except (OSError, ValueError) as err:
+            raise ValueError(f"cannot read report {path}: {err}") from None
+        if not isinstance(rep, dict) or not isinstance(rep.get("files"), dict):
+            raise ValueError(f"report {path} has no `files` object; not a mutation-testing-report-schema file")
+        rep["_path"] = path
+        loaded.append(rep)
+    return loaded
+
+
+def test_names(rep, ids):
+    names = {}
+    for tf in (rep.get("testFiles") or {}).values():
+        for t in tf.get("tests") or []:
+            if "id" in t:
+                names[str(t["id"])] = t.get("name", str(t["id"]))
+    return [names.get(str(i), str(i)) for i in ids or []]
+
+
+def iter_mutants(root, reports):
+    """(repo-relative path, mutant, file result, report) for every mutant in every report."""
+    for rep in reports:
+        for key, fr in rep["files"].items():
+            path = report_path(root, rep, key)
+            if path is None:
+                raise ValueError(f"report {rep['_path']} names {key!r}, which exists under neither its projectRoot nor the repo")
+            for m in fr.get("mutants") or []:
+                yield path, m, fr, rep
+
+
+def finding(path, m, fr, rep):
+    loc = m["location"]
+    lines = mutant_lines(m)
+    original = snippet(fr.get("source"), loc)
+    repl = m.get("replacement")
+    where = f"{path}:{loc['start']['line']}"
+    if original is not None and repl is not None:
+        change = f"`{original}` becomes `{short(repl)}`"
+    else:
+        change = f"the {m.get('mutatorName', 'unknown')} mutation is applied"
+    if m["status"] == "NoCoverage":
+        desc = f"no test runs {where}, so nothing fails if {change}"
+    else:
+        desc = f"no test fails if {change} at {where}"
+    key = mutant_key(path, m)
+    return {
+        "id": mutant_id(key),
+        "key": key,
+        "agent": "mutation",
+        "file": path,
+        "line": loc["start"]["line"],
+        "line_range": f"{lines.start}-{lines.stop - 1}",
+        "status": m["status"],
+        "mutator": m.get("mutatorName"),
+        "original": original,
+        "replacement": repl,
+        "covered_by": test_names(rep, m.get("coveredBy")),
+        "description": desc,
+        "suggested_fix": (
+            "add or strengthen a test that fails when this mutant is applied; "
+            "it counts only once a rerun shows the mutant Killed"
+        ),
+    }
+
+
+def gather(root, entries, changed):
+    reports = load_reports(root, entries)
+    findings, counts, total = [], {}, 0
+    for path, m, fr, rep in iter_mutants(root, reports):
+        total += 1
+        lines = changed.get(path, set())
+        if not any(n in lines for n in mutant_lines(m)):
+            continue
+        counts[m["status"]] = counts.get(m["status"], 0) + 1
+        if m["status"] in GAP_STATUSES:
+            findings.append(finding(path, m, fr, rep))
+    findings.sort(key=lambda f: (f["file"], f["line"], f["id"]))
+    return findings, counts, total
+
+
+def execute(root, cmd, base, log, timeout):
+    """Run the script; (exit code or None on timeout, output text, seconds)."""
+    t0 = time.time()
+    try:
+        p = subprocess.run([*cmd, base], cwd=root, capture_output=True, text=True, timeout=timeout)
+        code, text = p.returncode, p.stdout + p.stderr
+    except subprocess.TimeoutExpired as e:
+        code = None
+        text = "".join(x.decode() if isinstance(x, bytes) else (x or "") for x in (e.stdout, e.stderr))
+    except OSError as e:
+        code, text = 127, f"cannot run {cmd[0]}: {e}\n"
+    secs = round(time.time() - t0, 1)
+    os.makedirs(os.path.dirname(os.path.abspath(log)), exist_ok=True)
+    with open(log, "w") as fh:
+        fh.write(text)
+    return code, text, secs
+
+
+def check(root, base, out, timeout):
+    cmd = detect(root)
+    if cmd is None:
+        return {"status": "absent", "script": SCRIPT}
+    log = out + ".log"
+    verdict = {"status": "failed", "script": SCRIPT, "base": base, "command": [*cmd, base], "log": log}
+    try:
+        verdict["merge_base"], changed = branch_changes(root, base)
+    except subprocess.CalledProcessError as e:
+        verdict["reason"] = f"cannot diff against {base!r}: {e.stderr.strip() or e}"
+        return verdict
+    code, text, secs = execute(root, cmd, base, log, timeout)
+    verdict.update(exit=code, seconds=secs)
+    if code is None:
+        verdict["reason"] = f"timed out after {timeout}s"
+        return verdict
+    if code != 0:
+        verdict["reason"] = f"script exited {code}; Stryker failed (see {log})"
+        return verdict
+    try:
+        entries = parse_reports_line(text)
+        findings, counts, total = gather(root, entries, changed)
+    except ValueError as e:
+        verdict["reason"] = str(e)
+        return verdict
+    verdict.update(status="ran", reason=None, reports=entries, mutants_total=total,
+                   on_changed_lines=counts, findings=findings)
+    return verdict
+
+
+def verify(root, before, ids, out, timeout):
+    wanted = [i for i in ids if i]
+    by_id = {f["id"]: f for f in before.get("findings", [])}
+    unknown = [i for i in wanted if i not in by_id]
+    if unknown:
+        raise SystemExit(f"mutation-check: ids not in the earlier verdict: {', '.join(unknown)}")
+    cmd = detect(root)
+    if cmd is None:
+        return {"status": "failed", "reason": f"the {SCRIPT} script is gone", "killed": [], "not_killed": [], "missing": wanted}
+    log = out + ".log"
+    base = before["base"]
+    code, text, secs = execute(root, cmd, base, log, timeout)
+    res = {"status": "failed", "base": base, "log": log, "exit": code, "seconds": secs,
+           "killed": [], "not_killed": [], "missing": wanted}
+    if code is None:
+        res["reason"] = f"timed out after {timeout}s"
+        return res
+    if code != 0:
+        res["reason"] = f"script exited {code}; Stryker failed (see {log})"
+        return res
+    try:
+        reports = load_reports(root, parse_reports_line(text))
+        now = {mutant_key(p, m): (m, rep) for p, m, _fr, rep in iter_mutants(root, reports)}
+    except ValueError as e:
+        res["reason"] = str(e)
+        return res
+    killed, not_killed, missing = [], [], []
+    for i in wanted:
+        hit = now.get(by_id[i]["key"])
+        if hit is None:
+            missing.append(i)
+        elif hit[0]["status"] == "Killed":
+            killed.append({"id": i, "killed_by": test_names(hit[1], hit[0].get("killedBy"))})
+        else:
+            not_killed.append({"id": i, "status": hit[0]["status"]})
+    res.update(status="ran", reason=None, killed=killed, not_killed=not_killed, missing=missing)
+    return res
+
+
+def _emit(obj, out):
+    text = json.dumps(obj, indent=2)
+    if out:
+        os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+        with open(out + ".json", "w") as fh:
+            fh.write(text + "\n")
+    print(text)
+
+
+def _selftest():
+    # The line contract: last MUTATION_REPORTS line wins, anything else is refused.
+    assert parse_reports_line("noise\nMUTATION_REPORTS []\n") == []
+    assert parse_reports_line('MUTATION_REPORTS [{"report":"a"}]\nMUTATION_REPORTS []') == []
+    for bad in ("no line here", "MUTATION_REPORTS {nope", 'MUTATION_REPORTS {"report":"a"}',
+                'MUTATION_REPORTS [{"package":"p"}]'):
+        try:
+            parse_reports_line(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {bad!r}")
+
+    diff = "\n".join([
+        "diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/a.ts",
+        "@@ -3 +3 @@", "@@ -10,0 +11,2 @@", "@@ -20,3 +22,0 @@",
+        "diff --git a/gone.ts b/gone.ts", "--- a/gone.ts", "+++ /dev/null", "@@ -1 +0,0 @@",
+    ])
+    assert changed_lines(diff) == {"src/a.ts": {3, 11, 12}}, changed_lines(diff)
+
+    def mut(sl, sc, el, ec, status="Survived"):
+        return {"id": "1", "mutatorName": "EqualityOperator", "replacement": ">",
+                "status": status, "location": {"start": {"line": sl, "column": sc}, "end": {"line": el, "column": ec}}}
+    assert list(mutant_lines(mut(4, 1, 6, 1))) == [4, 5]
+    assert list(mutant_lines(mut(4, 1, 6, 2))) == [4, 5, 6]
+    assert list(mutant_lines(mut(4, 3, 4, 5))) == [4]
+
+    src = "const a = 1;\nif (x >= 3) {}\n"
+    assert snippet(src, mut(2, 5, 2, 11)["location"]) == "x >= 3"
+    f = finding("src/a.ts", mut(2, 5, 2, 11), {"source": src}, {})
+    assert f["description"] == "no test fails if `x >= 3` becomes `>` at src/a.ts:2", f
+    f = finding("src/a.ts", mut(2, 5, 2, 11, "NoCoverage"), {"source": src}, {})
+    assert f["description"].startswith("no test runs src/a.ts:2"), f
+    assert finding("src/a.ts", mut(2, 5, 2, 11), {"source": src}, {})["id"] == f["id"], "id must not depend on status"
+    assert finding("src/a.ts", mut(2, 5, 2, 12), {"source": src}, {})["id"] != f["id"]
+
+    assert detect("/nonexistent-dir-for-selftest") is None
+    print("selftest ok")
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--selftest", action="store_true")
+    sub = ap.add_subparsers(dest="cmd")
+    r = sub.add_parser("run")
+    r.add_argument("--base", required=True)
+    r.add_argument("--out", required=True)
+    r.add_argument("--repo", default=".")
+    r.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
+    v = sub.add_parser("verify")
+    v.add_argument("--before", required=True)
+    v.add_argument("--ids", required=True)
+    v.add_argument("--out", required=True)
+    v.add_argument("--repo", default=".")
+    v.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
+    args = ap.parse_args(argv)
+    if args.selftest:
+        _selftest()
+        return 0
+    if args.cmd is None:
+        ap.error("a subcommand is required")
+    try:
+        # Real paths throughout: Stryker records its cwd as projectRoot, and on macOS
+        # a temp dir is reachable as both /var/... and /private/var/....
+        root = os.path.realpath(toplevel(args.repo))
+    except subprocess.CalledProcessError as e:
+        print(f"mutation-check: not a git repo: {e.stderr.strip()}", file=sys.stderr)
+        return 2
+    if args.cmd == "run":
+        verdict = check(root, args.base, args.out, args.timeout)
+        _emit(verdict, None if verdict["status"] == "absent" else args.out)
+        return 1 if verdict["status"] == "failed" else 0
+    with open(args.before) as fh:
+        before = json.load(fh)
+    if before.get("status") != "ran":
+        print("mutation-check: the earlier verdict did not run, so it has nothing to verify", file=sys.stderr)
+        return 2
+    res = verify(root, before, args.ids.split(","), args.out, args.timeout)
+    _emit(res, args.out)
+    return 0 if res["status"] == "ran" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

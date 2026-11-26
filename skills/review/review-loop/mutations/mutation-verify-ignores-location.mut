@@ -1,0 +1,11 @@
+target: skills/review/review-loop/mutation-check.py
+verify: bash skills/review/review-loop/mutation-check.test.sh
+expect: FAIL  a Killed mutant at another location is not the one fixed
+why:    a fix counts only when that specific mutant is killed. Matching the rerun by file, mutator and replacement alone lets any other Killed mutant of the same kind in the file (a file usually has several) stand in for the one the new test was meant to kill, so a test that checks nothing gets marked fixed.
+--- old
+    return "|".join([
+        path, m.get("mutatorName", ""), str(m.get("replacement", "")),
+        f'{loc["start"]["line"]}:{loc["start"]["column"]}-{loc["end"]["line"]}:{loc["end"]["column"]}',
+    ])
+--- new
+    return "|".join([path, m.get("mutatorName", ""), str(m.get("replacement", ""))])

@@ -1,0 +1,12 @@
+target: skills/review/review-loop/mutation-check.py
+verify: bash skills/review/review-loop/mutation-check.test.sh
+expect: FAIL  crash reads as failed
+why:    the mutation step's one promise to the report is that a check which did not run never reads as a pass. If a non-zero exit from the repo's script were not refused, whatever MUTATION_REPORTS line it printed before dying, or the report an earlier run left on disk, would be parsed into "ran, N findings", and the PR summary would say the branch was mutation-checked when Stryker had crashed.
+--- old
+    if code != 0:
+        verdict["reason"] = f"script exited {code}; Stryker failed (see {log})"
+        return verdict
+--- new
+    if code is not None and code > 1:
+        verdict["reason"] = f"script exited {code}; Stryker failed (see {log})"
+        return verdict

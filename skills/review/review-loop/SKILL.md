@@ -277,6 +277,7 @@ agents_spent = 0                     # running sum of the --agents you record at
 # was overshootable by a full cycle.
 while agents_spent + <planned fan-out width this cycle> <= agent_cap:
     a. Run the code-analysis pass (Step 4a below): the code-analysis skill (--diff --fix) plus the project linter --fix if detected. Stage what changed; collect the deterministic tool findings.
+    a2. If the repo opts in to mutation testing (a root package.json script `test:mutation:changed`), run the mutation pass (Step 4c) once, against this cycle's review scope. Its survivors on changed lines join the cycle's findings; a failed run is a skipped check, never a pass.
     b. Run the parallel review subagents (Step 5) over this cycle's REVIEW SCOPE (see below). Each returns findings + suggested fixes. In cycle 1 only, and only if Step 4b (run once, before the loop) established a reviewable intent, also spawn Agent #9 (intent reconciliation).
        REVIEW SCOPE:
          - cycle 1: the full branch diff, `git diff origin/<base_branch>...HEAD` — nothing has been reviewed yet.
@@ -341,6 +342,22 @@ It detects the repo's languages/configs and runs the curated analyzer set (ESLin
 - **Quality / style residue** — anything the autofixers couldn't fix: don't run it through the agents or Haiku (deterministic, mostly low-value). Carry the per-tool counts into the final report (Step 14).
 - **Errored tools are not scanned, never zero findings.** `summary.json` lists them in `tools_errored` (each result's `status` is `"error"`, with its exit code or reason), and its `clean` is true only when every selected tool completed and found nothing. `--exit-zero` hides the errored exit code, so read the field; do not infer a clean pass from the exit status or from an absent count. A security tool that errored (gitleaks, semgrep, govulncheck, zizmor, brakeman) means that class went unchecked this cycle: name it in the Step 14 report as not scanned (`references/report-format.md`'s static-analysis line has a slot for it), and never cite it as evidence for step e's "surfaced no unresolved security/secret/SAST findings". Under the sandbox an ephemeral runner that could not fetch its tool shows up here.
 - **Skipped tools** — if the run skipped analyzers (not installed, no ephemeral runner) and you can prompt the user (main interactive agent, not a headless subagent), offer once to install them (use each entry's `install_hint`) and re-run. In a subagent run, just note the skips in the report; never block.
+
+## Step 4c: Mutation pass (opt-in)
+
+Loop step (a2). Agent-written tests that nobody reviews line by line can pass without checking anything; a mutant that survives on a line the branch changed is that gap, found by a tool. A repo opts in by defining a root `package.json` script `test:mutation:changed` (contract in the reference). Without it this step runs nothing and writes nothing.
+
+```bash
+python3 ~/.claude/skills/review-loop/mutation-check.py run --base <this cycle's base> --out <run dir>/mutation-c<N>
+```
+
+`<this cycle's base>` is the base this cycle already diffs against: `origin/<base_branch>` in cycle 1, the previous-cycle sha on cycles 2+, `last_reviewed_sha` on a fast-path re-entry. Always pass it; never let the script fall back to its own default, which is usually a local `main` that may be stale. The fast path runs this step too. Give the call `timeout: 600000`, or start it in the background on a large diff and collect it before Step 8a.
+
+- `status: "absent"` → not opted in; nothing to record.
+- `status: "ran"` → each entry in `findings` is a `Survived` or `NoCoverage` mutant on a changed line, already phrased as a test gap ("no test fails if `>=` becomes `>` at file:line"). They skip Haiku scoring and route as auto-fix (Step 6, Step 8a).
+- `status: "failed"` → the script exited non-zero, printed no `MUTATION_REPORTS` line, or named an unreadable report. Record it as a skipped check (Step 14) with its `reason`, name it in the report as not checked, and carry on. Never read it as zero survivors.
+
+**A mutation fix counts only once a rerun shows that mutant killed.** One fixer subagent writes or strengthens tests, then `mutation-check.py verify` re-runs the script and confirms each mutant by exact location; test edits that killed nothing are reverted, and every mutant not confirmed killed, including the ones the fixer judged equivalent or noise, is listed in the report rather than dropped. **Read `references/mutation-testing.md`** for the script contract, the fixer brief, the verify step and the recording rules before running this step's fixes.
 
 ## Step 4b: Establish PR Intent (for Agent #9) and capture the spec artifact (for Agent #11)
 
@@ -427,6 +444,8 @@ Evaluate each gate every run; the gate is here, the focus/scoring/routing is in 
 
 **Gate: if Agent #9 fired, its Stage 2 (reconcile) must have returned before scoring starts.** Stage 2 depends on Stage 1's output, so it can never be in the same parallel batch — a batch that includes #9 has only launched Stage 1.
 
+**Mutation findings (Step 4c) do not come here either.** The tool has already shown that no test fails with the mutant applied, so like a SAST finding they enter Step 8a at score 80 with `agent: "mutation"` (`references/mutation-testing.md` gives the full field set).
+
 **Security findings and Agent #11 spec-conformance findings do not come here.** Spec findings carry their own severity in their three-way classification and are always ask-routed; scoring them would re-merge the axis this separation exists to keep apart.
 
 **Security findings:** The security review's Stage-2 filter *is* their scorer (confidence 1-10 → score ×10); do not also run a Haiku scorer over them. Their floor is higher than the loop's general band — see `references/security-review.md`.
@@ -458,6 +477,8 @@ For each ≥80 finding, in dependency order (same file → process top-to-bottom
 1. Read the file
 2. Apply the `suggested_fix` via Edit
 3. If the suggested_fix is unclear or conflicts with current state, drop the finding to the 50-79 bucket so the user is asked
+
+Mutation findings (Step 4c) are not applied by Edit here: the fixer subagent writes their tests, and `mutation-check.py verify` decides which of them count as applied (`references/mutation-testing.md`, *The fix path*). Do that before Step 9, so the tests that stay are the ones Step 9 runs.
 
 ## Step 8a: Risk profile — decide which 50-79 findings need a human
 
@@ -559,7 +580,7 @@ After committing, record `git rev-parse HEAD` — after the recommendation commi
 
 `--width-reason` is the measurement that settled this cycle's fan-out width — `semantic_lines=129, 3 batches, no near_duplicates`. `looper record cycle` does not require it and an empty string is accepted, so nothing stops you omitting it; a cycle row with `width_reason: null` is a width nobody can account for later, which is the state Step 3b's rule exists to remove. Keep to the `<field>=<value>` shape: the reason goes through the same banned-reason funnel as every other free-text field, and prose phrasings like "same pattern as the first file" or "mirrors the existing" hard-exit there because they read as precedent arguments.
 
-`--applied` counts every fix that landed this cycle: auto-fixes, user-approved fixes and fixes applied on recommendation. `--asked` counts only the questions actually put to the user (or, headless, left open for them). A recommended skip counts in neither, so a cycle that settled everything on recommendation and applied nothing records `--applied 0 --asked 0`.
+`--applied` counts every fix that landed this cycle: auto-fixes, user-approved fixes and fixes applied on recommendation. A mutation finding counts only when `verify` listed it as `killed`. `--asked` counts only the questions actually put to the user (or, headless, left open for them). A recommended skip counts in neither, so a cycle that settled everything on recommendation and applied nothing records `--applied 0 --asked 0`.
 
 This is the only thing that answers "was the review finished, or did we stop?" — Step 14's push
 checker derives convergence from these rows rather than being told, and **a run with no cycle rows
@@ -669,6 +690,11 @@ honesty rule, and the full "when NOT to auto-push" spec.
    on `push: true`, has not run yet: never record it as `done` here. If the plan marked it `run`,
    account for it as `n/a` with the reason that it follows the push decision, whatever the run's
    convergence (`references/finish.md` explains why `n/a` and not `skipped`).
+
+   When the repo opted in to the mutation pass (Step 4c), add a `mutation` entry too, though the
+   plan does not plan it: `{"status":"done"}` when every cycle's run ran, or
+   `{"status":"skipped","reason":"not checked in cycle <N>: <the verdict's reason>"}` when any
+   failed. A repo that did not opt in gets no entry.
 
    One `executed` entry per gate the plan marked `run` — **`finish` refuses and writes nothing if
    one is missing**, so account for each gate or record an escalation. If a planned gate genuinely
@@ -840,4 +866,5 @@ honesty rule, and the full "when NOT to auto-push" spec.
 | Ask user | ≥80 | authorization finding (`5-security-authz`) | Never auto-apply — a wrong authz fix locks out real users |
 | Auto-fix / Ask | ≥80 | security, non-authz | Stage-2 filter confidence ×10; normal risk profile |
 | Skip | <80 | security (any) | **Listed line-by-line** in the report — no 50-79 band for security |
+| Auto-fix | 80 (unscored) | mutation finding (Step 4c) | A fixer writes the test; counts as applied only once `verify` shows the mutant killed; the rest are listed in the report |
 | Ask user | (unscored) | spec-conformance finding from Agent #11 | Bypasses Step 6; never auto-apply; own report section, each with its spec quote |

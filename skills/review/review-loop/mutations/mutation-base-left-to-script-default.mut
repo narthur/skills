@@ -1,0 +1,8 @@
+target: skills/review/review-loop/mutation-check.py
+verify: bash skills/review/review-loop/mutation-check.test.sh
+expect: FAIL  the review's base reaches the script as its argument
+why:    called with no argument, a script defaults to its own base, usually local `main`. Local main goes stale: in TaskRatchet it was b16397bfb while origin/main was a249749a0, and a no-argument run mutated 32 api files the branch never touched and took 6.5 minutes. The helper must hand the script the base the review diffs against, so the mutated files are the reviewed files.
+--- old
+        p = subprocess.run([*cmd, base], cwd=root, capture_output=True, text=True, timeout=timeout)
+--- new
+        p = subprocess.run([*cmd], cwd=root, capture_output=True, text=True, timeout=timeout)
