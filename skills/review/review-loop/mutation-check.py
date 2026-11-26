@@ -106,25 +106,32 @@ def parse_reports_line(text):
     return reports
 
 
-HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 def changed_lines(diff_text):
     """{repo-relative path: set of new-side line numbers} from a `git diff -U0`."""
-    out, path, prev = {}, None, ""
+    out, path, body = {}, None, 0
     for line in diff_text.splitlines():
-        # A header `+++` always follows its `---`; an added line reading `++ x` does not.
-        if line.startswith("+++ ") and prev.startswith("--- "):
+        if line.startswith("\\"):
+            continue  # `\ No newline at end of file`: not counted in the hunk header
+        if body > 0:
+            # Inside a hunk every line is content, however it starts: a removed
+            # `-- x` and an added `++ y` would otherwise read as a file header.
+            body -= 1
+            continue
+        if line.startswith("+++ "):
             # git appends a tab to a path containing a space.
             target = line[4:].rstrip("\t")
             path = None if target == "/dev/null" else target.removeprefix("b/")
-            prev = line
             continue
-        prev = line
         m = HUNK.match(line)
-        if m and path is not None:
-            start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
-            out.setdefault(path, set()).update(range(start, start + count))
+        if m:
+            old_n = int(m.group(1) if m.group(1) is not None else 1)
+            start, count = int(m.group(2)), int(m.group(3) if m.group(3) is not None else 1)
+            body = old_n + count
+            if path is not None:
+                out.setdefault(path, set()).update(range(start, start + count))
     return out
 
 
@@ -397,14 +404,18 @@ def _selftest():
 
     diff = "\n".join([
         "diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/a.ts",
-        "@@ -3 +3 @@", "@@ -10,0 +11,2 @@", "@@ -20,3 +22,0 @@",
-        "diff --git a/gone.ts b/gone.ts", "--- a/gone.ts", "+++ /dev/null", "@@ -1 +0,0 @@",
+        "@@ -3 +3 @@", "-old", "+new", "@@ -10,0 +11,2 @@", "+a", "+b",
+        "@@ -20,3 +22,0 @@", "-x", "-y", "-z", "\\ No newline at end of file",
+        "diff --git a/gone.ts b/gone.ts", "--- a/gone.ts", "+++ /dev/null", "@@ -1 +0,0 @@", "-q",
     ])
     assert changed_lines(diff) == {"src/a.ts": {3, 11, 12}}, changed_lines(diff)
+    # A path with a space carries git's trailing tab; hunk bodies that look like
+    # `---`/`+++` headers (a removed `-- x`, an added `++ y`) are still content.
     tricky = "\n".join([
-        "--- a/sp ace.ts\t", "+++ b/sp ace.ts\t", "@@ -1,0 +2 @@", "+++ added line, not a header",
+        "--- a/sp ace.ts\t", "+++ b/sp ace.ts\t", "@@ -1 +1 @@", "--- old comment", "+++ new",
+        "@@ -9,0 +10 @@", "+++ added line, not a header", "@@ -20,0 +21 @@", "+x",
     ])
-    assert changed_lines(tricky) == {"sp ace.ts": {2}}, changed_lines(tricky)
+    assert changed_lines(tricky) == {"sp ace.ts": {1, 10, 21}}, changed_lines(tricky)
 
     def mut(sl, sc, el, ec, status="Survived"):
         return {"id": "1", "mutatorName": "EqualityOperator", "replacement": ">",
