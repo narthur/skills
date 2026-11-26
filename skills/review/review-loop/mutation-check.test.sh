@@ -43,6 +43,13 @@ if mode == "noline":
     sys.exit(0)
 if mode == "noreport":
     print("MUTATION_REPORTS " + json.dumps([{"package": "app", "report": report + ".missing", "files": ["src/a.ts"]}])); sys.exit(0)
+if mode in ("badkey", "malformed"):
+    # badkey: a report naming a file that is not there. malformed: a mutant with no location.
+    files = ({"src/gone.ts": {"source": "", "mutants": []}} if mode == "badkey"
+             else {"src/a.ts": {"source": "", "mutants": [{"id": "1", "status": "Survived"}]}})
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    json.dump({"schemaVersion": "1", "projectRoot": pkg, "files": files}, open(report, "w"))
+    print("MUTATION_REPORTS " + json.dumps([{"package": "app", "report": report, "files": list(files)}])); sys.exit(0)
 def m(i, line, c1, c2, status, repl=">"):
     return {"id": str(i), "mutatorName": "EqualityOperator", "replacement": repl, "status": status,
             "coveredBy": ["t1"], "killedBy": ["t1"] if status == "Killed" else [],
@@ -147,7 +154,7 @@ grep -qx 'npm run test:mutation:changed -- review-base' "$TMP/calls" \
 [ "$code" = 2 ] && ok "run refuses to start without --base" || bad "run refuses to start without --base (exit $code)"
 
 # --- failures are checks that did not run ----------------------------------------
-for mode in crash noline noreport; do
+for mode in crash noline noreport badkey malformed; do
 	(cd "$r" && FAKE_MODE=$mode python3 "$MC" run --base main --out "$out/$mode") > "$TMP/o.json"; code=$?
 	if [ "$code" = 1 ] && [ "$(field "$TMP/o.json" 'd["status"]')" = failed ] \
 		&& [ "$(field "$TMP/o.json" '"findings" in d')" = False ]; then
@@ -224,6 +231,18 @@ g -C "$rr" commit -qam plant
 	= "{('isPositiveStake (planted, weakly tested) accepts a positive stake',)}" ] \
 	&& ok "a real survivor names the tests that ran it" \
 	|| bad "a real survivor names the tests that ran it ($(field "$TMP/o.json" '[f["covered_by"] for f in d["findings"]]'))"
+
+# --- git config cannot rename the diff's paths ----------------------------------
+# With diff.mnemonicPrefix the new side is w/<path>, and with diff.noprefix it has no
+# prefix; either would put every mutant off the changed lines and read as a clean run.
+for cfg in diff.mnemonicPrefix diff.noprefix; do
+	g -C "$r" config "$cfg" true
+	(cd "$r" && python3 "$MC" run --base main --out "$out/cfg") > "$TMP/o.json"
+	g -C "$r" config --unset "$cfg"
+	[ "$(field "$TMP/o.json" 'sorted(f["id"] for f in d["findings"])')" = "$(field "$out/c1.json" 'sorted(f["id"] for f in d["findings"])')" ] \
+		&& ok "$cfg does not move the findings off the changed lines" \
+		|| bad "$cfg does not move the findings off the changed lines ($(field "$TMP/o.json" 'd.get("findings")'))"
+done
 
 # --- package manager ---------------------------------------------------------
 : > "$r/pnpm-lock.yaml"

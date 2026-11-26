@@ -1,7 +1,7 @@
 target: skills/review/review-loop/mutation-check.py
 verify: bash skills/review/review-loop/mutation-check.test.sh
 expect: FAIL  only Survived and NoCoverage on changed lines become findings
-why:    Stryker mutates whole files, so a changed file carries every old survivor in it. Filtering by file rather than by changed line hands the fixer pre-existing gaps the branch never touched, which turns a diff-scoped check into a whole-file one: slower, noisier, and tests the branch's author never asked for.
+why:    Stryker mutates whole files, so a changed file carries every old survivor in it. Filtering by file rather than by changed line hands the fixer pre-existing gaps the branch never touched, which turns a diff-scoped check into a whole-file one: noisier, and tests the branch's author never asked for.
 --- old
         if not any(n in lines for n in mutant_lines(m)):
 --- new

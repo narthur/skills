@@ -12,7 +12,7 @@ The script must:
 
 - take an optional base ref as its only argument;
 - mutate only the non-test source files changed since `git merge-base HEAD <base>` (working tree, so uncommitted edits count; untracked files need not);
-- print as its last line `MUTATION_REPORTS <json array of {package, report, files}>`, where each `report` is a path to a Stryker [mutation-testing-report-schema](https://github.com/stryker-mutator/mutation-testing-elements/tree/master/packages/report-schema) JSON file;
+- print a line `MUTATION_REPORTS <json array of {package, report, files}>`, where each `report` is a path to a Stryker [mutation-testing-report-schema](https://github.com/stryker-mutator/mutation-testing-elements/tree/master/packages/report-schema) JSON file. The helper reads the last such line in the script's combined stdout and stderr and ignores other output;
 - exit 0 when Stryker ran, surviving mutants included, and non-zero only when Stryker itself failed.
 
 Run it with `--incremental` inside the script so that reruns, including the verify rerun below, reuse earlier results for mutants whose code and covering tests did not change.
@@ -86,6 +86,7 @@ When the repo opted in, add a `mutation` entry to Step 14's `--executed`:
 
 - every cycle's run `ran` → `{"status": "done"}`;
 - any cycle's run `failed` → `{"status": "skipped", "reason": "not checked in cycle <N>: <the verdict's reason>"}`. A skipped cycle is never folded into a `done`.
+- any cycle's `verify` `failed` → `{"status": "skipped", "reason": "fixes not verified in cycle <N>: <the verdict's reason>"}`, for the same reason: the gate table is what a push reader scans, and a rerun that confirmed nothing must not read as done there.
 
 `mutation` is not a gate `looper plan` plans, so this entry does not change the tier. It reaches the PR comment's gate table, and the narrative's mutation line (`report-format.md`) says the rest.
 

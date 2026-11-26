@@ -6,9 +6,10 @@ Its contract:
   - it takes an optional base ref as its only argument;
   - it mutates the non-test source files changed since `git merge-base HEAD <base>`
     (working tree, so uncommitted edits count);
-  - its last line of output is `MUTATION_REPORTS <json array>`, each element
+  - it prints a line `MUTATION_REPORTS <json array>`, each element
     {package, report, files}, where `report` is a Stryker
-    mutation-testing-report-schema JSON file;
+    mutation-testing-report-schema JSON file. The last such line in its combined
+    stdout and stderr is the one read; other output is ignored;
   - it exits 0 when Stryker ran, surviving mutants included, and non-zero only
     when Stryker itself failed.
 
@@ -66,8 +67,6 @@ def detect(root):
     try:
         with open(pj) as fh:
             pkg = json.load(fh)
-    except FileNotFoundError:
-        return None
     except (OSError, ValueError):
         # An unreadable manifest cannot say whether the repo opted in; treat it as
         # not opted in rather than guess, and let the repo's own tooling complain.
@@ -112,12 +111,16 @@ HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 def changed_lines(diff_text):
     """{repo-relative path: set of new-side line numbers} from a `git diff -U0`."""
-    out, path = {}, None
+    out, path, prev = {}, None, ""
     for line in diff_text.splitlines():
-        if line.startswith("+++ "):
-            target = line[4:]
-            path = None if target == "/dev/null" else target[2:] if target.startswith("b/") else target
+        # A header `+++` always follows its `---`; an added line reading `++ x` does not.
+        if line.startswith("+++ ") and prev.startswith("--- "):
+            # git appends a tab to a path containing a space.
+            target = line[4:].rstrip("\t")
+            path = None if target == "/dev/null" else target.removeprefix("b/")
+            prev = line
             continue
+        prev = line
         m = HUNK.match(line)
         if m and path is not None:
             start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
@@ -127,7 +130,10 @@ def changed_lines(diff_text):
 
 def branch_changes(root, base):
     mb = _git(root, "merge-base", "HEAD", base).strip()
-    diff = _git(root, "diff", "-U0", "--no-color", "--no-ext-diff", mb, "--")
+    diff = _git(root, "diff", "-U0", "--no-color", "--no-ext-diff",
+                # Fixed prefixes: diff.mnemonicPrefix or diff.noprefix would otherwise
+                # rename every path, and no mutant would land on a changed line.
+                "--src-prefix=a/", "--dst-prefix=b/", mb, "--")
     return mb, changed_lines(diff)
 
 
@@ -169,7 +175,7 @@ def mutant_key(path, m):
 
 
 def mutant_id(key):
-    return "m" + hashlib.sha1(key.encode()).hexdigest()[:8]
+    return "m" + hashlib.sha256(key.encode()).hexdigest()[:8]
 
 
 def report_path(root, report, key):
@@ -320,8 +326,9 @@ def check(root, base, out, timeout):
     try:
         entries = parse_reports_line(text)
         findings, counts, total = gather(root, entries, changed)
-    except ValueError as e:
-        verdict["reason"] = str(e)
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        # A malformed report must still produce a failed verdict, not a traceback.
+        verdict["reason"] = str(e) if isinstance(e, ValueError) else f"malformed report ({type(e).__name__}: {e})"
         return verdict
     verdict.update(status="ran", reason=None, reports=entries, mutants_total=total,
                    on_changed_lines=counts, findings=findings)
@@ -351,8 +358,8 @@ def verify(root, before, ids, out, timeout):
     try:
         reports = load_reports(root, parse_reports_line(text))
         now = {mutant_key(p, m): (m, rep) for p, m, _fr, rep in iter_mutants(root, reports)}
-    except ValueError as e:
-        res["reason"] = str(e)
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        res["reason"] = str(e) if isinstance(e, ValueError) else f"malformed report ({type(e).__name__}: {e})"
         return res
     killed, not_killed, missing = [], [], []
     for i in wanted:
@@ -394,6 +401,10 @@ def _selftest():
         "diff --git a/gone.ts b/gone.ts", "--- a/gone.ts", "+++ /dev/null", "@@ -1 +0,0 @@",
     ])
     assert changed_lines(diff) == {"src/a.ts": {3, 11, 12}}, changed_lines(diff)
+    tricky = "\n".join([
+        "--- a/sp ace.ts\t", "+++ b/sp ace.ts\t", "@@ -1,0 +2 @@", "+++ added line, not a header",
+    ])
+    assert changed_lines(tricky) == {"sp ace.ts": {2}}, changed_lines(tricky)
 
     def mut(sl, sc, el, ec, status="Survived"):
         return {"id": "1", "mutatorName": "EqualityOperator", "replacement": ">",
