@@ -1,0 +1,224 @@
+{
+ "schemaVersion": "1.0",
+ "thresholds": {
+  "high": 80,
+  "low": 60,
+  "break": null
+ },
+ "projectRoot": "@PROJECT_ROOT@",
+ "framework": {
+  "name": "StrykerJS",
+  "version": "10.1.1"
+ },
+ "files": {
+  "src/formatMoney.ts": {
+   "language": "typescript",
+   "source": "/**\n * Cents in one US dollar. The only place this conversion factor is spelled out\n * \u2014 every cents\u2194dollars crossing in the app goes through the helpers below so\n * the factor and the rounding rule can't drift apart in two packages.\n */\nconst CENTS_PER_DOLLAR = 100;\n\n/**\n * Convert a cents amount to dollars as a *number*, e.g. `550` \u2192 `5.5`.\n *\n * For numeric contexts only \u2014 number inputs, `min` bounds, currency conversion.\n * Anything a user reads should go through {@link formatCents}, {@link formatUsd}\n * or {@link formatCentsAsDollars} instead, which pin the decimal places.\n */\nexport function centsToDollars(cents: number): number {\n  return cents / CENTS_PER_DOLLAR;\n}\n\n/**\n * Convert a dollar amount to whole cents, e.g. `5.5` \u2192 `550`.\n *\n * Rounds, because binary floats make `19.99 * 100` come out as\n * `1998.9999999999998` \u2014 a value that must never reach a charge or a stake.\n *\n * Halves round *away from zero*, so `round(-x) === -round(x)`. Bare\n * `Math.round` rounds halves toward +Infinity, which turns -12.5 cents into\n * -12 while +12.5 becomes 13 \u2014 an asymmetry that stops a charge and its\n * refund from netting to zero.\n *\n * A non-finite *input* yields 0, so a caller's `cents <= 0` check rejects it.\n * NaN and \u00b1Infinity are not money, and left alone they propagate: a NaN or\n * Infinity amount `JSON.stringify`s to `null`, so the field silently vanishes\n * from the request rather than failing.\n *\n * Note the guard tests the input, not the result. A *finite* dollar amount so\n * large that `* 100` overflows to Infinity (above `MAX_VALUE / 100`, about\n * 1.8e306) keeps returning\n * Infinity, because callers reject it on `Number.isSafeInteger` \u2014 whereas 0\n * would sail through that check and be written as a deliberate $0 limit. An\n * unusable amount must stay unusable, not collapse onto a meaningful value.\n *\n * The contract this shares with the Go implementation in\n * `packages/cli/internal/money` is pinned by `formatMoney.vectors.json`, which\n * both test suites read. Change the behaviour here and this package's suite\n * stops matching the fixture; update the fixture to match instead and the Go\n * suite stops matching it. Either way the divergence surfaces as a failure.\n */\nexport function dollarsToCents(dollars: number): number {\n  if (!Number.isFinite(dollars)) return 0;\n  const scaled = dollars * CENTS_PER_DOLLAR;\n  const cents = Math.sign(scaled) * Math.round(Math.abs(scaled));\n  // `cents === 0` is also true for -0, which this normalises away: JS\n  // distinguishes -0 from 0 in `Object.is` and in some serialisers, and no\n  // money amount should depend on which one it got.\n  return cents === 0 ? 0 : cents;\n}\n\n/**\n * The largest cents value an amount-entry field will accept.\n *\n * Not a policy about stake size \u2014 it is the representability ceiling. Cents\n * cross the API as JSON numbers, which are IEEE 754 doubles on both sides, so\n * anything above `Number.MAX_SAFE_INTEGER` cannot survive the round trip: it\n * comes back a different integer than it went out as. The Go entry crossing in\n * `packages/cli/internal/money` uses the same ceiling, deliberately, so that an\n * amount either language accepts is an amount the other accepts too \u2014 Go's\n * int64 could hold far more, but nothing on the wire could carry it.\n */\nconst MAX_ENTRY_CENTS = Number.MAX_SAFE_INTEGER;\n\n/**\n * A plain decimal dollar amount: optional sign, digits, optional fraction.\n *\n * Deliberately stricter than `parseFloat`, which reads a *prefix* and so turns\n * `\"5abc\"` into 5, and stricter than `Number`, which accepts `\"0x10\"` (16),\n * `\"Infinity\"`, and `\"1e400\"` (which becomes Infinity). Exponent notation is\n * rejected on purpose: nobody types `1e5` into a stakes field, and accepting it\n * is the shortest path to an amount too large to represent.\n */\nconst DOLLAR_ENTRY = /^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)$/;\n\n/**\n * The single entry crossing: a dollar amount as a user typed it \u2192 whole cents,\n * or `null` if it is not an amount this system can record.\n *\n * Every place a person enters money \u2014 the stakes field, the monthly limits, the\n * Todoist default, the CLI's `--stake` \u2014 comes through here (the Go half is\n * `money.ParseDollarsToCents`). Call sites apply *policy* to the result they\n * get back (is it above the minimum? is it negative?); they no longer each\n * re-derive what a valid amount is, which is how the guards had drifted into\n * four different shapes.\n *\n * Rejects rather than returning a number nobody asked for:\n *\n * - Non-numeric input (`\"\"`, `\"abc\"`, `\"5abc\"`, `\"$5\"`, `\"0x10\"`).\n * - Non-finite input (`\"Infinity\"`, `\"NaN\"`, and `\"1e400\"`, which parses to\n *   Infinity). `--stake Inf` reaching the conversion is how a stake once\n *   saturated to `MaxInt64` on arm64 and sailed through a `cents <= 0` guard.\n * - Amounts beyond {@link MAX_ENTRY_CENTS}, which cannot round-trip as JSON.\n *\n * A returned number is always a safe integer, so `cents <= 0` at a call site is\n * a business rule about the amount, never a smuggled error signal.\n *\n * Rounding is delegated to {@link dollarsToCents}, so the tie-breaking rule\n * lives in exactly one place per language.\n */\nexport function parseDollarsToCents(input: string): number | null {\n  const trimmed = input.trim();\n  if (!DOLLAR_ENTRY.test(trimmed)) return null;\n\n  // Still reachable after the pattern: several hundred digits parse to Infinity.\n  const dollars = Number(trimmed);\n  if (!Number.isFinite(dollars)) return null;\n\n  const cents = dollarsToCents(dollars);\n  if (!Number.isSafeInteger(cents) || Math.abs(cents) > MAX_ENTRY_CENTS) {\n    return null;\n  }\n  // `-0` is a safe integer and would otherwise leak out of a `\"-0.001\"` entry.\n  return cents === 0 ? 0 : cents;\n}\n\n/**\n * Format a cents amount as a bare dollar amount, e.g. `550` \u2192 `\"5.50\"`.\n *\n * For form fields whose label or input adornment already carries the `$`.\n * Always two decimal places, same as {@link formatCents}.\n */\nexport function formatCentsAsDollars(cents: number): string {\n  return centsToDollars(cents).toFixed(2);\n}\n\n/**\n * Format a cents amount as a US-dollar string, e.g. `500` \u2192 `\"$5.00\"`.\n *\n * The single source for cents\u2192display formatting across the app \u2014 replaces the\n * handful of inline `$${(cents / 100).toFixed(2)}` copies that had drifted\n * (some with a \"USD\" suffix, some without). See issue #936.\n *\n * Canonical convention: always exactly two decimal places. A $5.50 stake reads\n * `\"$5.50\"` everywhere \u2014 never `\"$5.5\"`, which is what raw `cents / 100`\n * produced in the web task list while the charge email said `\"$5.50\"`.\n */\nexport function formatCents(cents: number): string {\n  return `$${formatCentsAsDollars(cents)}`;\n}\n\n/**\n * Like {@link formatCents} but with an explicit `USD` suffix, e.g. `\"$5.00 USD\"`.\n * Use where the currency must be unambiguous (emails, API charge receipts).\n */\nexport function formatUsd(cents: number): string {\n  return `${formatCents(cents)} USD`;\n}\n\nexport function isPositiveStake(cents: number): boolean {\n  return cents > 0;\n}\n",
+   "mutants": [
+    {
+     "id": "39",
+     "mutatorName": "ConditionalExpression",
+     "replacement": "false",
+     "status": "Survived",
+     "static": false,
+     "testsCompleted": 4,
+     "duration": 2.2369580000000724,
+     "coveredBy": [
+      "61",
+      "62",
+      "64",
+      "66"
+     ],
+     "location": {
+      "end": {
+       "column": 21,
+       "line": 120
+      },
+      "start": {
+       "column": 10,
+       "line": 120
+      }
+     }
+    },
+    {
+     "id": "46",
+     "mutatorName": "BlockStatement",
+     "replacement": "{}",
+     "statusReason": "expected undefined to be true // Object.is equality",
+     "status": "Killed",
+     "static": false,
+     "testsCompleted": 1,
+     "duration": 1.5344170000000759,
+     "killedBy": [
+      "0"
+     ],
+     "coveredBy": [
+      "0"
+     ],
+     "location": {
+      "end": {
+       "column": 2,
+       "line": 158
+      },
+      "start": {
+       "column": 57,
+       "line": 156
+      }
+     }
+    },
+    {
+     "id": "47",
+     "mutatorName": "ConditionalExpression",
+     "replacement": "true",
+     "status": "Survived",
+     "static": false,
+     "testsCompleted": 1,
+     "duration": 0.5202920000000404,
+     "coveredBy": [
+      "0"
+     ],
+     "location": {
+      "end": {
+       "column": 19,
+       "line": 157
+      },
+      "start": {
+       "column": 10,
+       "line": 157
+      }
+     }
+    },
+    {
+     "id": "48",
+     "mutatorName": "ConditionalExpression",
+     "replacement": "false",
+     "statusReason": "expected false to be true // Object.is equality",
+     "status": "Killed",
+     "static": false,
+     "testsCompleted": 1,
+     "duration": 1.7277500000000146,
+     "killedBy": [
+      "0"
+     ],
+     "coveredBy": [
+      "0"
+     ],
+     "location": {
+      "end": {
+       "column": 19,
+       "line": 157
+      },
+      "start": {
+       "column": 10,
+       "line": 157
+      }
+     }
+    },
+    {
+     "id": "49",
+     "mutatorName": "EqualityOperator",
+     "replacement": "cents >= 0",
+     "status": "Survived",
+     "static": false,
+     "testsCompleted": 1,
+     "duration": 0.4771250000001146,
+     "coveredBy": [
+      "0"
+     ],
+     "location": {
+      "end": {
+       "column": 19,
+       "line": 157
+      },
+      "start": {
+       "column": 10,
+       "line": 157
+      }
+     }
+    },
+    {
+     "id": "50",
+     "mutatorName": "EqualityOperator",
+     "replacement": "cents <= 0",
+     "statusReason": "expected false to be true // Object.is equality",
+     "status": "Killed",
+     "static": false,
+     "testsCompleted": 1,
+     "duration": 1.5824999999999818,
+     "killedBy": [
+      "0"
+     ],
+     "coveredBy": [
+      "0"
+     ],
+     "location": {
+      "end": {
+       "column": 19,
+       "line": 157
+      },
+      "start": {
+       "column": 10,
+       "line": 157
+      }
+     }
+    }
+   ]
+  }
+ },
+ "testFiles": {
+  "src/formatMoney.spec.ts": {
+   "tests": [
+    {
+     "id": "0",
+     "name": "isPositiveStake (planted, weakly tested) accepts a positive stake",
+     "location": {
+      "start": {
+       "column": 3,
+       "line": 14
+      }
+     }
+    },
+    {
+     "id": "61",
+     "name": "parseDollarsToCents converts the amounts people type",
+     "location": {
+      "start": {
+       "column": 3,
+       "line": 170
+      }
+     }
+    },
+    {
+     "id": "62",
+     "name": "parseDollarsToCents rounds a float-lossy amount to whole cents rather than truncating",
+     "location": {
+      "start": {
+       "column": 3,
+       "line": 186
+      }
+     }
+    },
+    {
+     "id": "64",
+     "name": "parseDollarsToCents rejects amounts too large to round-trip as a JSON number",
+     "location": {
+      "start": {
+       "column": 3,
+       "line": 205
+      }
+     }
+    },
+    {
+     "id": "66",
+     "name": "parseDollarsToCents keeps the sign and never returns -0",
+     "location": {
+      "start": {
+       "column": 3,
+       "line": 227
+      }
+     }
+    }
+   ]
+  }
+ }
+}

@@ -28,6 +28,17 @@ mode = os.environ.get("FAKE_MODE", "gaps")
 pkg = os.path.join(os.getcwd(), "packages", "app")
 report = os.path.join(pkg, "reports", "mutation", "mutation.json")
 print("stryker: mutating", *sys.argv[1:])
+if mode == "real":
+    # Replays a real Stryker report (FIXTURE) as if Stryker had just written it. Only
+    # projectRoot changes: the real one was the absolute path of the machine it ran on.
+    pkg = os.path.join(os.getcwd(), "packages", "shared")
+    report = os.path.join(pkg, "reports", "mutation", "mutation.json")
+    rep = json.load(open(os.environ["FIXTURE"]))
+    rep["projectRoot"] = pkg
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    json.dump(rep, open(report, "w"))
+    print("MUTATION_REPORTS " + json.dumps([{"package": "shared", "report": report, "files": list(rep["files"])}]))
+    sys.exit(0)
 if mode == "noline":
     sys.exit(0)
 if mode == "noreport":
@@ -168,6 +179,51 @@ nid=$(field "$out/c1.json" '[f["id"] for f in d["findings"] if f["status"]=="NoC
 (cd "$r" && FAKE_MODE=crash python3 "$MC" verify --before "$out/c1.json" --ids "$sid" --out "$out/v4") > "$TMP/v.json"; code=$?
 [ "$code" = 1 ] && [ "$(field "$TMP/v.json" 'd["killed"]')" = "[]" ] \
 	&& ok "a failed rerun confirms nothing" || bad "a failed rerun confirms nothing (exit $code)"
+
+# --- a real Stryker 10.1.1 report ---------------------------------------------
+# The fake above writes the report shape this script expects, so it cannot catch a
+# misreading of the real one. testdata/ holds a real report, trimmed to six mutants:
+# Stryker 10.1.1 run by scripts/mutation-changed.mjs on TaskRatchet's packages/shared,
+# with a weakly tested isPositiveStake (only `isPositiveStake(500)` is checked) planted at
+# the end of formatMoney.ts. Kept: two survivors on the planted `return cents > 0;`, three
+# Killed mutants on the planted lines (one spanning all three), and a survivor on line
+# 120, which the planted change never touched. The branch here adds exactly those lines.
+FIXTURE="$HERE/testdata/stryker-10.1.1-shared.mutation.json"
+rr="$TMP/real"
+mkdir -p "$rr/packages/shared/src"
+g init -q -b main "$rr"
+printf '{"scripts":{"test:mutation:changed":"node scripts/mutation-changed.mjs"}}\n' > "$rr/package.json"
+python3 - "$FIXTURE" "$rr/packages/shared/src/formatMoney.ts" <<'PY'
+import json, sys
+src = json.load(open(sys.argv[1]))["files"]["src/formatMoney.ts"]["source"]
+planted = "\nexport function isPositiveStake(cents: number): boolean {\n  return cents > 0;\n}\n"
+assert src.endswith(planted), "the fixture's source no longer ends with the planted function"
+open(sys.argv[2], "w").write(src[: -len(planted)])
+open(sys.argv[2] + ".planted", "w").write(src)
+PY
+g -C "$rr" add -A && g -C "$rr" commit -qm base
+g -C "$rr" checkout -qb feature
+mv "$rr/packages/shared/src/formatMoney.ts.planted" "$rr/packages/shared/src/formatMoney.ts"
+g -C "$rr" commit -qam plant
+(cd "$rr" && FAKE_MODE=real FIXTURE="$FIXTURE" python3 "$MC" run --base main --out "$out/real") > "$TMP/o.json"; code=$?
+[ "$code" = 0 ] && [ "$(field "$TMP/o.json" 'd["status"]')" = ran ] \
+	&& ok "a real report reads as ran" || bad "a real report reads as ran (exit $code: $(cat "$TMP/o.json"))"
+[ "$(field "$TMP/o.json" 'd["mutants_total"]')" = 6 ] \
+	&& [ "$(field "$TMP/o.json" 'd["on_changed_lines"]')" = "{'Killed': 3, 'Survived': 2}" ] \
+	&& ok "a real report's survivor on an unchanged line is left out" \
+	|| bad "a real report's survivor on an unchanged line is left out ($(field "$TMP/o.json" 'd.get("on_changed_lines")'))"
+[ "$(field "$TMP/o.json" '[(f["file"], f["line"], f["status"], f["original"], f["replacement"]) for f in d["findings"]]' | tr -d '\n')" \
+	= "[('packages/shared/src/formatMoney.ts', 157, 'Survived', 'cents > 0', 'true'), ('packages/shared/src/formatMoney.ts', 157, 'Survived', 'cents > 0', 'cents >= 0')]" ] \
+	&& ok "a real survivor comes out at its file:line with its original and replacement text" \
+	|| bad "a real survivor comes out at its file:line with its original and replacement text ($(field "$TMP/o.json" '[(f["file"], f["line"], f["original"], f["replacement"]) for f in d["findings"]]'))"
+[ "$(field "$TMP/o.json" 'sorted(f["description"] for f in d["findings"])')" \
+	= "['no test fails if \`cents > 0\` becomes \`cents >= 0\` at packages/shared/src/formatMoney.ts:157', 'no test fails if \`cents > 0\` becomes \`true\` at packages/shared/src/formatMoney.ts:157']" ] \
+	&& ok "a real survivor is described from the report's own source text" \
+	|| bad "a real survivor is described from the report's own source text ($(field "$TMP/o.json" '[f["description"] for f in d["findings"]]'))"
+[ "$(field "$TMP/o.json" '{tuple(f["covered_by"]) for f in d["findings"]}')" \
+	= "{('isPositiveStake (planted, weakly tested) accepts a positive stake',)}" ] \
+	&& ok "a real survivor names the tests that ran it" \
+	|| bad "a real survivor names the tests that ran it ($(field "$TMP/o.json" '[f["covered_by"] for f in d["findings"]]'))"
 
 # --- package manager ---------------------------------------------------------
 : > "$r/pnpm-lock.yaml"
