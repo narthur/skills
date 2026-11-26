@@ -112,7 +112,9 @@ HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 def changed_lines(diff_text):
     """{repo-relative path: set of new-side line numbers} from a `git diff -U0`."""
     out, path, body = {}, None, 0
-    for line in diff_text.splitlines():
+    # split("\n"), not splitlines(): git breaks lines only on \n, and splitlines also
+    # breaks on a form feed or U+2028 inside a line, which would throw the body count off.
+    for line in diff_text.split("\n"):
         if line.startswith("\\"):
             continue  # `\ No newline at end of file`: not counted in the hunk header
         if body > 0:
@@ -416,6 +418,8 @@ def _selftest():
         "@@ -9,0 +10 @@", "+++ added line, not a header", "@@ -20,0 +21 @@", "+x",
     ])
     assert changed_lines(tricky) == {"sp ace.ts": {1, 10, 21}}, changed_lines(tricky)
+    ff = "\n".join(["--- a/a.c", "+++ b/a.c", "@@ -1,0 +2,2 @@", "+x\x0c", "+++ y", "@@ -9,0 +10 @@", "+z"])
+    assert changed_lines(ff) == {"a.c": {2, 3, 10}}, changed_lines(ff)
 
     def mut(sl, sc, el, ec, status="Survived"):
         return {"id": "1", "mutatorName": "EqualityOperator", "replacement": ">",
