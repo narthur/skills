@@ -51,10 +51,13 @@ DEFAULT_TIMEOUT = 1500
 
 
 def _git(repo, *args):
-    return subprocess.run(
-        ["git", "-c", "core.quotePath=false", *args],
-        cwd=repo, capture_output=True, text=True, check=True,
-    ).stdout
+    p = subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=repo, capture_output=True)
+    # Decoded by hand, not text=True: universal newlines would turn a lone \r inside a
+    # changed line into a line break and throw changed_lines' hunk-body count off.
+    out, err = (b.decode("utf-8", "surrogateescape") for b in (p.stdout, p.stderr))
+    if p.returncode:
+        raise subprocess.CalledProcessError(p.returncode, p.args, out, err)
+    return out
 
 
 def toplevel(repo):
@@ -418,7 +421,7 @@ def _selftest():
         "@@ -9,0 +10 @@", "+++ added line, not a header", "@@ -20,0 +21 @@", "+x",
     ])
     assert changed_lines(tricky) == {"sp ace.ts": {1, 10, 21}}, changed_lines(tricky)
-    ff = "\n".join(["--- a/a.c", "+++ b/a.c", "@@ -1,0 +2,2 @@", "+x\x0c", "+++ y", "@@ -9,0 +10 @@", "+z"])
+    ff = "\n".join(["--- a/a.c", "+++ b/a.c", "@@ -1,0 +2,2 @@", "+x\x0c\ry", "+++ y", "@@ -9,0 +10 @@", "+z"])
     assert changed_lines(ff) == {"a.c": {2, 3, 10}}, changed_lines(ff)
 
     def mut(sl, sc, el, ec, status="Survived"):
