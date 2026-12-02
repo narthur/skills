@@ -17,9 +17,11 @@ Its contract:
   mutation-check.py verify --before <prefix>.json --ids <id,id,...> --out <prefix>
   mutation-check.py --selftest
 
-`run` first deletes any earlier <prefix>.json, before anything else, so a run that exits
-early or dies before writing its verdict leaves none behind: a missing verdict means the
-check did not run (unless it printed "absent", the one verdict written to no file).
+`run` first deletes any earlier <prefix>.json, as soon as its arguments parse and before
+it looks at the repo, so a run that exits early (not a git repo) or dies before writing
+its verdict leaves none behind: a missing verdict means the check did not run (unless it
+printed "absent", the one verdict written to no file). If that file cannot be deleted,
+`run` exits 1 with a message and prints no verdict.
 It reads the root package.json. With no such script it prints
 {"status": "absent"} and runs nothing. Otherwise it runs the script with <base>,
 writes the output to <prefix>.log, and prints (and writes to <prefix>.json) a
@@ -36,7 +38,8 @@ verdict:
                      files its entry lists, or an earlier pass with verdicts in the same
                      directory that timed out (the script is then not run at all). This
                      is a check that did NOT run; never read it as zero findings.
-Exit 0 for ran or absent, 1 for failed, 2 for usage errors.
+Exit 0 for ran or absent, 1 for failed or an earlier verdict that cannot be deleted, 2 for
+usage errors or a --repo that is not a git repo.
 
 `verify` re-runs the script with the same base (Stryker's --incremental makes the
 rerun cheap) and reports, for each id from the earlier verdict, whether that exact
@@ -622,7 +625,7 @@ def main(argv):
     # An earlier verdict at this path must not outlive this run: a run that exits early
     # (not a git repo) or dies before writing its own (killed, out of memory, session
     # ended) would leave the earlier one to be read as this run's result. So it goes
-    # before anything that can exit.
+    # before the repo check, the first exit after the arguments parse.
     stale = args.out + ".json"
     if args.cmd == "run":
         try:
