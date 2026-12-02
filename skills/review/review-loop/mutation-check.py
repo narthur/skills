@@ -625,7 +625,8 @@ def main(argv):
     # An earlier verdict at this path must not outlive this run: a run that exits early
     # (not a git repo) or dies before writing its own (killed, out of memory, session
     # ended) would leave the earlier one to be read as this run's result. So it goes
-    # before the repo check, the first exit after the arguments parse.
+    # before the repo check, the first exit a run can reach (--selftest and a missing
+    # subcommand exit earlier, but neither is a run).
     stale = args.out + ".json"
     if args.cmd == "run":
         try:

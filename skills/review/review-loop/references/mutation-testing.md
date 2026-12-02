@@ -87,7 +87,7 @@ The fixer's tests then go through Step 9 like every other fix, and the next cycl
 When the repo opted in, or any cycle's `run` returned `failed` (an unreadable package.json leaves opt-in unknown), add a `mutation` entry to Step 14's `--executed`:
 
 - every cycle's run `ran` → `{"status": "done"}`, with a `reason` naming what still was not checked when there is any: `"<n> changed file(s) not mutated; <m> mutant(s) unconfirmed"` from `unmutated` and the ids `verify` did not list as `killed`;
-- any cycle's run `failed`, or wrote no `<out>.json` without printing `absent` → `{"status": "skipped", "reason": "not checked in cycle <N>: <the verdict's reason, or `no verdict written`>"}`. A skipped cycle is never folded into a `done`.
+- any cycle's run `failed`, or left no verdict of its own (no `<out>.json` without printing `absent`, or a non-zero exit that printed none, whatever file is on disk) → `{"status": "skipped", "reason": "not checked in cycle <N>: <the verdict's reason, or `no verdict written`>"}`. A skipped cycle is never folded into a `done`.
 - any cycle's `verify` `failed` → `{"status": "skipped", "reason": "fixes not verified in cycle <N>: <the verdict's reason>"}`, for the same reason: the gate table is what a push reader scans, and a rerun that confirmed nothing must not read as done there.
 
 `mutation` is not a gate `looper plan` plans, so this entry does not change the tier. It reaches the PR comment's gate table, and the narrative's mutation line (`report-format.md`) says the rest.
