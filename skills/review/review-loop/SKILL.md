@@ -281,8 +281,8 @@ while agents_spent + <planned fan-out width this cycle> <= agent_cap:
     b. Run the parallel review subagents (Step 5) over this cycle's REVIEW SCOPE (see below). Each returns findings + suggested fixes. In cycle 1 only, and only if Step 4b (run once, before the loop) established a reviewable intent, also spawn Agent #9 (intent reconciliation).
        REVIEW SCOPE:
          - cycle 1: the full branch diff, `git diff origin/<base_branch>...HEAD` — nothing has been reviewed yet.
-         - cycles 2+: only the changes THIS loop has made since it last reviewed, i.e. `git diff <sha-at-end-of-prev-cycle>...HEAD` (the fix commit(s) from the previous cycle). The rest of the branch was already reviewed in cycle 1; re-reviewing it re-pays the whole cost for code that didn't change. Reviewing the fix delta still catches fix-induced regressions, which is the only new risk a later cycle introduces.
-       Record the current HEAD sha at the end of each cycle (Step 10) so the next cycle can diff against it.
+         - cycles 2+: only the changes THIS loop has made since it last reviewed, i.e. `git diff <prev-cycle-sha>...HEAD`, where `<prev-cycle-sha>` is the tip the previous cycle reviewed, before its fix commit(s), so the diff is exactly those fix commits. The rest of the branch was already reviewed in cycle 1; re-reviewing it re-pays the whole cost for code that didn't change. Reviewing the fix delta still catches fix-induced regressions, which is the only new risk a later cycle introduces.
+       Record the sha each cycle reviewed, before its fix commit (Step 10), so the next cycle can diff against it.
     c. For each finding, spawn a Haiku scorer subagent (Step 6). Score 0-100.
     d. Bucket by score AND risk profile (Step 8a):
        - structural (Agent #7) or intent-reconciliation (Agent #9), ≥40 → ask-user; <40 → report-only (never applied by score; Step 8b may settle one on recommendation)
@@ -351,12 +351,12 @@ Loop step (a2). Agent-written tests that nobody reviews line by line can pass wi
 python3 ~/.claude/skills/review-loop/mutation-check.py run --base <this cycle's base> --out <run dir>/mutation-c<N>
 ```
 
-`<this cycle's base>` is the base this cycle already diffs against: `origin/<base_branch>` in cycle 1, the previous-cycle sha on cycles 2+, `last_reviewed_sha` on a fast-path re-entry. Always pass it; never let the script fall back to its own default, which is usually a local `main` that may be stale. The fast path runs this step too. Always start the call with `run_in_background: true`, right after the code-analysis pass, and collect it before Step 8a: a large diff runs past the 600-second foreground cap, and a call cut off there writes no verdict.
+`<this cycle's base>` is the base this cycle already diffs against: `origin/<base_branch>` in cycle 1, the previous-cycle marker on cycles 2+ (the tip the previous cycle reviewed, before its fixes: Step 10), `last_reviewed_sha` on a fast-path re-entry. Always pass it; never let the script fall back to its own default, which is usually a local `main` that may be stale. The fast path runs this step too. Always start the call with `run_in_background: true`, right after the code-analysis pass, and collect it before Step 8a: a large diff runs past the 600-second foreground cap, and a call cut off there writes no verdict.
 
 - `status: "absent"` → not opted in; nothing to record.
 - `status: "ran"` → each entry in `findings` is a `Survived` or `NoCoverage` mutant on a changed line, already phrased as a test gap ("no test fails if `>=` becomes `>` at file:line"). They skip Haiku scoring and route as auto-fix (Step 6, Step 8a). Any file in `unmutated` (a changed source file, tracked or untracked, that no report covers) was not mutated; name it in the report. It is not a failure, since a Stryker config may leave a file out on purpose.
 - `status: "failed"` → the check did not run; its `reason` says why. Record it as a skipped check (Step 14) with that `reason`, name it in the report as not checked, and carry on. Never read it as zero survivors. After a timeout, every later cycle's `run` in this run returns `failed` at once without running the script, so record those cycles as not checked too.
-- no `<out>.json` once the background call has ended, and its output is not `status: "absent"` (`absent` is the one verdict written to no file) → the check did not run (killed, out of memory, session ended); record and report it exactly like `failed`. `run` deletes any earlier `<out>.json` as soon as its arguments parse, so a file that is there is this run's verdict, unless the call exited non-zero without printing a verdict (a usage error, or the earlier file could not be deleted): that is not checked too.
+- no `<out>.json` once the background call has ended, and its output is not `status: "absent"` (`absent` is the one verdict written to no file) → the check did not run (killed, out of memory, session ended); record and report it exactly like `failed`. `run` (and `verify`, for its own `--out`) deletes any earlier `<out>.json` as soon as its arguments parse, so a file that is there is this run's verdict, unless the call exited non-zero without printing a verdict (a usage error, or the earlier file could not be deleted): that is not checked too.
 
 **A mutation fix counts only once a rerun shows that mutant killed.** One fixer subagent writes or strengthens tests, then `mutation-check.py verify` re-runs the script and confirms each mutant by exact location; test edits that killed nothing are reverted, and every mutant not confirmed killed, including the ones the fixer judged equivalent or noise, is listed in the report rather than dropped. **Read `references/mutation-testing.md`** for the script contract, the fixer brief, the verify step and the recording rules before running this step's fixes.
 
@@ -567,7 +567,7 @@ git commit -m "fix(review): cycle <N> — <short summary of categories addressed
 
 Summary should mention the agent categories whose findings drove the cycle (e.g. "security + bug scan + CLAUDE.md").
 
-After committing, record `git rev-parse HEAD` — after the recommendation commit, when there is one — as the previous-cycle marker so the next cycle's review scope (Step 4 loop, step b) diffs against it. If the cycle made no commit (nothing to fix), the marker stays where it was.
+Before committing, note `git rev-parse HEAD`: the tip this cycle reviewed. That sha, not the commit you are about to make, is the previous-cycle marker, so the next cycle's review scope (Step 4 loop, step b) and its mutation base (Step 4c) cover exactly this cycle's fix commits, the recommendation commit included. A marker taken after committing would be the next cycle's `HEAD`, and `<marker>...HEAD` would be empty: the fixes would go unreviewed and unmutated. If the cycle made no commit (nothing to fix), the marker is that same sha, since nothing landed after it.
 
 **Then record the cycle in the run record — every cycle, including the one that applied nothing:**
 
@@ -694,8 +694,10 @@ honesty rule, and the full "when NOT to auto-push" spec.
 
    When the repo opted in to the mutation pass (Step 4c), or any cycle's `run` returned `failed`
    (an unreadable package.json leaves opt-in unknown), add a `mutation` entry too, though the
-   plan does not plan it: `done` when every cycle's `run` and `verify` ran, or `skipped` naming the
-   cycle and the verdict's reason when any failed (the exact entries are in
+   plan does not plan it: `done` when every cycle's `run` returned `ran` and every `verify` a cycle
+   needed (one whose fixer returned a `test` verdict) returned `ran`, or `skipped` naming the cycle
+   and the verdict's reason (or `no verdict written`) when any did not; a cycle with nothing to
+   verify runs no `verify` and does not count against `done` (the exact entries are in
    `references/mutation-testing.md`, *Recording it*). A repo whose every run returned `absent`
    gets no entry.
 

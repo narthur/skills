@@ -50,6 +50,12 @@ if mode == "noreport":
 if mode == "nothing":
     # Nothing changed that the script mutates: no reports at all, which is a clean run.
     print("MUTATION_REPORTS []"); sys.exit(0)
+if mode == "stderrfirst":
+    # An obsolete line on stderr, then the final one on stdout: the last line written is
+    # the one that counts, whichever stream carried it.
+    print("MUTATION_REPORTS " + json.dumps([{"package": "app", "report": report + ".obsolete", "files": ["src/a.ts"]}]),
+          file=sys.stderr, flush=True)
+    print("MUTATION_REPORTS []", flush=True); sys.exit(0)
 if mode == "hang":
     # Stryker's workers are grandchildren of the package manager. This one keeps no pipe
     # open, so only killing the process group stops it.
@@ -73,6 +79,14 @@ def m(i, line, c1, c2, status, repl=">"):
     return {"id": str(i), "mutatorName": "EqualityOperator", "replacement": repl, "status": status,
             "coveredBy": ["t1"], "killedBy": ["t1"] if status == "Killed" else [],
             "location": {"start": {"line": line, "column": c1}, "end": {"line": line, "column": c2}}}
+if mode == "quoted":
+    # A survivor in a file whose name git quotes in a diff header.
+    name = 'src/we"ird.ts'
+    files = {name: {"language": "typescript", "source": open(os.path.join(pkg, name)).read(),
+                    "mutants": [m(7, 1, 5, 11, "Survived")]}}
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    json.dump({"schemaVersion": "1", "projectRoot": pkg, "files": files}, open(report, "w"))
+    print("MUTATION_REPORTS " + json.dumps([{"package": "app", "report": report, "files": list(files)}])); sys.exit(0)
 src = open(os.path.join(pkg, "src", "a.ts")).read()
 shift = 1 if mode == "moved" else 0
 status = {"gaps": "Survived", "killed": "Killed", "moved": "Killed", "survived": "Survived", "crash": "Killed",
@@ -204,6 +218,12 @@ done
 	&& [ "$(field "$out/c1.json" 'd["unmutated"]')" = "[]" ] \
 	&& ok "a changed tracked source file no report covers is named as not mutated" \
 	|| bad "a changed tracked source file no report covers is named as not mutated ($(field "$TMP/o.json" 'd.get("unmutated")'), c1: $(field "$out/c1.json" 'd.get("unmutated")'))"
+# The last MUTATION_REPORTS line written wins across both streams. Read separately, the
+# obsolete stderr line would land after the final stdout one and point at no report.
+(cd "$r" && FAKE_MODE=stderrfirst python3 "$MC" run --base main --out "$out/stderrfirst") > "$TMP/o.json"; code=$?
+[ "$code" = 0 ] && [ "$(field "$TMP/o.json" '(d["status"], d["findings"])')" = "('ran', [])" ] \
+	&& ok "an obsolete stderr line before the final stdout line does not win" \
+	|| bad "an obsolete stderr line before the final stdout line does not win (exit $code: $(cat "$TMP/o.json"))"
 
 # --- a run that dies leaves no verdict, not an earlier one -----------------------
 # A background run killed before it writes <out>.json must read as not checked; a
@@ -311,6 +331,27 @@ for before in "$out/no-such-verdict.json" "$out/corrupt.json"; do
 	fi
 	rm -f "$out/v8.json"
 done
+# An earlier verify's `killed` list must not outlive a verify that wrote nothing: a
+# reader would take those ids as confirmed. v1 confirmed $sid; each call below exits
+# before it writes, on a usage error or outside a git repo.
+for how in ids-empty not-a-repo; do
+	cp "$out/v1.json" "$out/vstale.json"
+	if [ "$how" = ids-empty ]; then
+		(cd "$r" && python3 "$MC" verify --before "$out/c1.json" --ids "" --out "$out/vstale") >/dev/null 2>&1; code=$?
+	else
+		(cd "$TMP/notrepo" && python3 "$MC" verify --before "$out/c1.json" --ids "$sid" --out "$out/vstale") >/dev/null 2>&1; code=$?
+	fi
+	[ "$code" = 2 ] && [ ! -e "$out/vstale.json" ] \
+		&& ok "a verify that exits early ($how) deletes an earlier verdict at its --out" \
+		|| bad "a verify that exits early ($how) deletes an earlier verdict at its --out (exit $code; left: $([ -e "$out/vstale.json" ] && echo yes || echo no))"
+done
+# ...but never the --before it is about to read.
+cp "$out/c1.json" "$out/self.json"
+: > "$TMP/calls"
+(cd "$r" && python3 "$MC" verify --before "$out/self.json" --ids "$sid" --out "$out/self") >/dev/null 2>&1; code=$?
+[ "$code" = 2 ] && cmp -s "$out/c1.json" "$out/self.json" && [ ! -s "$TMP/calls" ] \
+	&& ok "verify refuses an --out that is its --before, and keeps that file" \
+	|| bad "verify refuses an --out that is its --before, and keeps that file (exit $code; kept: $([ -e "$out/self.json" ] && echo yes || echo no))"
 
 # --- a real Stryker 10.1.1 report ---------------------------------------------
 # The fake above writes the report shape this script expects, so it cannot catch a
@@ -369,6 +410,27 @@ for cfg in diff.mnemonicPrefix diff.noprefix; do
 		&& ok "$cfg does not move the findings off the changed lines" \
 		|| bad "$cfg does not move the findings off the changed lines ($(field "$TMP/o.json" 'd.get("findings")'))"
 done
+
+# --- names git quotes in a diff header ------------------------------------------
+# core.quotePath=false still leaves a name holding a double quote or a tab quoted:
+# +++ "b/packages/app/src/we\"ird.ts". Read as-is, it matches no report key and does not
+# end in .ts, so its survivor and its unmutated entry would both vanish.
+rq="$TMP/quoted"
+mkdir -p "$rq/packages/app/src"
+g init -q -b main "$rq"
+printf '{"scripts":{"test:mutation:changed":"node scripts/mutation-changed.mjs"}}\n' > "$rq/package.json"
+g -C "$rq" add -A && g -C "$rq" commit -qm base
+g -C "$rq" checkout -qb feature
+printf 'if (q >= 1) {}\n' > "$rq/packages/app/src/we\"ird.ts"
+printf 'if (t >= 1) {}\n' > "$rq/packages/app/src/t"$'\t'"ab.ts"
+g -C "$rq" add -A && g -C "$rq" commit -qm quoted
+(cd "$rq" && FAKE_MODE=quoted python3 "$MC" run --base main --out "$out/quoted") > "$TMP/o.json"; code=$?
+[ "$code" = 0 ] && [ "$(field "$TMP/o.json" '[(f["file"], f["line"]) for f in d["findings"]]')" = "[('packages/app/src/we\"ird.ts', 1)]" ] \
+	&& ok "a survivor in a file whose name git quotes is a finding" \
+	|| bad "a survivor in a file whose name git quotes is a finding (exit $code: $(field "$TMP/o.json" 'd.get("findings")'))"
+[ "$(field "$TMP/o.json" 'd["unmutated"]')" = "['packages/app/src/t\\tab.ts']" ] \
+	&& ok "a changed file whose name git quotes is named as not mutated" \
+	|| bad "a changed file whose name git quotes is named as not mutated ($(field "$TMP/o.json" 'd.get("unmutated")'))"
 
 # --- package manager ---------------------------------------------------------
 : > "$r/pnpm-lock.yaml"

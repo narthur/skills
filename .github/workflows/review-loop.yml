@@ -212,11 +212,13 @@ jobs:
       # Raised from 10 to 14 deliberately: four more for mutation-check.py's failure-reads-
       # as-pass guards (zero mutants, unreadable package.json, stale report, untracked file).
       # Raised from 14 to 15 deliberately: mutation-unmutated-tracked-file-unnamed, for a
-      # changed tracked file no report covers.
+      # changed tracked file no report covers. Raised from 15 to 18 deliberately: three for
+      # PR #20's CodeRabbit fixes (a quoted diff path, stderr read after stdout, a stale
+      # verify verdict kept).
       - name: no catalog entry has gone missing
         run: |
           n=$(ls skills/review/review-loop/mutations/*.mut | wc -l | tr -d ' ')
-          [ "$n" -ge 15 ] || { echo "only $n mutations, expected at least 15 — was one deleted?"; exit 1; }
+          [ "$n" -ge 18 ] || { echo "only $n mutations, expected at least 18 — was one deleted?"; exit 1; }
           echo "$n mutations present"
 
       # looper on PATH for the same reason as above: the entries that verify through the Stop

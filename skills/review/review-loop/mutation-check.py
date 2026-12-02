@@ -41,7 +41,9 @@ verdict:
 Exit 0 for ran or absent, 1 for failed or an earlier verdict that cannot be deleted, 2 for
 usage errors or a --repo that is not a git repo.
 
-`verify` re-runs the script with the same base (Stryker's --incremental makes the
+`verify` deletes any earlier <prefix>.json at the same point and for the same reason as
+`run`, after refusing (exit 2) an --out whose <prefix>.json is the --before file. It
+re-runs the script with the same base (Stryker's --incremental makes the
 rerun cheap) and reports, for each id from the earlier verdict, whether that exact
 mutant is now Killed. Only `killed` ids count as fixed; a mutant the rerun shows as
 Timeout is not_killed, though Stryker counts it as detected. Exit 0 when the rerun ran
@@ -154,6 +156,24 @@ def parse_reports_line(text):
 
 
 HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+# git's C-style escapes in a quoted path: \" \\ \a \b \t \n \v \f \r, or three octal digits.
+C_ESCAPE = re.compile(rb'\\([0-7]{3}|.)', re.DOTALL)
+C_ESCAPES = {b'"': b'"', b"\\": b"\\", b"a": b"\a", b"b": b"\b", b"t": b"\t",
+             b"n": b"\n", b"v": b"\v", b"f": b"\f", b"r": b"\r"}
+
+
+def unquote_path(s):
+    """A diff header path with git's quoting undone.
+
+    core.quotePath=false leaves non-ASCII bytes alone, but git still quotes a name that
+    holds a double quote, a backslash or a control character such as a tab, prefix
+    included: "b/we\\"ird.ts". Left quoted, the path matches no report key and does not
+    end in a source extension, so its survivors and its unmutated entry both vanish."""
+    if len(s) < 2 or s[0] != '"' or s[-1] != '"':
+        return s
+    raw = s[1:-1].encode("utf-8", "surrogateescape")
+    raw = C_ESCAPE.sub(lambda m: bytes([int(m[1], 8)]) if len(m[1]) == 3 else C_ESCAPES.get(m[1], m[1]), raw)
+    return raw.decode("utf-8", "surrogateescape")
 
 
 def changed_lines(diff_text):
@@ -170,8 +190,9 @@ def changed_lines(diff_text):
             body -= 1
             continue
         if line.startswith("+++ "):
-            # git appends a tab to a path containing a space.
-            target = line[4:].rstrip("\t")
+            # git appends a tab to a path containing a space, and quotes one holding a
+            # double quote, a backslash or a control character.
+            target = unquote_path(line[4:].rstrip("\t"))
             path = None if target == "/dev/null" else target.removeprefix("b/")
             continue
         m = HUNK.match(line)
@@ -391,13 +412,16 @@ def execute(root, cmd, base, log, timeout):
     try:
         # Its own session, so a timeout can kill the whole process group: killing only
         # the package manager would leave Stryker and its test-runner workers running.
+        # stderr goes down the stdout pipe: the last MUTATION_REPORTS line is the one read,
+        # and reading the streams separately would put every stderr line after every
+        # stdout line, whichever came last.
         p = subprocess.Popen([*cmd, base], cwd=root, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True, start_new_session=True)
+                             stderr=subprocess.STDOUT, text=True, start_new_session=True)
     except OSError as e:
         code, text = 127, f"cannot run {cmd[0]}: {e}\n"
     else:
         try:
-            out, err = p.communicate(timeout=timeout)
+            out, _ = p.communicate(timeout=timeout)
             code = p.returncode
         except subprocess.TimeoutExpired:
             code = None
@@ -406,12 +430,12 @@ def execute(root, cmd, base, log, timeout):
             except ProcessLookupError:
                 pass
             try:
-                out, err = p.communicate(timeout=10)
+                out, _ = p.communicate(timeout=10)
             except subprocess.TimeoutExpired:
-                # A process that left the group still holds the pipes; give up on the output.
+                # A process that left the group still holds the pipe; give up on the output.
                 p.kill()
-                out, err = "", ""
-        text = (out or "") + (err or "")
+                out = ""
+        text = out or ""
     secs = round(time.time() - t0, 1)
     os.makedirs(os.path.dirname(os.path.abspath(log)), exist_ok=True)
     with open(log, "w") as fh:
@@ -569,6 +593,13 @@ def _selftest():
         "@@ -9,0 +10 @@", "+++ added line, not a header", "@@ -20,0 +21 @@", "+x",
     ])
     assert changed_lines(tricky) == {"sp ace.ts": {1, 10, 21}}, changed_lines(tricky)
+    # A name git quotes: a double quote, a tab (with a space, so the trailing tab too),
+    # and an octal-escaped byte. Unquoted names pass through untouched.
+    quoted = "\n".join(['+++ "b/we\\"ird.ts"', "@@ -0,0 +1 @@", "+a",
+                        '+++ "b/t a\\tb.ts"\t', "@@ -0,0 +2 @@", "+b",
+                        '+++ "b/\\303\\274.ts"', "@@ -0,0 +3 @@", "+c"])
+    assert changed_lines(quoted) == {'we"ird.ts': {1}, "t a\tb.ts": {2}, "ü.ts": {3}}, changed_lines(quoted)
+    assert unquote_path("b/plain.ts") == "b/plain.ts" and unquote_path('"') == '"'
     ff = "\n".join(["--- a/a.c", "+++ b/a.c", "@@ -1,0 +2,2 @@", "+x\x0c\ry", "+++ y", "@@ -9,0 +10 @@", "+z"])
     assert changed_lines(ff) == {"a.c": {2, 3, 10}}, changed_lines(ff)
 
@@ -622,20 +653,24 @@ def main(argv):
         return 0
     if args.cmd is None:
         ap.error("a subcommand is required")
-    # An earlier verdict at this path must not outlive this run: a run that exits early
-    # (not a git repo) or dies before writing its own (killed, out of memory, session
-    # ended) would leave the earlier one to be read as this run's result. So it goes
-    # before the repo check, the first exit a run can reach (--selftest and a missing
+    # An earlier verdict at this path must not outlive this call: a run or verify that
+    # exits early (not a git repo, a usage error) or dies before writing its own (killed,
+    # out of memory, session ended) would leave the earlier one to be read as this call's
+    # result, and an earlier verify's `killed` list as confirmed fixes. So it goes before
+    # the repo check, the first exit a call can reach (--selftest and a missing
     # subcommand exit earlier, but neither is a run).
     stale = args.out + ".json"
-    if args.cmd == "run":
-        try:
-            os.remove(stale)
-        except FileNotFoundError:
-            pass
-        except OSError as e:
-            print(f"mutation-check: cannot remove the earlier verdict {stale}: {e}", file=sys.stderr)
-            return 1
+    if args.cmd == "verify" and os.path.realpath(stale) == os.path.realpath(args.before):
+        # Deleting it would delete the verdict verify is about to read.
+        print(f"mutation-check: --out {args.out} would overwrite --before {args.before}", file=sys.stderr)
+        return 2
+    try:
+        os.remove(stale)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        print(f"mutation-check: cannot remove the earlier verdict {stale}: {e}", file=sys.stderr)
+        return 1
     try:
         # Real paths throughout: Stryker records its cwd as projectRoot, and on macOS
         # a temp dir is reachable as both /var/... and /private/var/....

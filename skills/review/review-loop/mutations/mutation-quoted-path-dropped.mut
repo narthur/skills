@@ -1,0 +1,8 @@
+target: skills/review/review-loop/mutation-check.py
+verify: bash skills/review/review-loop/mutation-check.test.sh
+expect: FAIL  a survivor in a file whose name git quotes is a finding
+why:    core.quotePath=false still leaves a name holding a double quote, a backslash or a control character quoted in a diff header ("b/we\"ird.ts"). Kept quoted, the path matches no report key, so its survivors drop as off the changed lines, and it does not end in a source extension, so it is not named as unmutated either. The run reads as "ran, 0 findings" over a file it never judged.
+--- old
+            target = unquote_path(line[4:].rstrip("\t"))
+--- new
+            target = line[4:].rstrip("\t")
