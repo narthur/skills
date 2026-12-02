@@ -17,15 +17,18 @@ Its contract:
   mutation-check.py verify --before <prefix>.json --ids <id,id,...> --out <prefix>
   mutation-check.py --selftest
 
-`run` reads the root package.json. With no such script it prints
+`run` first deletes any earlier <prefix>.json, so a run that dies before writing its
+verdict leaves none behind: a missing verdict means the check did not run.
+It reads the root package.json. With no such script it prints
 {"status": "absent"} and runs nothing. Otherwise it runs the script with <base>,
 writes the output to <prefix>.log, and prints (and writes to <prefix>.json) a
 verdict:
   status "ran"    -> findings[]: every Survived or NoCoverage mutant on a line the
                      working tree changed since the merge-base, framed as a test gap,
                      each carrying its bucket.py routing fields. An untracked file counts
-                     as changed throughout; untracked_unmutated[] lists the untracked
-                     source files no report covers, which were not checked.
+                     as changed throughout. unmutated[] lists the changed source files,
+                     tracked or untracked, that no report covers: they were not checked
+                     (a Stryker config may leave them out on purpose, so it is not a failure).
   status "failed" -> reason: a package.json that cannot be read, a non-zero exit, a
                      timeout, a missing MUTATION_REPORTS line, a report that cannot be
                      read, was not written during this run, or has no mutants for the
@@ -36,8 +39,10 @@ Exit 0 for ran or absent, 1 for failed, 2 for usage errors.
 
 `verify` re-runs the script with the same base (Stryker's --incremental makes the
 rerun cheap) and reports, for each id from the earlier verdict, whether that exact
-mutant is now Killed. Only `killed` ids count as fixed. Exit 0 when the rerun ran
-(whatever it found), 1 when it failed, in which case no id is confirmed.
+mutant is now Killed. Only `killed` ids count as fixed; a mutant the rerun shows as
+Timeout is not_killed, though Stryker counts it as detected. Exit 0 when the rerun ran
+(whatever it found), 1 when it failed or --before cannot be read, in which case no id
+is confirmed, and 2 when --ids names no id or one the earlier verdict does not hold.
 """
 import argparse
 import hashlib
@@ -187,11 +192,22 @@ def branch_changes(root, base):
     untracked = [p for p in _git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0") if p]
     for p in untracked:
         changed[p] = ALL_LINES
-    return mb, changed, untracked
+    return mb, changed
 
 
 def is_source(path):
     return path.endswith(SOURCE_EXTS) and not NOT_SOURCE.search(path)
+
+
+def unmutated(changed, covered):
+    """The changed source files no report covers, tracked or untracked.
+
+    Without this list, a changed file the script did not mutate (MUTATION_REPORTS [],
+    or an entry whose `files` leaves it out) reads as "ran, 0 findings" over code no
+    mutant touched. A file whose only change is a deletion has no new line a mutant
+    could land on, so it is not listed."""
+    return sorted(p for p, lines in changed.items()
+                  if is_source(p) and p not in covered and (lines is ALL_LINES or lines))
 
 
 def mutant_lines(m):
@@ -440,7 +456,7 @@ def check(root, base, out, timeout):
     log = out + ".log"
     verdict = {"status": "failed", "script": SCRIPT, "base": base, "command": [*cmd, base], "log": log}
     try:
-        verdict["merge_base"], changed, untracked = branch_changes(root, base)
+        verdict["merge_base"], changed = branch_changes(root, base)
     except subprocess.CalledProcessError as e:
         verdict["reason"] = f"cannot diff against {base!r}: {e.stderr.strip() or e}"
         return verdict
@@ -462,7 +478,7 @@ def check(root, base, out, timeout):
         return verdict
     verdict.update(status="ran", reason=None, reports=entries, mutants_total=total,
                    on_changed_lines=counts, findings=findings,
-                   untracked_unmutated=[p for p in untracked if is_source(p) and p not in covered])
+                   unmutated=unmutated(changed, covered))
     return verdict
 
 
@@ -504,6 +520,9 @@ def verify(root, before, ids, out, timeout):
         if hit is None:
             missing.append(i)
         elif hit[0]["status"] == "Killed":
+            # Killed only. Stryker counts Timeout as detected too, but a timeout can come
+            # from a slow machine or a hung worker as easily as from the new test, so it
+            # does not confirm that the test catches the mutant.
             killed.append({"id": i, "killed_by": test_names(hit[1], hit[0].get("killedBy"))})
         else:
             not_killed.append({"id": i, "status": hit[0]["status"]})
@@ -570,6 +589,9 @@ def _selftest():
                    ("README.md", False), ("src/a.spec.js", False)):
         assert is_source(p) is src, p
     assert 1 in ALL_LINES and 10 ** 6 in ALL_LINES
+    changed = {"src/a.ts": {1}, "src/gone.ts": set(), "src/a.test.ts": {1}, "new.ts": ALL_LINES,
+               "README.md": {1}, "src/b.ts": {2}}
+    assert unmutated(changed, {"src/b.ts"}) == ["new.ts", "src/a.ts"], unmutated(changed, {"src/b.ts"})
 
     assert detect("/nonexistent-dir-for-selftest") is None
     print("selftest ok")
@@ -604,15 +626,37 @@ def main(argv):
         print(f"mutation-check: not a git repo: {e.stderr.strip()}", file=sys.stderr)
         return 2
     if args.cmd == "run":
+        # An earlier verdict at this path must not outlive this run: a run that dies
+        # before writing its own (killed, out of memory, session ended) would leave the
+        # earlier one to be read as this run's result.
+        try:
+            os.remove(args.out + ".json")
+        except FileNotFoundError:
+            pass
         verdict = check(root, args.base, args.out, args.timeout)
         _emit(verdict, None if verdict["status"] == "absent" else args.out)
         return 1 if verdict["status"] == "failed" else 0
-    with open(args.before) as fh:
-        before = json.load(fh)
+    ids = [i for i in args.ids.split(",") if i]
+    if not ids:
+        # A usage error, not "verify everything": nothing to confirm, so nothing is run.
+        print("mutation-check: --ids names no mutant id", file=sys.stderr)
+        return 2
+    try:
+        with open(args.before) as fh:
+            before = json.load(fh)
+        if not isinstance(before, dict):
+            raise ValueError("not a JSON object")
+    except (OSError, ValueError) as e:
+        # The earlier verdict is gone or corrupt, so no id can be looked up: a failed
+        # verify that confirms nothing, recorded like any other, not a traceback.
+        res = {"status": "failed", "script": SCRIPT, "killed": [], "not_killed": [], "missing": ids,
+               "reason": f"cannot read the earlier verdict {args.before}: {e}"}
+        _emit(res, args.out)
+        return 1
     if before.get("status") != "ran":
         print("mutation-check: the earlier verdict did not run, so it has nothing to verify", file=sys.stderr)
         return 2
-    res = verify(root, before, args.ids.split(","), args.out, args.timeout)
+    res = verify(root, before, ids, args.out, args.timeout)
     _emit(res, args.out)
     return 0 if res["status"] == "ran" else 1
 

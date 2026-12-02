@@ -28,6 +28,10 @@ mode = os.environ.get("FAKE_MODE", "gaps")
 pkg = os.path.join(os.getcwd(), "packages", "app")
 report = os.path.join(pkg, "reports", "mutation", "mutation.json")
 print("stryker: mutating", *sys.argv[1:])
+if os.environ.get("PROBE"):
+    # Records whether a verdict file was on disk while the script ran: a run that dies
+    # here must leave no verdict behind, an earlier one included.
+    open(os.environ["PROBE"] + ".seen", "w").write(str(os.path.exists(os.environ["PROBE"])))
 if mode == "real":
     # Replays a real Stryker report (FIXTURE) as if Stryker had just written it. Only
     # projectRoot changes: the real one was the absolute path of the machine it ran on.
@@ -194,6 +198,21 @@ done
 (cd "$r" && FAKE_MODE=nothing python3 "$MC" run --base main --out "$out/nothing") > "$TMP/o.json"; code=$?
 [ "$code" = 0 ] && [ "$(field "$TMP/o.json" '(d["status"], d["findings"])')" = "('ran', [])" ] \
 	&& ok "MUTATION_REPORTS [] reads as ran with no findings" || bad "MUTATION_REPORTS [] reads as ran with no findings (exit $code: $(cat "$TMP/o.json"))"
+# ...but the changed source file it left unmutated is named, so the run does not read as
+# having checked it. The control: c1's report covers the same file, so c1 names nothing.
+[ "$(field "$TMP/o.json" 'd["unmutated"]')" = "['packages/app/src/a.ts']" ] \
+	&& [ "$(field "$out/c1.json" 'd["unmutated"]')" = "[]" ] \
+	&& ok "a changed tracked source file no report covers is named as not mutated" \
+	|| bad "a changed tracked source file no report covers is named as not mutated ($(field "$TMP/o.json" 'd.get("unmutated")'), c1: $(field "$out/c1.json" 'd.get("unmutated")'))"
+
+# --- a run that dies leaves no verdict, not an earlier one -----------------------
+# A background run killed before it writes <out>.json must read as not checked; a
+# verdict from an earlier attempt at the same --out would read as this one's result.
+cp "$out/c1.json" "$out/retry.json"
+(cd "$r" && FAKE_MODE=nothing PROBE="$out/retry.json" python3 "$MC" run --base main --out "$out/retry") >/dev/null
+[ "$(cat "$out/retry.json.seen" 2>/dev/null)" = False ] \
+	&& ok "run deletes an earlier verdict at its --out before the script starts" \
+	|| bad "run deletes an earlier verdict at its --out before the script starts (seen: $(cat "$out/retry.json.seen" 2>/dev/null))"
 
 # A package.json that cannot be read cannot say the repo did not opt in.
 for manifest in '{"scripts": {nope' '[]' '{"scripts": "x"}'; do
@@ -218,13 +237,13 @@ printf 'test\n' > "$r/packages/app/src/new.test.ts"
 [ "$code" = 0 ] && [ "$(field "$TMP/o.json" '[f["line"] for f in d["findings"] if f["file"]=="packages/app/src/new.ts"]')" = "[1]" ] \
 	&& ok "a survivor in an untracked new file is a finding" \
 	|| bad "a survivor in an untracked new file is a finding (exit $code: $(field "$TMP/o.json" 'd.get("findings")'))"
-[ "$(field "$TMP/o.json" 'd["untracked_unmutated"]')" = "[]" ] \
+[ "$(field "$TMP/o.json" 'd["unmutated"]')" = "[]" ] \
 	&& ok "an untracked file the script mutated is not listed as unchecked" \
-	|| bad "an untracked file the script mutated is not listed as unchecked ($(field "$TMP/o.json" 'd.get("untracked_unmutated")'))"
+	|| bad "an untracked file the script mutated is not listed as unchecked ($(field "$TMP/o.json" 'd.get("unmutated")'))"
 (cd "$r" && python3 "$MC" run --base main --out "$out/untracked2") > "$TMP/o.json"; code=$?
-[ "$code" = 0 ] && [ "$(field "$TMP/o.json" 'd["untracked_unmutated"]')" = "['packages/app/src/new.ts']" ] \
+[ "$code" = 0 ] && [ "$(field "$TMP/o.json" 'd["unmutated"]')" = "['packages/app/src/new.ts']" ] \
 	&& ok "an untracked source file no report covers is named, tests left out" \
-	|| bad "an untracked source file no report covers is named, tests left out (exit $code: $(field "$TMP/o.json" 'd.get("untracked_unmutated")'))"
+	|| bad "an untracked source file no report covers is named, tests left out (exit $code: $(field "$TMP/o.json" 'd.get("unmutated")'))"
 rm "$r/packages/app/src/new.ts" "$r/packages/app/src/new.test.ts"
 
 # --- routing: findings carry bucket.py's fields themselves ---------------------
@@ -261,6 +280,25 @@ nid=$(field "$out/c1.json" '[f["id"] for f in d["findings"] if f["status"]=="NoC
 (cd "$r" && python3 "$MC" verify --before "$out/c1.json" --ids "nope" --out "$out/v6") >/dev/null 2>&1; code=$?
 [ "$code" = 2 ] && [ ! -e "$out/v6.json" ] \
 	&& ok "an id not in the earlier verdict is a usage error" || bad "an id not in the earlier verdict is a usage error (exit $code)"
+for ids in "" ","; do
+	: > "$TMP/calls"
+	(cd "$r" && python3 "$MC" verify --before "$out/c1.json" --ids "$ids" --out "$out/v7") >/dev/null 2>&1; code=$?
+	[ "$code" = 2 ] && [ ! -s "$TMP/calls" ] && [ ! -e "$out/v7.json" ] \
+		&& ok "--ids '$ids' is a usage error that reruns nothing" \
+		|| bad "--ids '$ids' is a usage error that reruns nothing (exit $code, calls: $(cat "$TMP/calls"))"
+done
+printf '{"status": "ran", nope' > "$out/corrupt.json"
+for before in "$out/no-such-verdict.json" "$out/corrupt.json"; do
+	: > "$TMP/calls"
+	(cd "$r" && python3 "$MC" verify --before "$before" --ids "$sid" --out "$out/v8") > "$TMP/v.json" 2> "$TMP/v.err"; code=$?
+	if [ "$code" = 1 ] && ! grep -q Traceback "$TMP/v.err" && [ ! -s "$TMP/calls" ] \
+		&& [ "$(field "$out/v8.json" '(d["status"], d["killed"], d["missing"])')" = "('failed', [], ['$sid'])" ]; then
+		ok "an unreadable --before ($(basename "$before")) is a failed verify, not a traceback"
+	else
+		bad "an unreadable --before ($(basename "$before")) is a failed verify, not a traceback (exit $code: $(cat "$TMP/v.err"))"
+	fi
+	rm -f "$out/v8.json"
+done
 
 # --- a real Stryker 10.1.1 report ---------------------------------------------
 # The fake above writes the report shape this script expects, so it cannot catch a

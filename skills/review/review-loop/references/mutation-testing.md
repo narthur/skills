@@ -11,7 +11,7 @@ A repo opts in by defining a root `package.json` script named `test:mutation:cha
 The script must:
 
 - take an optional base ref as its only argument;
-- mutate only the non-test source files changed since `git merge-base HEAD <base>` (working tree, so uncommitted edits count). Untracked files need not be mutated: the helper counts every line of an untracked file as changed, so a script that mutates them gets their survivors as findings, and a script that does not gets them listed in the verdict's `untracked_unmutated` as not checked;
+- mutate only the non-test source files changed since `git merge-base HEAD <base>` (working tree, so uncommitted edits count). The helper counts every line of an untracked file as changed, so a script that mutates untracked files gets their survivors as findings. Any changed source file, tracked or untracked, that no report covers is listed in the verdict's `unmutated` as not checked, so a script (or a Stryker config) may leave files out on purpose without the run reading as having checked them;
 - print a line `MUTATION_REPORTS <json array of {package, report, files}>`, where each `report` is a path to a Stryker [mutation-testing-report-schema](https://github.com/stryker-mutator/mutation-testing-elements/tree/master/packages/report-schema) JSON file. The helper reads the last such line in the script's combined stdout and stderr and ignores other output;
 - exit 0 when Stryker ran, surviving mutants included, and non-zero only when Stryker itself failed.
 
@@ -33,9 +33,11 @@ python3 ~/.claude/skills/review-loop/mutation-check.py run --base <this cycle's 
 
 Always start it with `run_in_background: true` right after the code-analysis pass, spawn the Step 5 agents, and collect it before Step 8a bucketing. A foreground Bash call is cut off at 600 seconds, before the helper writes a verdict, and a 15-file api diff in TaskRatchet takes 4.5 minutes or more. The helper kills the script and every process it started after `--timeout` seconds (default 1500) and reports a timeout as a failure. A pass that timed out would cost as much again on the next cycle, so after a timeout every later `run` whose `--out` is in the same run dir returns `failed` at once without running the script; each of those cycles is recorded as not checked. A retry of the timed-out pass itself, with the same `--out`, still runs. If the log at `<run dir>/mutation-c<N>.log` shows a sandbox refusal (`EPERM`, `Operation not permitted`), re-run the same command with the sandbox off.
 
-The helper writes the script's output to `<out>.log` and its verdict to `<out>.json`, and prints the verdict:
+The time is bounded per call, not per review. In the worst case each cycle pays a full `run` and a full `verify`, so a review can spend up to cycles × (`run` + `verify`) × `--timeout` on mutation: 50 minutes a cycle at the 1500 s default, and the loop's bound is in agents, not cycles. In practice the timeout skip above stops later `run`s after the first timeout, and `--incremental` makes reruns cheap; there is no budget across cycles beyond that.
 
-- **`ran`** has `findings[]`: every `Survived` or `NoCoverage` mutant whose span touches a line the working tree changed since the merge-base. It also carries `on_changed_lines`, the count of every status on those lines, `mutants_total`, and `untracked_unmutated`, the untracked source files no report covers. Name each of those in the report as not checked. Mutants on unchanged lines are never findings, even in a changed file. `Killed`, `Timeout`, `CompileError`, `RuntimeError` and `Ignored` are not test gaps.
+The helper writes the script's output to `<out>.log` and its verdict to `<out>.json`, and prints the verdict. `run` deletes any earlier `<out>.json` before it starts, so a background call that dies before writing a verdict (killed, out of memory, the session ended) leaves no `<out>.json` at all. **A missing `<out>.json` means the check did not run**: record and report it exactly like `failed`, never as a clean run, and never fall back to an earlier cycle's file.
+
+- **`ran`** has `findings[]`: every `Survived` or `NoCoverage` mutant whose span touches a line the working tree changed since the merge-base. It also carries `on_changed_lines`, the count of every status on those lines, `mutants_total`, and `unmutated`, the changed source files (tracked or untracked: a supported code extension, not a test, mock or type declaration, with at least one added or changed line) that no report covers. Name each of those in the report as not mutated. They do not fail the run, since a Stryker config may exclude a file on purpose, but they were not checked. Mutants on unchanged lines are never findings, even in a changed file. `Killed`, `Timeout`, `CompileError`, `RuntimeError` and `Ignored` are not test gaps.
 - **`failed`** has a `reason`: the root `package.json` cannot be read, the script exited non-zero, ran past the timeout, or printed no `MUTATION_REPORTS` line, a report cannot be read, was not written during this run, or has no mutants although its entry lists files, or an earlier pass in this run timed out. It has no `findings` key. **This is a check that did not run, never a pass.** Record it as skipped (below) and carry on with the cycle. Do not retry it in a loop, and do not read an earlier cycle's verdict as this one's.
 - **`absent`**: not opted in. Nothing to record.
 
@@ -69,10 +71,10 @@ The learnings file's Dismissed list still applies. A mutant matching a dismissal
 
    It re-runs the script with the same base and looks up each mutant by file, mutator, replacement and exact location. Each id lands in one of three lists:
    - `killed` (with `killed_by`, the killing tests' names): the only ids that count as fixed.
-   - `not_killed` (with the status it still has): the new test did not catch the mutant.
+   - `not_killed` (with the status it still has): the new test did not catch the mutant. A mutant the rerun shows as `Timeout` lands here, though Stryker counts a timeout as detected: a timeout can come from a slow machine or a hung worker as easily as from the new test, so it does not confirm the test catches the mutant, and the edit is reverted like any other unconfirmed one.
    - `missing`: the mutant is not in the rerun at that location, usually because the fixer edited the source after all. It is not confirmed.
 
-   A `failed` rerun confirms nothing: every id is unconfirmed.
+   A `failed` rerun confirms nothing: every id is unconfirmed. An unreadable `--before` (gone, or not valid JSON) is a `failed` verify too. `--ids` must name at least one id from the earlier verdict; an empty list, or an id the verdict does not hold, is a usage error (exit 2) that reruns nothing and writes no verdict.
 
 3. **Keep only test edits that killed something.** Revert a test edit whose every target mutant is unconfirmed. A test that was meant to kill a mutant and does not is not evidence of anything, and keeping it would inflate the suite with assertions nobody verified. If one edit targeted several mutants and killed some, keep it and report the rest as unconfirmed.
 
@@ -84,8 +86,8 @@ The fixer's tests then go through Step 9 like every other fix, and the next cycl
 
 When the repo opted in, or any cycle's `run` returned `failed` (an unreadable package.json leaves opt-in unknown), add a `mutation` entry to Step 14's `--executed`:
 
-- every cycle's run `ran` → `{"status": "done"}`, with a `reason` naming what still was not checked when there is any: `"<n> untracked file(s) not checked; <m> mutant(s) unconfirmed"` from `untracked_unmutated` and the ids `verify` did not list as `killed`;
-- any cycle's run `failed` → `{"status": "skipped", "reason": "not checked in cycle <N>: <the verdict's reason>"}`. A skipped cycle is never folded into a `done`.
+- every cycle's run `ran` → `{"status": "done"}`, with a `reason` naming what still was not checked when there is any: `"<n> changed file(s) not mutated; <m> mutant(s) unconfirmed"` from `unmutated` and the ids `verify` did not list as `killed`;
+- any cycle's run `failed`, or wrote no `<out>.json` → `{"status": "skipped", "reason": "not checked in cycle <N>: <the verdict's reason, or `no verdict written`>"}`. A skipped cycle is never folded into a `done`.
 - any cycle's `verify` `failed` → `{"status": "skipped", "reason": "fixes not verified in cycle <N>: <the verdict's reason>"}`, for the same reason: the gate table is what a push reader scans, and a rerun that confirmed nothing must not read as done there.
 
 `mutation` is not a gate `looper plan` plans, so this entry does not change the tier. It reaches the PR comment's gate table, and the narrative's mutation line (`report-format.md`) says the rest.

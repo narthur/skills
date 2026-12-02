@@ -100,11 +100,11 @@ Upstream security prompt (Step 2a): <in sync at claude-code X.Y.Z | DRIFT — ve
 
 Static-analysis (Step 4a): autofixed <count>; security/secret/SAST findings <resolved/surfaced>; quality residue by tool: <tool=N, …>; skipped tools: <list or none>; errored tools, NOT scanned: <tool (exit/reason), … | none>.
 
-Mutation testing (Step 4c): <ran — cycle <N>: <M> mutants on changed lines, <S> survived/no coverage, <K> killed by new tests (verified by rerun) | NOT CHECKED in cycle <N> — <the verdict's reason>>.
+Mutation testing (Step 4c): <ran — cycle <N>: <M> mutants on changed lines, <S> survived/no coverage, <K> killed by new tests (verified by rerun) | NOT CHECKED in cycle <N> — <the verdict's reason, or `no verdict written`>>.
 - Fixes NOT VERIFIED in cycle <N>: <the `verify` verdict's reason | omit when every verify ran>
 - Not fixed: <file:line — the finding's description — unconfirmed (rerun status <status> | not found in rerun | rerun failed) | equivalent | noise | dismissed — <fixer's one-line reasoning>>
-- Untracked, NOT CHECKED: <each path in the verdict's `untracked_unmutated` | omit when empty>
-(Omit the line entirely only when every cycle's `run` returned `absent`; a `failed` run always gets its NOT CHECKED line, an unreadable package.json included. List every unfixed mutant, never a bare count: the fixer's "equivalent" or "noise" is a judgment nobody else checks, and this is where the user can reverse it. A NOT CHECKED cycle is never summarised as ran.)
+- Not mutated, NOT CHECKED: <each path in the verdict's `unmutated` | omit when empty>
+(Omit the line entirely only when every cycle's `run` returned `absent`; a `failed` run, or one that wrote no `<out>.json`, always gets its NOT CHECKED line, an unreadable package.json included. List every unfixed mutant, never a bare count: the fixer's "equivalent" or "noise" is a judgment nobody else checks, and this is where the user can reverse it. A NOT CHECKED cycle is never summarised as ran.)
 
 Pending reports with no PR (Step 0c): <path — branch, … | none>. Left in place, not deleted; also any file `record pending --all` named on stderr as unroutable.
 

@@ -1,0 +1,8 @@
+target: skills/review/review-loop/mutation-check.py
+verify: bash skills/review/review-loop/mutation-check.test.sh
+expect: FAIL  a changed tracked source file no report covers is named as not mutated
+why:    a script that prints `MUTATION_REPORTS []`, or an entry whose `files` leaves a changed file out, leaves that file unmutated. Naming only untracked files then lets a changed tracked file read as "ran, 0 findings" over code no mutant ever touched.
+--- old
+                  if is_source(p) and p not in covered and (lines is ALL_LINES or lines))
+--- new
+                  if is_source(p) and p not in covered and lines is ALL_LINES)
