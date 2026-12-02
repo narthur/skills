@@ -608,6 +608,9 @@ def _selftest():
                         '+++ "b/\\303\\274.ts"', "@@ -0,0 +3 @@", "+c"])
     assert changed_lines(quoted) == {'we"ird.ts': {1}, "t a\tb.ts": {2}, "ü.ts": {3}}, changed_lines(quoted)
     assert unquote_path("b/plain.ts") == "b/plain.ts" and unquote_path('"') == '"'
+    # Every other entry of the escape table, and a lone byte that is not UTF-8.
+    assert unquote_path('"b/\\\\\\a\\b\\n\\v\\f\\r.ts"') == "b/\\\a\b\n\v\f\r.ts"
+    assert unquote_path('"b/\\377.ts"') == "b/\udcff.ts"
     ff = "\n".join(["--- a/a.c", "+++ b/a.c", "@@ -1,0 +2,2 @@", "+x\x0c\ry", "+++ y", "@@ -9,0 +10 @@", "+z"])
     assert changed_lines(ff) == {"a.c": {2, 3, 10}}, changed_lines(ff)
 

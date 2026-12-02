@@ -358,6 +358,20 @@ ln "$out/self.json" "$out/alias.json"
 [ "$code" = 2 ] && cmp -s "$out/c1.json" "$out/self.json" && [ ! -s "$TMP/calls" ] \
 	&& ok "verify refuses an --out that names its --before by another path" \
 	|| bad "verify refuses an --out that names its --before by another path (exit $code; kept: $([ -e "$out/self.json" ] && echo yes || echo no))"
+# An earlier verdict that cannot be deleted (a directory here) stops both commands with
+# exit 1 before any Stryker run, so a stale verdict is never left looking current.
+mkdir -p "$out/stuck.json/x"
+for cmd in run verify; do
+	: > "$TMP/calls"
+	if [ "$cmd" = run ]; then
+		(cd "$r" && python3 "$MC" run --base main --out "$out/stuck") >/dev/null 2>&1; code=$?
+	else
+		(cd "$r" && python3 "$MC" verify --before "$out/c1.json" --ids "$sid" --out "$out/stuck") >/dev/null 2>&1; code=$?
+	fi
+	[ "$code" = 1 ] && [ ! -s "$TMP/calls" ] \
+		&& ok "$cmd stops with exit 1 when the earlier verdict cannot be deleted" \
+		|| bad "$cmd stops with exit 1 when the earlier verdict cannot be deleted (exit $code; Stryker ran: $([ -s "$TMP/calls" ] && echo yes || echo no))"
+done
 
 # --- a real Stryker 10.1.1 report ---------------------------------------------
 # The fake above writes the report shape this script expects, so it cannot catch a
