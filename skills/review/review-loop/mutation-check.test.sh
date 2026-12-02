@@ -76,7 +76,7 @@ def m(i, line, c1, c2, status, repl=">"):
 src = open(os.path.join(pkg, "src", "a.ts")).read()
 shift = 1 if mode == "moved" else 0
 status = {"gaps": "Survived", "killed": "Killed", "moved": "Killed", "survived": "Survived", "crash": "Killed",
-          "stale": "Survived", "stalekilled": "Killed", "untracked": "Survived"}[mode]
+          "stale": "Survived", "stalekilled": "Killed", "untracked": "Survived", "timeout": "Timeout"}[mode]
 mutants = [
     m(1, 2 + shift, 5, 11, status),           # changed line: the finding under test
     m(2, 1, 11, 12, "Survived", "2"),          # unchanged line: never a finding
@@ -213,6 +213,13 @@ cp "$out/c1.json" "$out/retry.json"
 [ "$(cat "$out/retry.json.seen" 2>/dev/null)" = False ] \
 	&& ok "run deletes an earlier verdict at its --out before the script starts" \
 	|| bad "run deletes an earlier verdict at its --out before the script starts (seen: $(cat "$out/retry.json.seen" 2>/dev/null))"
+# A run that exits before it starts the script (here: not a git repo) is no different.
+mkdir "$TMP/notrepo"
+cp "$out/c1.json" "$out/early.json"
+(cd "$TMP/notrepo" && python3 "$MC" run --base main --out "$out/early") >/dev/null 2>&1; code=$?
+[ "$code" = 2 ] && [ ! -e "$out/early.json" ] \
+	&& ok "a run that exits early (not a git repo) still deletes an earlier verdict" \
+	|| bad "a run that exits early (not a git repo) still deletes an earlier verdict (exit $code; left: $([ -e "$out/early.json" ] && echo yes || echo no))"
 
 # A package.json that cannot be read cannot say the repo did not opt in.
 for manifest in '{"scripts": {nope' '[]' '{"scripts": "x"}'; do
@@ -269,6 +276,11 @@ nid=$(field "$out/c1.json" '[f["id"] for f in d["findings"] if f["status"]=="NoC
 (cd "$r" && FAKE_MODE=moved python3 "$MC" verify --before "$out/c1.json" --ids "$sid" --out "$out/v3") > "$TMP/v.json"
 [ "$(field "$TMP/v.json" 'd["killed"]')" = "[]" ] && [ "$(field "$TMP/v.json" 'd["missing"]')" = "['$sid']" ] \
 	&& ok "a Killed mutant at another location is not the one fixed" || bad "a Killed mutant at another location is not the one fixed ($(cat "$TMP/v.json"))"
+# Stryker counts Timeout as detected, but a slow machine times out as readily as a new test.
+(cd "$r" && FAKE_MODE=timeout python3 "$MC" verify --before "$out/c1.json" --ids "$sid" --out "$out/vtimeout") > "$TMP/v.json"; code=$?
+[ "$code" = 0 ] && [ "$(field "$TMP/v.json" '(d["killed"], d["not_killed"])')" = "([], [{'id': '$sid', 'status': 'Timeout'}])" ] \
+	&& ok "verify does not confirm a mutant the rerun shows as Timeout" \
+	|| bad "verify does not confirm a mutant the rerun shows as Timeout (exit $code: $(cat "$TMP/v.json"))"
 (cd "$r" && FAKE_MODE=crash python3 "$MC" verify --before "$out/c1.json" --ids "$sid" --out "$out/v4") > "$TMP/v.json"; code=$?
 [ "$code" = 1 ] && [ "$(field "$TMP/v.json" 'd["killed"]')" = "[]" ] \
 	&& ok "a failed rerun confirms nothing" || bad "a failed rerun confirms nothing (exit $code)"

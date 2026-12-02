@@ -17,8 +17,9 @@ Its contract:
   mutation-check.py verify --before <prefix>.json --ids <id,id,...> --out <prefix>
   mutation-check.py --selftest
 
-`run` first deletes any earlier <prefix>.json, so a run that dies before writing its
-verdict leaves none behind: a missing verdict means the check did not run.
+`run` first deletes any earlier <prefix>.json, before anything else, so a run that exits
+early or dies before writing its verdict leaves none behind: a missing verdict means the
+check did not run (unless it printed "absent", the one verdict written to no file).
 It reads the root package.json. With no such script it prints
 {"status": "absent"} and runs nothing. Otherwise it runs the script with <base>,
 writes the output to <prefix>.log, and prints (and writes to <prefix>.json) a
@@ -618,6 +619,19 @@ def main(argv):
         return 0
     if args.cmd is None:
         ap.error("a subcommand is required")
+    # An earlier verdict at this path must not outlive this run: a run that exits early
+    # (not a git repo) or dies before writing its own (killed, out of memory, session
+    # ended) would leave the earlier one to be read as this run's result. So it goes
+    # before anything that can exit.
+    stale = args.out + ".json"
+    if args.cmd == "run":
+        try:
+            os.remove(stale)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            print(f"mutation-check: cannot remove the earlier verdict {stale}: {e}", file=sys.stderr)
+            return 1
     try:
         # Real paths throughout: Stryker records its cwd as projectRoot, and on macOS
         # a temp dir is reachable as both /var/... and /private/var/....
@@ -626,13 +640,6 @@ def main(argv):
         print(f"mutation-check: not a git repo: {e.stderr.strip()}", file=sys.stderr)
         return 2
     if args.cmd == "run":
-        # An earlier verdict at this path must not outlive this run: a run that dies
-        # before writing its own (killed, out of memory, session ended) would leave the
-        # earlier one to be read as this run's result.
-        try:
-            os.remove(args.out + ".json")
-        except FileNotFoundError:
-            pass
         verdict = check(root, args.base, args.out, args.timeout)
         _emit(verdict, None if verdict["status"] == "absent" else args.out)
         return 1 if verdict["status"] == "failed" else 0
