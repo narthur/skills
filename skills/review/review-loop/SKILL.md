@@ -277,7 +277,7 @@ agents_spent = 0                     # running sum of the --agents you record at
 # was overshootable by a full cycle.
 while agents_spent + <planned fan-out width this cycle> <= agent_cap:
     a. Run the code-analysis pass (Step 4a below): the code-analysis skill (--diff --fix) plus the project linter --fix if detected. Stage what changed; collect the deterministic tool findings.
-    a2. If the repo opts in to mutation testing (a root package.json script `test:mutation:changed`), run the mutation pass (Step 4c) once, against this cycle's review scope. Its survivors on changed lines join the cycle's findings; a failed run is a skipped check, never a pass.
+    a2. If the repo opts in to mutation testing (a root package.json script `test:mutation:changed`), run the mutation pass (Step 4c) once, against this cycle's review scope. Its survivors on changed lines join the cycle's findings; a failed run is a skipped check, never a pass. Once a pass times out, the remaining cycles' passes are not run (the helper returns `failed` at once) and are reported as not checked.
     b. Run the parallel review subagents (Step 5) over this cycle's REVIEW SCOPE (see below). Each returns findings + suggested fixes. In cycle 1 only, and only if Step 4b (run once, before the loop) established a reviewable intent, also spawn Agent #9 (intent reconciliation).
        REVIEW SCOPE:
          - cycle 1: the full branch diff, `git diff origin/<base_branch>...HEAD` — nothing has been reviewed yet.
@@ -351,11 +351,11 @@ Loop step (a2). Agent-written tests that nobody reviews line by line can pass wi
 python3 ~/.claude/skills/review-loop/mutation-check.py run --base <this cycle's base> --out <run dir>/mutation-c<N>
 ```
 
-`<this cycle's base>` is the base this cycle already diffs against: `origin/<base_branch>` in cycle 1, the previous-cycle sha on cycles 2+, `last_reviewed_sha` on a fast-path re-entry. Always pass it; never let the script fall back to its own default, which is usually a local `main` that may be stale. The fast path runs this step too. Give the call `timeout: 600000`, or start it in the background on a large diff and collect it before Step 8a.
+`<this cycle's base>` is the base this cycle already diffs against: `origin/<base_branch>` in cycle 1, the previous-cycle sha on cycles 2+, `last_reviewed_sha` on a fast-path re-entry. Always pass it; never let the script fall back to its own default, which is usually a local `main` that may be stale. The fast path runs this step too. Always start the call with `run_in_background: true`, right after the code-analysis pass, and collect it before Step 8a: a large diff runs past the 600-second foreground cap, and a call cut off there writes no verdict.
 
 - `status: "absent"` → not opted in; nothing to record.
-- `status: "ran"` → each entry in `findings` is a `Survived` or `NoCoverage` mutant on a changed line, already phrased as a test gap ("no test fails if `>=` becomes `>` at file:line"). They skip Haiku scoring and route as auto-fix (Step 6, Step 8a).
-- `status: "failed"` → the script exited non-zero, printed no `MUTATION_REPORTS` line, or named an unreadable report. Record it as a skipped check (Step 14) with its `reason`, name it in the report as not checked, and carry on. Never read it as zero survivors.
+- `status: "ran"` → each entry in `findings` is a `Survived` or `NoCoverage` mutant on a changed line, already phrased as a test gap ("no test fails if `>=` becomes `>` at file:line"). They skip Haiku scoring and route as auto-fix (Step 6, Step 8a). Any file in `untracked_unmutated` (an untracked source file no report covers) was not checked; name it in the report.
+- `status: "failed"` → the check did not run; its `reason` says why. Record it as a skipped check (Step 14) with that `reason`, name it in the report as not checked, and carry on. Never read it as zero survivors. After a timeout, every later cycle's `run` in this run returns `failed` at once without running the script, so record those cycles as not checked too.
 
 **A mutation fix counts only once a rerun shows that mutant killed.** One fixer subagent writes or strengthens tests, then `mutation-check.py verify` re-runs the script and confirms each mutant by exact location; test edits that killed nothing are reverted, and every mutant not confirmed killed, including the ones the fixer judged equivalent or noise, is listed in the report rather than dropped. **Read `references/mutation-testing.md`** for the script contract, the fixer brief, the verify step and the recording rules before running this step's fixes.
 
@@ -444,7 +444,7 @@ Evaluate each gate every run; the gate is here, the focus/scoring/routing is in 
 
 **Gate: if Agent #9 fired, its Stage 2 (reconcile) must have returned before scoring starts.** Stage 2 depends on Stage 1's output, so it can never be in the same parallel batch — a batch that includes #9 has only launched Stage 1.
 
-**Mutation findings (Step 4c) do not come here either.** The tool has already shown that no test fails with the mutant applied, so like a SAST finding they enter Step 8a at score 80 with `agent: "mutation"` (`references/mutation-testing.md` gives the full field set).
+**Mutation findings (Step 4c) do not come here either.** The tool has already shown that no test fails with the mutant applied, so like a SAST finding they go straight to Step 8a. Each finding already carries its routing fields; pass it to `bucket.py` as the helper emitted it.
 
 **Security findings and Agent #11 spec-conformance findings do not come here.** Spec findings carry their own severity in their three-way classification and are always ask-routed; scoring them would re-merge the axis this separation exists to keep apart.
 

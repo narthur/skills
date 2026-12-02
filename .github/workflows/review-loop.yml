@@ -209,10 +209,12 @@ jobs:
       # goes-unnoticed moved from learn.test.sh to stop-hook.test.sh, and the two stop-hook-*
       # entries verify through stop-hook.test.sh now. Raised from 6 to 10 deliberately: the
       # four mutation-*.mut entries for mutation-check.py, verified by mutation-check.test.sh.
+      # Raised from 10 to 14 deliberately: four more for mutation-check.py's failure-reads-
+      # as-pass guards (zero mutants, unreadable package.json, stale report, untracked file).
       - name: no catalog entry has gone missing
         run: |
           n=$(ls skills/review/review-loop/mutations/*.mut | wc -l | tr -d ' ')
-          [ "$n" -ge 10 ] || { echo "only $n mutations, expected at least 10 — was one deleted?"; exit 1; }
+          [ "$n" -ge 14 ] || { echo "only $n mutations, expected at least 14 — was one deleted?"; exit 1; }
           echo "$n mutations present"
 
       # looper on PATH for the same reason as above: the entries that verify through the Stop

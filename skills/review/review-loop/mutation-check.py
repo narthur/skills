@@ -22,10 +22,16 @@ Its contract:
 writes the output to <prefix>.log, and prints (and writes to <prefix>.json) a
 verdict:
   status "ran"    -> findings[]: every Survived or NoCoverage mutant on a line the
-                     working tree changed since the merge-base, framed as a test gap.
-  status "failed" -> reason: a non-zero exit, a missing MUTATION_REPORTS line, or
-                     a report that cannot be read. This is a check that did NOT run;
-                     never read it as zero findings.
+                     working tree changed since the merge-base, framed as a test gap,
+                     each carrying its bucket.py routing fields. An untracked file counts
+                     as changed throughout; untracked_unmutated[] lists the untracked
+                     source files no report covers, which were not checked.
+  status "failed" -> reason: a package.json that cannot be read, a non-zero exit, a
+                     timeout, a missing MUTATION_REPORTS line, a report that cannot be
+                     read, was not written during this run, or has no mutants for the
+                     files its entry lists, or an earlier pass with verdicts in the same
+                     directory that timed out (the script is then not run at all). This
+                     is a check that did NOT run; never read it as zero findings.
 Exit 0 for ran or absent, 1 for failed, 2 for usage errors.
 
 `verify` re-runs the script with the same base (Stryker's --incremental makes the
@@ -38,6 +44,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -47,7 +54,27 @@ PREFIX = "MUTATION_REPORTS "
 # The statuses that mean "no test noticed this change". Timeout, CompileError,
 # RuntimeError and Ignored are not test gaps; Killed is the goal.
 GAP_STATUSES = ("Survived", "NoCoverage")
+# Longer than the 600 s foreground Bash cap on purpose: a 15-file api diff takes 4.5+
+# minutes, so SKILL.md has the orchestrator start `run` in the background, where no cap
+# cuts the helper off before it writes a verdict.
 DEFAULT_TIMEOUT = 1500
+# A report written before the run started is an earlier run's. The slack covers
+# filesystems that store modification times to the second or coarser.
+MTIME_SLACK = 2
+# Untracked files a Stryker setup could mutate. Tests, mocks and type declarations are
+# not mutated, so an untracked one is not a gap.
+SOURCE_EXTS = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte")
+NOT_SOURCE = re.compile(r"(^|/)(__tests__|__mocks__)/|\.(test|spec)\.[^/]+$|\.d\.[cm]?ts$")
+
+
+class _AllLines:
+    """Every line of a file: an untracked file is new, so all of it changed."""
+
+    def __contains__(self, n):
+        return True
+
+
+ALL_LINES = _AllLines()
 
 
 def _git(repo, *args):
@@ -65,17 +92,25 @@ def toplevel(repo):
 
 
 def detect(root):
-    """The command that runs the opt-in script, or None when the repo has not opted in."""
+    """The command that runs the opt-in script, or None when the repo has not opted in.
+
+    Raises ValueError when package.json exists but cannot be read: whether the repo
+    opted in is then unknown, and reading that as "not opted in" would drop a check
+    the repo asked for without a word."""
     pj = os.path.join(root, "package.json")
     try:
         with open(pj) as fh:
             pkg = json.load(fh)
-    except (OSError, ValueError):
-        # An unreadable manifest cannot say whether the repo opted in; treat it as
-        # not opted in rather than guess, and let the repo's own tooling complain.
+    except FileNotFoundError:
         return None
-    scripts = pkg.get("scripts") if isinstance(pkg, dict) else None
-    if not isinstance(scripts, dict) or SCRIPT not in scripts:
+    except (OSError, ValueError) as e:
+        raise ValueError(f"cannot read {pj}, so whether the repo opted in is unknown: {e}") from None
+    if not isinstance(pkg, dict):
+        raise ValueError(f"{pj} is not a JSON object, so whether the repo opted in is unknown")
+    scripts = pkg.get("scripts")
+    if scripts is not None and not isinstance(scripts, dict):
+        raise ValueError(f"{pj} has a `scripts` that is not an object, so whether the repo opted in is unknown")
+    if not scripts or SCRIPT not in scripts:
         return None
     pm = str(pkg.get("packageManager") or "").split("@")[0]
     if not pm:
@@ -146,7 +181,17 @@ def branch_changes(root, base):
                 # Fixed prefixes: diff.mnemonicPrefix or diff.noprefix would otherwise
                 # rename every path, and no mutant would land on a changed line.
                 "--src-prefix=a/", "--dst-prefix=b/", mb, "--")
-    return mb, changed_lines(diff)
+    changed = changed_lines(diff)
+    # `git diff <mb>` leaves out untracked files, so a new file not yet added would
+    # have every mutant dropped as off the changed lines. All of an untracked file is new.
+    untracked = [p for p in _git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0") if p]
+    for p in untracked:
+        changed[p] = ALL_LINES
+    return mb, changed, untracked
+
+
+def is_source(path):
+    return path.endswith(SOURCE_EXTS) and not NOT_SOURCE.search(path)
 
 
 def mutant_lines(m):
@@ -211,18 +256,31 @@ def report_path(root, report, key):
     return None
 
 
-def load_reports(root, entries):
-    """[(report dict with _path)], or raise ValueError naming the report that failed."""
+def load_reports(root, entries, started):
+    """[(report dict with _path)], or raise ValueError naming the report that failed.
+
+    `started` is when this run began. A report older than that is one an earlier run
+    left on disk, and reading it would report that run's result as this one's."""
     loaded = []
     for e in entries:
         path = e["report"] if os.path.isabs(e["report"]) else os.path.join(root, e["report"])
         try:
+            mtime = os.path.getmtime(path)
             with open(path) as fh:
                 rep = json.load(fh)
         except (OSError, ValueError) as err:
             raise ValueError(f"cannot read report {path}: {err}") from None
+        if mtime < started - MTIME_SLACK:
+            raise ValueError(f"report {path} was last written {round(started - mtime)}s before this run "
+                             "started, so it is an earlier run's report, not this run's result")
         if not isinstance(rep, dict) or not isinstance(rep.get("files"), dict):
             raise ValueError(f"report {path} has no `files` object; not a mutation-testing-report-schema file")
+        claimed = e.get("files") or []
+        if claimed and not any(fr.get("mutants") for fr in rep["files"].values()):
+            # Stryker found something to mutate in the files it was given, or the run
+            # went wrong; zero mutants for a non-empty file list is not a clean result.
+            raise ValueError(f"report {path} has no mutants, though its entry lists {len(claimed)} "
+                             "file(s) to mutate; Stryker produced nothing to check")
         rep["_path"] = path
         loaded.append(rep)
     return loaded
@@ -266,7 +324,15 @@ def finding(path, m, fr, rep):
     return {
         "id": mutant_id(key),
         "key": key,
+        # bucket.py's routing fields. Not Haiku-scored: the tool has shown that no test
+        # fails with the mutant applied. The fix is a new test, a pure test-only addition
+        # that binds nothing, so all three Step 8a dimensions are low.
         "agent": "mutation",
+        "score": 80,
+        "risk": "low",
+        "always_ask": False,
+        "cost_recurrence": "once",
+        "behavioral": False,
         "file": path,
         "line": loc["start"]["line"],
         "line_range": f"{lines.start}-{lines.stop - 1}",
@@ -283,9 +349,10 @@ def finding(path, m, fr, rep):
     }
 
 
-def gather(root, entries, changed):
-    reports = load_reports(root, entries)
+def gather(root, entries, changed, started):
+    reports = load_reports(root, entries, started)
     findings, counts, total = [], {}, 0
+    covered = {report_path(root, rep, k) for rep in reports for k in rep["files"]}
     for path, m, fr, rep in iter_mutants(root, reports):
         total += 1
         lines = changed.get(path, set())
@@ -295,20 +362,36 @@ def gather(root, entries, changed):
         if m["status"] in GAP_STATUSES:
             findings.append(finding(path, m, fr, rep))
     findings.sort(key=lambda f: (f["file"], f["line"], f["id"]))
-    return findings, counts, total
+    return findings, counts, total, covered
 
 
 def execute(root, cmd, base, log, timeout):
     """Run the script; (exit code or None on timeout, output text, seconds)."""
     t0 = time.time()
     try:
-        p = subprocess.run([*cmd, base], cwd=root, capture_output=True, text=True, timeout=timeout)
-        code, text = p.returncode, p.stdout + p.stderr
-    except subprocess.TimeoutExpired as e:
-        code = None
-        text = "".join(x.decode() if isinstance(x, bytes) else (x or "") for x in (e.stdout, e.stderr))
+        # Its own session, so a timeout can kill the whole process group: killing only
+        # the package manager would leave Stryker and its test-runner workers running.
+        p = subprocess.Popen([*cmd, base], cwd=root, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, start_new_session=True)
     except OSError as e:
         code, text = 127, f"cannot run {cmd[0]}: {e}\n"
+    else:
+        try:
+            out, err = p.communicate(timeout=timeout)
+            code = p.returncode
+        except subprocess.TimeoutExpired:
+            code = None
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                out, err = p.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                # A process that left the group still holds the pipes; give up on the output.
+                p.kill()
+                out, err = "", ""
+        text = (out or "") + (err or "")
     secs = round(time.time() - t0, 1)
     os.makedirs(os.path.dirname(os.path.abspath(log)), exist_ok=True)
     with open(log, "w") as fh:
@@ -316,34 +399,70 @@ def execute(root, cmd, base, log, timeout):
     return code, text, secs
 
 
+def earlier_timeout(out):
+    """The verdict file of an earlier pass in --out's directory that timed out, or None.
+
+    A pass that timed out once will time out again on the next cycle, at the same cost,
+    so the rest of the run skips it. Its own earlier verdict is not counted, so a manual
+    retry of that one pass (with a longer --timeout) still runs."""
+    d = os.path.dirname(os.path.abspath(out))
+    own = os.path.abspath(out) + ".json"
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return None
+    for name in names:
+        p = os.path.join(d, name)
+        if not name.endswith(".json") or p == own:
+            continue
+        try:
+            with open(p) as fh:
+                v = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(v, dict) and v.get("script") == SCRIPT and v.get("timed_out") is True:
+            return p
+    return None
+
+
 def check(root, base, out, timeout):
-    cmd = detect(root)
+    try:
+        cmd = detect(root)
+    except ValueError as e:
+        return {"status": "failed", "script": SCRIPT, "base": base, "reason": str(e)}
     if cmd is None:
         return {"status": "absent", "script": SCRIPT}
+    earlier = earlier_timeout(out)
+    if earlier:
+        return {"status": "failed", "script": SCRIPT, "base": base, "skipped_after": earlier,
+                "reason": f"not run: an earlier mutation pass in this run timed out ({earlier}), "
+                          "and this one would cost as much again"}
     log = out + ".log"
     verdict = {"status": "failed", "script": SCRIPT, "base": base, "command": [*cmd, base], "log": log}
     try:
-        verdict["merge_base"], changed = branch_changes(root, base)
+        verdict["merge_base"], changed, untracked = branch_changes(root, base)
     except subprocess.CalledProcessError as e:
         verdict["reason"] = f"cannot diff against {base!r}: {e.stderr.strip() or e}"
         return verdict
+    started = time.time()
     code, text, secs = execute(root, cmd, base, log, timeout)
     verdict.update(exit=code, seconds=secs)
     if code is None:
-        verdict["reason"] = f"timed out after {timeout}s"
+        verdict.update(timed_out=True, reason=f"timed out after {timeout}s")
         return verdict
     if code != 0:
         verdict["reason"] = f"script exited {code}; Stryker failed (see {log})"
         return verdict
     try:
         entries = parse_reports_line(text)
-        findings, counts, total = gather(root, entries, changed)
+        findings, counts, total, covered = gather(root, entries, changed, started)
     except (ValueError, KeyError, TypeError, AttributeError) as e:
         # A malformed report must still produce a failed verdict, not a traceback.
         verdict["reason"] = str(e) if isinstance(e, ValueError) else f"malformed report ({type(e).__name__}: {e})"
         return verdict
     verdict.update(status="ran", reason=None, reports=entries, mutants_total=total,
-                   on_changed_lines=counts, findings=findings)
+                   on_changed_lines=counts, findings=findings,
+                   untracked_unmutated=[p for p in untracked if is_source(p) and p not in covered])
     return verdict
 
 
@@ -353,22 +472,26 @@ def verify(root, before, ids, out, timeout):
     unknown = [i for i in wanted if i not in by_id]
     if unknown:
         raise SystemExit(f"mutation-check: ids not in the earlier verdict: {', '.join(unknown)}")
-    cmd = detect(root)
+    gone = {"status": "failed", "script": SCRIPT, "killed": [], "not_killed": [], "missing": wanted}
+    try:
+        cmd = detect(root)
+    except ValueError as e:
+        return {**gone, "reason": str(e)}
     if cmd is None:
-        return {"status": "failed", "reason": f"the {SCRIPT} script is gone", "killed": [], "not_killed": [], "missing": wanted}
+        return {**gone, "reason": f"the {SCRIPT} script is gone"}
     log = out + ".log"
     base = before["base"]
+    started = time.time()
     code, text, secs = execute(root, cmd, base, log, timeout)
-    res = {"status": "failed", "base": base, "log": log, "exit": code, "seconds": secs,
-           "killed": [], "not_killed": [], "missing": wanted}
+    res = {**gone, "base": base, "log": log, "exit": code, "seconds": secs}
     if code is None:
-        res["reason"] = f"timed out after {timeout}s"
+        res.update(timed_out=True, reason=f"timed out after {timeout}s")
         return res
     if code != 0:
         res["reason"] = f"script exited {code}; Stryker failed (see {log})"
         return res
     try:
-        reports = load_reports(root, parse_reports_line(text))
+        reports = load_reports(root, parse_reports_line(text), started)
         now = {mutant_key(p, m): (m, rep) for p, m, _fr, rep in iter_mutants(root, reports)}
     except (ValueError, KeyError, TypeError, AttributeError) as e:
         res["reason"] = str(e) if isinstance(e, ValueError) else f"malformed report ({type(e).__name__}: {e})"
@@ -439,6 +562,12 @@ def _selftest():
     assert f["description"].startswith("no test runs src/a.ts:2"), f
     assert finding("src/a.ts", mut(2, 5, 2, 11), {"source": src}, {})["id"] == f["id"], "id must not depend on status"
     assert finding("src/a.ts", mut(2, 5, 2, 12), {"source": src}, {})["id"] != f["id"]
+
+    for p, src in (("src/a.ts", True), ("pkg/src/b.tsx", True), ("lib/c.mjs", True),
+                   ("src/a.test.ts", False), ("src/__mocks__/m.ts", False), ("src/t.d.ts", False),
+                   ("README.md", False), ("src/a.spec.js", False)):
+        assert is_source(p) is src, p
+    assert 1 in ALL_LINES and 10 ** 6 in ALL_LINES
 
     assert detect("/nonexistent-dir-for-selftest") is None
     print("selftest ok")

@@ -1,0 +1,10 @@
+target: skills/review/review-loop/mutation-check.py
+verify: bash skills/review/review-loop/mutation-check.test.sh
+expect: FAIL  a malformed package.json ({"scripts": {nope) reads as failed, not absent
+why:    a package.json that cannot be parsed cannot say whether the repo opted in. Read as "absent", the pass writes no report line and no gate entry, so a repo that asked for mutation testing loses it without a word, the quietest form of a check that did not run reading as fine.
+--- old
+    except (OSError, ValueError) as e:
+        raise ValueError(f"cannot read {pj}, so whether the repo opted in is unknown: {e}") from None
+--- new
+    except (OSError, ValueError) as e:
+        return None

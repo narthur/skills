@@ -43,20 +43,36 @@ if mode == "noline":
     sys.exit(0)
 if mode == "noreport":
     print("MUTATION_REPORTS " + json.dumps([{"package": "app", "report": report + ".missing", "files": ["src/a.ts"]}])); sys.exit(0)
-if mode in ("badkey", "malformed"):
+if mode == "nothing":
+    # Nothing changed that the script mutates: no reports at all, which is a clean run.
+    print("MUTATION_REPORTS []"); sys.exit(0)
+if mode == "hang":
+    # Stryker's workers are grandchildren of the package manager. This one keeps no pipe
+    # open, so only killing the process group stops it.
+    import subprocess, time
+    gc = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    open(os.environ["GRANDCHILD_PID"], "w").write(str(gc.pid))
+    sys.stdout.flush(); time.sleep(60); sys.exit(0)
+if mode in ("badkey", "malformed", "zeromutants", "emptyreport"):
     # badkey: a report naming a file that is not there. malformed: a mutant with no location.
-    files = ({"src/gone.ts": {"source": "", "mutants": []}} if mode == "badkey"
-             else {"src/a.ts": {"source": "", "mutants": [{"id": "1", "status": "Survived"}]}})
+    # zeromutants / emptyreport: a report with no mutants for the file its entry lists.
+    survivor = {"id": "1", "mutatorName": "EqualityOperator", "replacement": ">", "status": "Survived",
+                "location": {"start": {"line": 1, "column": 1}, "end": {"line": 1, "column": 2}}}
+    files = {"badkey": {"src/gone.ts": {"source": "", "mutants": [survivor]}},
+             "malformed": {"src/a.ts": {"source": "", "mutants": [{"id": "1", "status": "Survived"}]}},
+             "zeromutants": {"src/a.ts": {"source": "", "mutants": []}},
+             "emptyreport": {}}[mode]
     os.makedirs(os.path.dirname(report), exist_ok=True)
     json.dump({"schemaVersion": "1", "projectRoot": pkg, "files": files}, open(report, "w"))
-    print("MUTATION_REPORTS " + json.dumps([{"package": "app", "report": report, "files": list(files)}])); sys.exit(0)
+    print("MUTATION_REPORTS " + json.dumps([{"package": "app", "report": report, "files": list(files) or ["src/a.ts"]}])); sys.exit(0)
 def m(i, line, c1, c2, status, repl=">"):
     return {"id": str(i), "mutatorName": "EqualityOperator", "replacement": repl, "status": status,
             "coveredBy": ["t1"], "killedBy": ["t1"] if status == "Killed" else [],
             "location": {"start": {"line": line, "column": c1}, "end": {"line": line, "column": c2}}}
 src = open(os.path.join(pkg, "src", "a.ts")).read()
 shift = 1 if mode == "moved" else 0
-status = {"gaps": "Survived", "killed": "Killed", "moved": "Killed", "survived": "Survived", "crash": "Killed"}[mode]
+status = {"gaps": "Survived", "killed": "Killed", "moved": "Killed", "survived": "Survived", "crash": "Killed",
+          "stale": "Survived", "untracked": "Survived"}[mode]
 mutants = [
     m(1, 2 + shift, 5, 11, status),           # changed line: the finding under test
     m(2, 1, 11, 12, "Survived", "2"),          # unchanged line: never a finding
@@ -64,12 +80,20 @@ mutants = [
     m(4, 3, 5, 10, "NoCoverage", "true"),      # changed line, no coverage: a gap
     m(5, 3, 5, 10, "Timeout", "false"),        # changed line, timeout: not a gap
 ]
+files = {"src/a.ts": {"language": "typescript", "source": src, "mutants": mutants}}
+if mode == "untracked":
+    # A script that also mutates the new file nobody has `git add`ed yet.
+    files["src/new.ts"] = {"language": "typescript", "source": open(os.path.join(pkg, "src", "new.ts")).read(),
+                           "mutants": [m(6, 1, 5, 11, "Survived")]}
 os.makedirs(os.path.dirname(report), exist_ok=True)
-json.dump({"schemaVersion": "1", "thresholds": {"high": 80, "low": 60}, "projectRoot": pkg,
-           "files": {"src/a.ts": {"language": "typescript", "source": src, "mutants": mutants}},
+json.dump({"schemaVersion": "1", "thresholds": {"high": 80, "low": 60}, "projectRoot": pkg, "files": files,
            "testFiles": {"src/a.test.ts": {"tests": [{"id": "t1", "name": "a works"}]}}},
           open(report, "w"))
-print("MUTATION_REPORTS " + json.dumps([{"package": "app", "report": report, "files": ["src/a.ts"]}]))
+if mode == "stale":
+    # The report an earlier run left on disk: this run wrote nothing, yet points at it.
+    old = os.path.getmtime(report) - 3600
+    os.utime(report, (old, old))
+print("MUTATION_REPORTS " + json.dumps([{"package": "app", "report": report, "files": list(files)}]))
 # A real script prints the line for the packages that ran and still exits 1 when another
 # package's Stryker failed, so a crash leaves a readable line and report behind.
 if mode == "crash":
@@ -154,7 +178,7 @@ grep -qx 'npm run test:mutation:changed -- review-base' "$TMP/calls" \
 [ "$code" = 2 ] && ok "run refuses to start without --base" || bad "run refuses to start without --base (exit $code)"
 
 # --- failures are checks that did not run ----------------------------------------
-for mode in crash noline noreport badkey malformed; do
+for mode in crash noline noreport badkey malformed zeromutants emptyreport stale; do
 	(cd "$r" && FAKE_MODE=$mode python3 "$MC" run --base main --out "$out/$mode") > "$TMP/o.json"; code=$?
 	if [ "$code" = 1 ] && [ "$(field "$TMP/o.json" 'd["status"]')" = failed ] \
 		&& [ "$(field "$TMP/o.json" '"findings" in d')" = False ]; then
@@ -166,6 +190,49 @@ done
 (cd "$r" && python3 "$MC" run --base no-such-ref --out "$out/badbase") > "$TMP/o.json"; code=$?
 [ "$code" = 1 ] && [ "$(field "$TMP/o.json" 'd["status"]')" = failed ] \
 	&& ok "an unresolvable base reads as failed" || bad "an unresolvable base reads as failed (exit $code)"
+# The control for zeromutants and emptyreport: no report at all is a clean run.
+(cd "$r" && FAKE_MODE=nothing python3 "$MC" run --base main --out "$out/nothing") > "$TMP/o.json"; code=$?
+[ "$code" = 0 ] && [ "$(field "$TMP/o.json" '(d["status"], d["findings"])')" = "('ran', [])" ] \
+	&& ok "MUTATION_REPORTS [] reads as ran with no findings" || bad "MUTATION_REPORTS [] reads as ran with no findings (exit $code: $(cat "$TMP/o.json"))"
+
+# A package.json that cannot be read cannot say the repo did not opt in.
+for manifest in '{"scripts": {nope' '[]' '{"scripts": "x"}'; do
+	printf '%s\n' "$manifest" > "$r/package.json"
+	: > "$TMP/calls"
+	(cd "$r" && python3 "$MC" run --base main --out "$out/manifest") > "$TMP/o.json"; code=$?
+	if [ "$code" = 1 ] && [ "$(field "$TMP/o.json" 'd["status"]')" = failed ] && [ ! -s "$TMP/calls" ]; then
+		ok "a malformed package.json ($manifest) reads as failed, not absent"
+	else
+		bad "a malformed package.json ($manifest) reads as failed, not absent (exit $code: $(cat "$TMP/o.json"))"
+	fi
+done
+g -C "$r" checkout -q -- package.json
+
+# --- untracked files ---------------------------------------------------------
+# `git diff <merge-base>` does not list a file nobody has added yet. Its mutants must
+# still count when the script mutates it, and when the script does not, the verdict
+# must name it rather than read as a clean run over it.
+printf 'if (y >= 1) {}\n' > "$r/packages/app/src/new.ts"
+printf 'test\n' > "$r/packages/app/src/new.test.ts"
+(cd "$r" && FAKE_MODE=untracked python3 "$MC" run --base main --out "$out/untracked") > "$TMP/o.json"; code=$?
+[ "$code" = 0 ] && [ "$(field "$TMP/o.json" '[f["line"] for f in d["findings"] if f["file"]=="packages/app/src/new.ts"]')" = "[1]" ] \
+	&& ok "a survivor in an untracked new file is a finding" \
+	|| bad "a survivor in an untracked new file is a finding (exit $code: $(field "$TMP/o.json" 'd.get("findings")'))"
+[ "$(field "$TMP/o.json" 'd["untracked_unmutated"]')" = "[]" ] \
+	&& ok "an untracked file the script mutated is not listed as unchecked" \
+	|| bad "an untracked file the script mutated is not listed as unchecked ($(field "$TMP/o.json" 'd.get("untracked_unmutated")'))"
+(cd "$r" && python3 "$MC" run --base main --out "$out/untracked2") > "$TMP/o.json"; code=$?
+[ "$code" = 0 ] && [ "$(field "$TMP/o.json" 'd["untracked_unmutated"]')" = "['packages/app/src/new.ts']" ] \
+	&& ok "an untracked source file no report covers is named, tests left out" \
+	|| bad "an untracked source file no report covers is named, tests left out (exit $code: $(field "$TMP/o.json" 'd.get("untracked_unmutated")'))"
+rm "$r/packages/app/src/new.ts" "$r/packages/app/src/new.test.ts"
+
+# --- routing: findings carry bucket.py's fields themselves ---------------------
+python3 -c 'import json,sys; json.dump(json.load(open(sys.argv[1]))["findings"], sys.stdout)' "$out/c1.json" \
+	| python3 "$HERE/bucket.py" > "$TMP/b.json" 2>&1; code=$?
+[ "$code" = 0 ] && [ "$(field "$TMP/b.json" '(len(d["auto_fix"]), len(d["ask"]), len(d["skip"]))')" = "(2, 0, 0)" ] \
+	&& ok "mutation findings route to auto_fix through bucket.py as emitted" \
+	|| bad "mutation findings route to auto_fix through bucket.py as emitted (exit $code: $(cat "$TMP/b.json"))"
 
 # --- verify: only the exact mutant Killed counts -------------------------------
 sid=$(field "$out/c1.json" '[f["id"] for f in d["findings"] if f["status"]=="Survived"][0]')
@@ -219,8 +286,9 @@ g -C "$rr" commit -qam plant
 	&& [ "$(field "$TMP/o.json" 'd["on_changed_lines"]')" = "{'Killed': 3, 'Survived': 2}" ] \
 	&& ok "a real report's survivor on an unchanged line is left out" \
 	|| bad "a real report's survivor on an unchanged line is left out ($(field "$TMP/o.json" 'd.get("on_changed_lines")'))"
-[ "$(field "$TMP/o.json" '[(f["file"], f["line"], f["status"], f["original"], f["replacement"]) for f in d["findings"]]' | tr -d '\n')" \
-	= "[('packages/shared/src/formatMoney.ts', 157, 'Survived', 'cents > 0', 'true'), ('packages/shared/src/formatMoney.ts', 157, 'Survived', 'cents > 0', 'cents >= 0')]" ] \
+# Sorted: two findings share a line, so their order is the order of their hash-derived ids.
+[ "$(field "$TMP/o.json" 'sorted((f["file"], f["line"], f["status"], f["original"], f["replacement"]) for f in d["findings"])' | tr -d '\n')" \
+	= "[('packages/shared/src/formatMoney.ts', 157, 'Survived', 'cents > 0', 'cents >= 0'), ('packages/shared/src/formatMoney.ts', 157, 'Survived', 'cents > 0', 'true')]" ] \
 	&& ok "a real survivor comes out at its file:line with its original and replacement text" \
 	|| bad "a real survivor comes out at its file:line with its original and replacement text ($(field "$TMP/o.json" '[(f["file"], f["line"], f["original"], f["replacement"]) for f in d["findings"]]'))"
 [ "$(field "$TMP/o.json" 'sorted(f["description"] for f in d["findings"])')" \
@@ -250,6 +318,44 @@ done
 (cd "$r" && python3 "$MC" run --base main --out "$out/pnpm") >/dev/null
 grep -qx 'pnpm run test:mutation:changed main' "$TMP/calls" \
 	&& ok "a pnpm lockfile runs the script through pnpm" || bad "a pnpm lockfile runs the script through pnpm ($(cat "$TMP/calls"))"
+
+# --- timeout: the whole process tree dies, and the rest of the run skips the pass -----
+rm -f "$r/pnpm-lock.yaml"
+tout="$TMP/out-timeout"
+gpid="$TMP/grandchild.pid"
+(cd "$r" && FAKE_MODE=hang GRANDCHILD_PID="$gpid" python3 "$MC" run --base main --timeout 2 --out "$tout/mutation-c1") > "$TMP/o.json"; code=$?
+[ "$code" = 1 ] && [ "$(field "$TMP/o.json" '(d["status"], d["timed_out"])')" = "('failed', True)" ] \
+	&& ok "a timeout reads as failed" || bad "a timeout reads as failed (exit $code: $(cat "$TMP/o.json"))"
+if [ -s "$gpid" ] && ! kill -0 "$(cat "$gpid")" 2>/dev/null; then
+	ok "a timeout kills Stryker's workers, not only the package manager"
+else
+	bad "a timeout kills Stryker's workers, not only the package manager (pid $(cat "$gpid" 2>/dev/null) still running)"
+	kill "$(cat "$gpid")" 2>/dev/null
+fi
+: > "$TMP/calls"
+(cd "$r" && python3 "$MC" run --base main --out "$tout/mutation-c2") > "$TMP/o.json"; code=$?
+[ "$code" = 1 ] && [ "$(field "$TMP/o.json" 'd["status"]')" = failed ] && [ ! -s "$TMP/calls" ] \
+	&& ok "after a timeout, a later cycle's pass is not run and reads as failed" \
+	|| bad "after a timeout, a later cycle's pass is not run and reads as failed (exit $code, calls: $(cat "$TMP/calls"))"
+(cd "$r" && python3 "$MC" run --base main --out "$tout/mutation-c1") > "$TMP/o.json"; code=$?
+[ "$code" = 0 ] && [ "$(field "$TMP/o.json" 'd["status"]')" = ran ] \
+	&& ok "a retry of the timed-out pass itself still runs" || bad "a retry of the timed-out pass itself still runs (exit $code)"
+
+# --- the docs start `run` in the background ---------------------------------------
+# DEFAULT_TIMEOUT is longer than the 600 s foreground Bash cap, so a foreground call would
+# be cut off before the helper writes a verdict, and the check would vanish unrecorded.
+default=$(python3 -c 'import importlib.util,sys; s=importlib.util.spec_from_file_location("mc", sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.DEFAULT_TIMEOUT)' "$MC")
+if [ "$default" -gt 540 ]; then
+	if grep -q 'timeout: 600000' "$HERE/SKILL.md" "$HERE/references/mutation-testing.md" \
+		|| ! grep -q 'run_in_background: true' "$HERE/SKILL.md" \
+		|| ! grep -q 'run_in_background: true' "$HERE/references/mutation-testing.md"; then
+		bad "the docs run a ${default}s pass in the background, never under the 600 s foreground cap"
+	else
+		ok "the docs run a ${default}s pass in the background, never under the 600 s foreground cap"
+	fi
+else
+	ok "the default timeout fits under the foreground cap"
+fi
 
 python3 "$MC" --selftest >/dev/null && ok "selftest" || bad "selftest"
 

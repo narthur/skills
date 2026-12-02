@@ -1,0 +1,8 @@
+target: skills/review/review-loop/mutation-check.py
+verify: bash skills/review/review-loop/mutation-check.test.sh
+expect: FAIL  zeromutants reads as failed
+why:    a report that holds no mutants for the files its entry says were mutated means Stryker produced nothing to check, whether its config left the files out or the run went wrong. Read as "ran, 0 findings", the gate table would say the branch was mutation-checked when no mutant was ever tested.
+--- old
+        if claimed and not any(fr.get("mutants") for fr in rep["files"].values()):
+--- new
+        if False:

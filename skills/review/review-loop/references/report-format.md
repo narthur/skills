@@ -102,6 +102,7 @@ Static-analysis (Step 4a): autofixed <count>; security/secret/SAST findings <res
 
 Mutation testing (Step 4c): <ran — cycle <N>: <M> mutants on changed lines, <S> survived/no coverage, <K> killed by new tests (verified by rerun) | NOT CHECKED in cycle <N> — <the verdict's reason>>.
 - Not fixed: <file:line — the finding's description — unconfirmed (rerun status <status> | not found in rerun) | equivalent | noise | dismissed — <fixer's one-line reasoning>>
+- Untracked, NOT CHECKED: <each path in the verdict's `untracked_unmutated` | omit when empty>
 (Omit the line entirely when the repo has no `test:mutation:changed` script. List every unfixed mutant, never a bare count: the fixer's "equivalent" or "noise" is a judgment nobody else checks, and this is where the user can reverse it. A NOT CHECKED cycle is never summarised as ran.)
 
 Pending reports with no PR (Step 0c): <path — branch, … | none>. Left in place, not deleted; also any file `record pending --all` named on stderr as unroutable.

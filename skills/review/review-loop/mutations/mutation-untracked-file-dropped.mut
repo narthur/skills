@@ -1,0 +1,10 @@
+target: skills/review/review-loop/mutation-check.py
+verify: bash skills/review/review-loop/mutation-check.test.sh
+expect: FAIL  a survivor in an untracked new file is a finding
+why:    `git diff <merge-base>` does not list a file nobody has added yet, so without the untracked list every mutant in a new file reads as off the changed lines and drops. The run then says "ran, 0 findings" over code it never judged, and the untracked files a script did not mutate go unnamed.
+--- old
+    for p in untracked:
+        changed[p] = ALL_LINES
+--- new
+    for p in untracked:
+        pass
