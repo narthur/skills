@@ -82,9 +82,9 @@ The fixer's tests then go through Step 9 like every other fix, and the next cycl
 
 ## Recording it
 
-When the repo opted in, add a `mutation` entry to Step 14's `--executed`:
+When the repo opted in, or any cycle's `run` returned `failed` (an unreadable package.json leaves opt-in unknown), add a `mutation` entry to Step 14's `--executed`:
 
-- every cycle's run `ran` → `{"status": "done"}`;
+- every cycle's run `ran` → `{"status": "done"}`, with a `reason` naming what still was not checked when there is any: `"<n> untracked file(s) not checked; <m> mutant(s) unconfirmed"` from `untracked_unmutated` and the ids `verify` did not list as `killed`;
 - any cycle's run `failed` → `{"status": "skipped", "reason": "not checked in cycle <N>: <the verdict's reason>"}`. A skipped cycle is never folded into a `done`.
 - any cycle's `verify` `failed` → `{"status": "skipped", "reason": "fixes not verified in cycle <N>: <the verdict's reason>"}`, for the same reason: the gate table is what a push reader scans, and a rerun that confirmed nothing must not read as done there.
 

@@ -72,7 +72,7 @@ def m(i, line, c1, c2, status, repl=">"):
 src = open(os.path.join(pkg, "src", "a.ts")).read()
 shift = 1 if mode == "moved" else 0
 status = {"gaps": "Survived", "killed": "Killed", "moved": "Killed", "survived": "Survived", "crash": "Killed",
-          "stale": "Survived", "untracked": "Survived"}[mode]
+          "stale": "Survived", "stalekilled": "Killed", "untracked": "Survived"}[mode]
 mutants = [
     m(1, 2 + shift, 5, 11, status),           # changed line: the finding under test
     m(2, 1, 11, 12, "Survived", "2"),          # unchanged line: never a finding
@@ -89,7 +89,7 @@ os.makedirs(os.path.dirname(report), exist_ok=True)
 json.dump({"schemaVersion": "1", "thresholds": {"high": 80, "low": 60}, "projectRoot": pkg, "files": files,
            "testFiles": {"src/a.test.ts": {"tests": [{"id": "t1", "name": "a works"}]}}},
           open(report, "w"))
-if mode == "stale":
+if mode in ("stale", "stalekilled"):
     # The report an earlier run left on disk: this run wrote nothing, yet points at it.
     old = os.path.getmtime(report) - 3600
     os.utime(report, (old, old))
@@ -253,6 +253,14 @@ nid=$(field "$out/c1.json" '[f["id"] for f in d["findings"] if f["status"]=="NoC
 (cd "$r" && FAKE_MODE=crash python3 "$MC" verify --before "$out/c1.json" --ids "$sid" --out "$out/v4") > "$TMP/v.json"; code=$?
 [ "$code" = 1 ] && [ "$(field "$TMP/v.json" 'd["killed"]')" = "[]" ] \
 	&& ok "a failed rerun confirms nothing" || bad "a failed rerun confirms nothing (exit $code)"
+# An earlier run's report that already shows the mutant Killed is the one way a rerun
+# that wrote nothing could confirm a fix nobody made.
+(cd "$r" && FAKE_MODE=stalekilled python3 "$MC" verify --before "$out/c1.json" --ids "$sid" --out "$out/v5") > "$TMP/v.json"; code=$?
+[ "$code" = 1 ] && [ "$(field "$TMP/v.json" '(d["status"], d["killed"], d["missing"])')" = "('failed', [], ['$sid'])" ] \
+	&& ok "verify does not confirm a fix from a stale report" || bad "verify does not confirm a fix from a stale report (exit $code: $(cat "$TMP/v.json"))"
+(cd "$r" && python3 "$MC" verify --before "$out/c1.json" --ids "nope" --out "$out/v6") >/dev/null 2>&1; code=$?
+[ "$code" = 2 ] && [ ! -e "$out/v6.json" ] \
+	&& ok "an id not in the earlier verdict is a usage error" || bad "an id not in the earlier verdict is a usage error (exit $code)"
 
 # --- a real Stryker 10.1.1 report ---------------------------------------------
 # The fake above writes the report shape this script expects, so it cannot catch a
@@ -326,6 +334,11 @@ gpid="$TMP/grandchild.pid"
 (cd "$r" && FAKE_MODE=hang GRANDCHILD_PID="$gpid" python3 "$MC" run --base main --timeout 2 --out "$tout/mutation-c1") > "$TMP/o.json"; code=$?
 [ "$code" = 1 ] && [ "$(field "$TMP/o.json" '(d["status"], d["timed_out"])')" = "('failed', True)" ] \
 	&& ok "a timeout reads as failed" || bad "a timeout reads as failed (exit $code: $(cat "$TMP/o.json"))"
+# A killed worker can linger briefly as an unreaped zombie, which kill -0 still sees.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	{ [ -s "$gpid" ] && kill -0 "$(cat "$gpid")" 2>/dev/null; } || break
+	sleep 0.3
+done
 if [ -s "$gpid" ] && ! kill -0 "$(cat "$gpid")" 2>/dev/null; then
 	ok "a timeout kills Stryker's workers, not only the package manager"
 else

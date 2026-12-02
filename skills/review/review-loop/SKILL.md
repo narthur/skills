@@ -691,10 +691,12 @@ honesty rule, and the full "when NOT to auto-push" spec.
    account for it as `n/a` with the reason that it follows the push decision, whatever the run's
    convergence (`references/finish.md` explains why `n/a` and not `skipped`).
 
-   When the repo opted in to the mutation pass (Step 4c), add a `mutation` entry too, though the
-   plan does not plan it: `{"status":"done"}` when every cycle's run ran, or
-   `{"status":"skipped","reason":"not checked in cycle <N>: <the verdict's reason>"}` when any
-   failed. A repo that did not opt in gets no entry.
+   When the repo opted in to the mutation pass (Step 4c), or any cycle's `run` returned `failed`
+   (an unreadable package.json leaves opt-in unknown), add a `mutation` entry too, though the
+   plan does not plan it: `done` when every cycle's `run` and `verify` ran, or `skipped` naming the
+   cycle and the verdict's reason when any failed (the exact entries are in
+   `references/mutation-testing.md`, *Recording it*). A repo whose every run returned `absent`
+   gets no entry.
 
    One `executed` entry per gate the plan marked `run` — **`finish` refuses and writes nothing if
    one is missing**, so account for each gate or record an escalation. If a planned gate genuinely

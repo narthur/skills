@@ -471,7 +471,9 @@ def verify(root, before, ids, out, timeout):
     by_id = {f["id"]: f for f in before.get("findings", [])}
     unknown = [i for i in wanted if i not in by_id]
     if unknown:
-        raise SystemExit(f"mutation-check: ids not in the earlier verdict: {', '.join(unknown)}")
+        # A usage error (exit 2), not a failed rerun (exit 1): nothing was run.
+        print(f"mutation-check: ids not in the earlier verdict: {', '.join(unknown)}", file=sys.stderr)
+        raise SystemExit(2)
     gone = {"status": "failed", "script": SCRIPT, "killed": [], "not_killed": [], "missing": wanted}
     try:
         cmd = detect(root)
