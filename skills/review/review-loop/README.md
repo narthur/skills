@@ -7,6 +7,7 @@ The agent's instructions are in [`SKILL.md`](SKILL.md). This page is for people.
 ## What a run does
 
 1. **Static analysis first.** Linters, SAST, secret scanning and the project's own lint/format commands run and auto-fix before any model looks at the code. The review agents leave that territory alone.
+   - **Mutation testing, when a repo opts in.** A repo that defines a root `package.json` script `test:mutation:changed` gets a diff-scoped Stryker run each cycle, against the same base the review diffs against. Mutants that survive (or that no test runs) on lines the branch changed become test-gap findings. A subagent writes a test for each, and a fix counts only once a rerun shows that mutant killed. Mutants it can't kill, or judges equivalent or noise, are listed in the report. A failed run is reported as not checked, never as a pass. It runs locally, never in CI. Details: [`references/mutation-testing.md`](references/mutation-testing.md).
 2. **Parallel review agents.** Each one has a single lens. Six run on every review, and five more join when the change calls for them (see the table below).
 3. **Independent scoring.** A separate, cheaper model that didn't produce the findings scores each one 0-100 for confidence.
 4. **Routing.** High-confidence fixes are applied. Mid-confidence fixes are applied too when they pass the risk check below; otherwise they become a question.

@@ -1,0 +1,10 @@
+target: skills/review/review-loop/mutation-check.py
+verify: bash skills/review/review-loop/mutation-check.test.sh
+expect: FAIL  a verify that exits early (ids-empty) deletes an earlier verdict at its --out
+why:    a repeated verify at the same --out that exits early or dies before writing leaves the earlier verdict in place, and its `killed` list reads as this call's confirmed fixes. Only a confirmed Killed counts as fixed, so a stale one is a fix nobody verified.
+--- old
+    try:
+        os.remove(stale)
+--- new
+    try:
+        os.remove(stale) if args.cmd == "run" else None

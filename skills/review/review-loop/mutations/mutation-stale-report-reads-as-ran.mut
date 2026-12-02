@@ -1,0 +1,8 @@
+target: skills/review/review-loop/mutation-check.py
+verify: bash skills/review/review-loop/mutation-check.test.sh
+expect: FAIL  stale reads as failed
+why:    Stryker's report lives at a fixed path and stays on disk between runs. A script that prints the line without Stryker rewriting the report hands back an earlier run's mutants, so this run's verdict would read as ran on results for code that has since changed, and verify could confirm or deny kills from a run that never saw the new tests.
+--- old
+        if mtime < started - MTIME_SLACK:
+--- new
+        if False:

@@ -1,0 +1,21 @@
+target: skills/review/review-loop/mutation-check.py
+verify: bash skills/review/review-loop/mutation-check.test.sh
+expect: FAIL  an obsolete stderr line before the final stdout line does not win
+why:    the contract reads the last MUTATION_REPORTS line of the script's combined output. Captured as two pipes and joined stdout-then-stderr, any line printed to stderr lands after every stdout line, so an obsolete stderr line beats the final stdout one, and the run reads the wrong report or fails on one that is gone.
+--- old
+        p = subprocess.Popen([*cmd, base], cwd=root, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    except OSError as e:
+        code, text = 127, f"cannot run {cmd[0]}: {e}\n"
+    else:
+        try:
+            out, _ = p.communicate(timeout=timeout)
+--- new
+        p = subprocess.Popen([*cmd, base], cwd=root, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, start_new_session=True)
+    except OSError as e:
+        code, text = 127, f"cannot run {cmd[0]}: {e}\n"
+    else:
+        try:
+            out, err = p.communicate(timeout=timeout)
+            out += err

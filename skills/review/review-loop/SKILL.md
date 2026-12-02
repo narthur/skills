@@ -245,7 +245,7 @@ Take the number and move, and record it: `looper record cycle --width-reason "<f
 Never narrow silently: pass `looper record cycle --width-reason` when you record the cycle (Step 10 shows it), which is where a width reason goes. Nothing *requires* it — the flag is optional and an empty value is accepted — so a `width_reason: null` row is on you, not on the tool.
 Nothing aggregates those reasons yet — `looper stats --alarm` reads gate completions and abandonment reasons, never width — so a wrong threshold here surfaces through `looper stats`' `cycles / agents / mean agents per run` figures plus reading the recorded reasons, not through an alarm. Note that `tier_executed` cannot show it: that is a tally over skipped/carried/fast/full/partial, and two runs of the same tier at three and thirty agents are indistinguishable in it.
 
-**Fast path:** run **no conditional agents** (#7–#10) — a logic-free sub-30-line diff can't earn a structural proposal, an intent reconciliation, or the `gh` calls Agent #10 costs. Still run the Step 4a code-analysis pass (it's a deterministic subprocess, near-zero token cost, and catches secrets/SAST), then spawn **one** review subagent (`model: sonnet` — a sub-30-line, logic-free diff doesn't earn the top tier) covering the union of Agents #1 (CLAUDE.md), #2 (bugs), #4 (comments), and the security review's Stage-1 finder — pass it the diff, the learnings file, the threat model, and the style default. Score its findings with **one** batched Haiku scorer (Step 6), then run Steps 7–14 exactly as normal (auto-fix / ask / test / commit / evidence gate / push). Report it as a single fast-path cycle. If that reviewer surfaces anything that changes program logic (an applied fix that isn't doc/config/comment-only), fall back to the full loop from cycle 1 — the fast path's premise (no logic under review) no longer holds.
+**Fast path:** run **no conditional agents** (#7–#10) — a logic-free sub-30-line diff can't earn a structural proposal, an intent reconciliation, or the `gh` calls Agent #10 costs. Still run the Step 4a code-analysis pass (it's a deterministic subprocess, near-zero token cost, and catches secrets/SAST) and, when the repo opted in, the Step 4c mutation pass, then spawn **one** review subagent (`model: sonnet` — a sub-30-line, logic-free diff doesn't earn the top tier) covering the union of Agents #1 (CLAUDE.md), #2 (bugs), #4 (comments), and the security review's Stage-1 finder — pass it the diff, the learnings file, the threat model, and the style default. Score its findings with **one** batched Haiku scorer (Step 6), then run Steps 7–14 exactly as normal (auto-fix / ask / test / commit / evidence gate / push). Report it as a single fast-path cycle. If that reviewer surfaces anything that changes program logic (an applied fix that isn't doc/config/comment-only), fall back to the full loop from cycle 1 — the fast path's premise (no logic under review) no longer holds.
 
 ### Fast-path re-entry — the follow-up commit after a clean exit
 
@@ -253,7 +253,7 @@ You already ran the loop this session, reached a clean exit, then made a **small
 
 Instead, re-enter here cheaply. Step 0 already found the sha and sized the delta — `last_reviewed_sha` and `review_delta_lines`, with `fast_path_eligible_by_delta` as the size verdict. Diff against it (`git diff <last_reviewed_sha>..HEAD`); that diff is what Step 0b's `--delta-logic` answers about. The plan's `tier_floor` then reflects that answer. It is `fast` only when `fast_path_eligible_by_delta` is true and you passed `--delta-logic no`. Otherwise it is the branch's floor, and that floor still holds: the floor is a floor, and judging the delta small yourself does not lower it. Then:
 
-- **Fast-path-eligible** (`fast_path_eligible_by_delta` is true, `--delta-logic no`, and the plan's `tier_floor` is `fast`) → run the fast path on the delta only: Step 4a static analysis + one combined reviewer + one scorer, then Step 14 as normal (finish the record, post or defer the summary comment, push check, then `record-reviewed.sh` on `push: true`). This is ~10 seconds and ends with a *legitimate* reviewed stamp.
+- **Fast-path-eligible** (`fast_path_eligible_by_delta` is true, `--delta-logic no`, and the plan's `tier_floor` is `fast`) → run the fast path on the delta only: Step 4a static analysis (plus the Step 4c mutation pass when opted in) + one combined reviewer + one scorer, then Step 14 as normal (finish the record, post or defer the summary comment, push check, then `record-reviewed.sh` on `push: true`). This is ~10 seconds, plus the mutation run when there is one, and ends with a *legitimate* reviewed stamp.
 - **Genuinely beneath even that** (e.g. a one-word typo fix in a comment) → `record-skipped.sh "<reason>"` (Step 14). Honest, auditable, one line.
 - **The tip changed only because of a rebase or amend, with no content change** → nothing to do. The `post-rewrite` hook already carried the record by `patch-id`. Do not reach for `record-skipped.sh` to paper over a rewritten sha. If the record did not carry, treat the delta as unreviewed — usually because the patch differs, but confirm the hook is actually installed here before concluding that, since an uninstalled hook is silent in exactly the same way.
 - **Touches logic, or you're unsure** → answer `--delta-logic yes`, and run the full loop from cycle 1 on the delta at no less than the plan's floor. The re-entry is a shortcut for *trivial* follow-ups, not a way to shrink review of real changes.
@@ -277,11 +277,12 @@ agents_spent = 0                     # running sum of the --agents you record at
 # was overshootable by a full cycle.
 while agents_spent + <planned fan-out width this cycle> <= agent_cap:
     a. Run the code-analysis pass (Step 4a below): the code-analysis skill (--diff --fix) plus the project linter --fix if detected. Stage what changed; collect the deterministic tool findings.
+    a2. If the repo opts in to mutation testing (a root package.json script `test:mutation:changed`), run the mutation pass (Step 4c) once, against this cycle's review scope. Its survivors on changed lines join the cycle's findings; a failed run is a skipped check, never a pass. Once a pass times out, the remaining cycles' passes are not run (the helper returns `failed` at once) and are reported as not checked.
     b. Run the parallel review subagents (Step 5) over this cycle's REVIEW SCOPE (see below). Each returns findings + suggested fixes. In cycle 1 only, and only if Step 4b (run once, before the loop) established a reviewable intent, also spawn Agent #9 (intent reconciliation).
        REVIEW SCOPE:
          - cycle 1: the full branch diff, `git diff origin/<base_branch>...HEAD` — nothing has been reviewed yet.
-         - cycles 2+: only the changes THIS loop has made since it last reviewed, i.e. `git diff <sha-at-end-of-prev-cycle>...HEAD` (the fix commit(s) from the previous cycle). The rest of the branch was already reviewed in cycle 1; re-reviewing it re-pays the whole cost for code that didn't change. Reviewing the fix delta still catches fix-induced regressions, which is the only new risk a later cycle introduces.
-       Record the current HEAD sha at the end of each cycle (Step 10) so the next cycle can diff against it.
+         - cycles 2+: only the changes THIS loop has made since it last reviewed, i.e. `git diff <prev-cycle-sha>...HEAD`, where `<prev-cycle-sha>` is the tip the previous cycle reviewed, before its fix commit(s), so the diff is exactly those fix commits. The rest of the branch was already reviewed in cycle 1; re-reviewing it re-pays the whole cost for code that didn't change. Reviewing the fix delta still catches fix-induced regressions, which is the only new risk a later cycle introduces.
+       Record the sha each cycle reviewed, before its fix commit (Step 10), so the next cycle can diff against it.
     c. For each finding, spawn a Haiku scorer subagent (Step 6). Score 0-100.
     d. Bucket by score AND risk profile (Step 8a):
        - structural (Agent #7) or intent-reconciliation (Agent #9), ≥40 → ask-user; <40 → report-only (never applied by score; Step 8b may settle one on recommendation)
@@ -341,6 +342,23 @@ It detects the repo's languages/configs and runs the curated analyzer set (ESLin
 - **Quality / style residue** — anything the autofixers couldn't fix: don't run it through the agents or Haiku (deterministic, mostly low-value). Carry the per-tool counts into the final report (Step 14).
 - **Errored tools are not scanned, never zero findings.** `summary.json` lists them in `tools_errored` (each result's `status` is `"error"`, with its exit code or reason), and its `clean` is true only when every selected tool completed and found nothing. `--exit-zero` hides the errored exit code, so read the field; do not infer a clean pass from the exit status or from an absent count. A security tool that errored (gitleaks, semgrep, govulncheck, zizmor, brakeman) means that class went unchecked this cycle: name it in the Step 14 report as not scanned (`references/report-format.md`'s static-analysis line has a slot for it), and never cite it as evidence for step e's "surfaced no unresolved security/secret/SAST findings". Under the sandbox an ephemeral runner that could not fetch its tool shows up here.
 - **Skipped tools** — if the run skipped analyzers (not installed, no ephemeral runner) and you can prompt the user (main interactive agent, not a headless subagent), offer once to install them (use each entry's `install_hint`) and re-run. In a subagent run, just note the skips in the report; never block.
+
+## Step 4c: Mutation pass (opt-in)
+
+Loop step (a2). Agent-written tests that nobody reviews line by line can pass without checking anything; a mutant that survives on a line the branch changed is that gap, found by a tool. A repo opts in by defining a root `package.json` script `test:mutation:changed` (contract in the reference). Without it this step runs nothing and writes nothing.
+
+```bash
+python3 ~/.claude/skills/review-loop/mutation-check.py run --base <this cycle's base> --out <run dir>/mutation-c<N>
+```
+
+`<this cycle's base>` is the base this cycle already diffs against: `origin/<base_branch>` in cycle 1, the previous-cycle marker on cycles 2+ (the tip the previous cycle reviewed, before its fixes: Step 10), `last_reviewed_sha` on a fast-path re-entry. Always pass it; never let the script fall back to its own default, which is usually a local `main` that may be stale. The fast path runs this step too. Always start the call with `run_in_background: true`, right after the code-analysis pass, and collect it before Step 8a: a large diff runs past the 600-second foreground cap, and a call cut off there writes no verdict.
+
+- `status: "absent"` → not opted in; nothing to record.
+- `status: "ran"` → each entry in `findings` is a `Survived` or `NoCoverage` mutant on a changed line, already phrased as a test gap ("no test fails if `>=` becomes `>` at file:line"). They skip Haiku scoring and route as auto-fix (Step 6, Step 8a). Any file in `unmutated` (a changed source file, tracked or untracked, that no report covers) was not mutated; name it in the report. It is not a failure, since a Stryker config may leave a file out on purpose.
+- `status: "failed"` → the check did not run; its `reason` says why. Record it as a skipped check (Step 14) with that `reason`, name it in the report as not checked, and carry on. Never read it as zero survivors. After a timeout, every later cycle's `run` in this run returns `failed` at once without running the script, so record those cycles as not checked too.
+- no `<out>.json` once the background call has ended, and its output is not `status: "absent"` (`absent` is the one verdict written to no file) → the check did not run (killed, out of memory, session ended); record and report it exactly like `failed`. `run` (and `verify`, for its own `--out`) deletes any earlier `<out>.json` as soon as its arguments parse, so a file that is there is this run's verdict, unless the call exited non-zero without printing a verdict (a usage error, or the earlier file could not be deleted): that is not checked too.
+
+**A mutation fix counts only once a rerun shows that mutant killed.** One fixer subagent writes or strengthens tests, then `mutation-check.py verify` re-runs the script and confirms each mutant by exact location; test edits that killed nothing are reverted, and every mutant not confirmed killed, including the ones the fixer judged equivalent or noise, is listed in the report rather than dropped. **Read `references/mutation-testing.md`** for the script contract, the fixer brief, the verify step and the recording rules before running this step's fixes.
 
 ## Step 4b: Establish PR Intent (for Agent #9) and capture the spec artifact (for Agent #11)
 
@@ -427,6 +445,8 @@ Evaluate each gate every run; the gate is here, the focus/scoring/routing is in 
 
 **Gate: if Agent #9 fired, its Stage 2 (reconcile) must have returned before scoring starts.** Stage 2 depends on Stage 1's output, so it can never be in the same parallel batch — a batch that includes #9 has only launched Stage 1.
 
+**Mutation findings (Step 4c) do not come here either.** The tool has already shown that no test fails with the mutant applied, so like a SAST finding they go straight to Step 8a. Each finding already carries its routing fields; pass it to `bucket.py` as the helper emitted it.
+
 **Security findings and Agent #11 spec-conformance findings do not come here.** Spec findings carry their own severity in their three-way classification and are always ask-routed; scoring them would re-merge the axis this separation exists to keep apart.
 
 **Security findings:** The security review's Stage-2 filter *is* their scorer (confidence 1-10 → score ×10); do not also run a Haiku scorer over them. Their floor is higher than the loop's general band — see `references/security-review.md`.
@@ -458,6 +478,8 @@ For each ≥80 finding, in dependency order (same file → process top-to-bottom
 1. Read the file
 2. Apply the `suggested_fix` via Edit
 3. If the suggested_fix is unclear or conflicts with current state, drop the finding to the 50-79 bucket so the user is asked
+
+Mutation findings (Step 4c) are not applied by Edit here: the fixer subagent writes their tests, and `mutation-check.py verify` decides which of them count as applied (`references/mutation-testing.md`, *The fix path*). Do that before Step 9, so the tests that stay are the ones Step 9 runs.
 
 ## Step 8a: Risk profile — decide which 50-79 findings need a human
 
@@ -545,7 +567,7 @@ git commit -m "fix(review): cycle <N> — <short summary of categories addressed
 
 Summary should mention the agent categories whose findings drove the cycle (e.g. "security + bug scan + CLAUDE.md").
 
-After committing, record `git rev-parse HEAD` — after the recommendation commit, when there is one — as the previous-cycle marker so the next cycle's review scope (Step 4 loop, step b) diffs against it. If the cycle made no commit (nothing to fix), the marker stays where it was.
+Before committing, note `git rev-parse HEAD`: the tip this cycle reviewed. That sha, not the commit you are about to make, is the previous-cycle marker, so the next cycle's review scope (Step 4 loop, step b) and its mutation base (Step 4c) cover exactly this cycle's fix commits, the recommendation commit included. A marker taken after committing would be the next cycle's `HEAD`, and `<marker>...HEAD` would be empty: the fixes would go unreviewed and unmutated. If the cycle made no commit (nothing to fix), the marker is that same sha, since nothing landed after it.
 
 **Then record the cycle in the run record — every cycle, including the one that applied nothing:**
 
@@ -559,7 +581,7 @@ After committing, record `git rev-parse HEAD` — after the recommendation commi
 
 `--width-reason` is the measurement that settled this cycle's fan-out width — `semantic_lines=129, 3 batches, no near_duplicates`. `looper record cycle` does not require it and an empty string is accepted, so nothing stops you omitting it; a cycle row with `width_reason: null` is a width nobody can account for later, which is the state Step 3b's rule exists to remove. Keep to the `<field>=<value>` shape: the reason goes through the same banned-reason funnel as every other free-text field, and prose phrasings like "same pattern as the first file" or "mirrors the existing" hard-exit there because they read as precedent arguments.
 
-`--applied` counts every fix that landed this cycle: auto-fixes, user-approved fixes and fixes applied on recommendation. `--asked` counts only the questions actually put to the user (or, headless, left open for them). A recommended skip counts in neither, so a cycle that settled everything on recommendation and applied nothing records `--applied 0 --asked 0`.
+`--applied` counts every fix that landed this cycle: auto-fixes, user-approved fixes and fixes applied on recommendation. A mutation finding counts only when `verify` listed it as `killed`. `--asked` counts only the questions actually put to the user (or, headless, left open for them). A recommended skip counts in neither, so a cycle that settled everything on recommendation and applied nothing records `--applied 0 --asked 0`.
 
 This is the only thing that answers "was the review finished, or did we stop?" — Step 14's push
 checker derives convergence from these rows rather than being told, and **a run with no cycle rows
@@ -669,6 +691,15 @@ honesty rule, and the full "when NOT to auto-push" spec.
    on `push: true`, has not run yet: never record it as `done` here. If the plan marked it `run`,
    account for it as `n/a` with the reason that it follows the push decision, whatever the run's
    convergence (`references/finish.md` explains why `n/a` and not `skipped`).
+
+   When the repo opted in to the mutation pass (Step 4c), or any cycle's `run` returned `failed`
+   (an unreadable package.json leaves opt-in unknown), add a `mutation` entry too, though the
+   plan does not plan it: `done` when every cycle's `run` returned `ran` and every `verify` a cycle
+   needed (one whose fixer returned a `test` verdict) returned `ran`, or `skipped` naming the cycle
+   and the verdict's reason (or `no verdict written`) when any did not; a cycle with nothing to
+   verify runs no `verify` and does not count against `done` (the exact entries are in
+   `references/mutation-testing.md`, *Recording it*). A repo whose every run returned `absent`
+   gets no entry.
 
    One `executed` entry per gate the plan marked `run` — **`finish` refuses and writes nothing if
    one is missing**, so account for each gate or record an escalation. If a planned gate genuinely
@@ -840,4 +871,5 @@ honesty rule, and the full "when NOT to auto-push" spec.
 | Ask user | ≥80 | authorization finding (`5-security-authz`) | Never auto-apply — a wrong authz fix locks out real users |
 | Auto-fix / Ask | ≥80 | security, non-authz | Stage-2 filter confidence ×10; normal risk profile |
 | Skip | <80 | security (any) | **Listed line-by-line** in the report — no 50-79 band for security |
+| Auto-fix | 80 (unscored) | mutation finding (Step 4c) | A fixer writes the test; counts as applied only once `verify` shows the mutant killed; the rest are listed in the report |
 | Ask user | (unscored) | spec-conformance finding from Agent #11 | Bypasses Step 6; never auto-apply; own report section, each with its spec quote |
