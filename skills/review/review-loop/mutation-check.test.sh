@@ -352,6 +352,12 @@ cp "$out/c1.json" "$out/self.json"
 [ "$code" = 2 ] && cmp -s "$out/c1.json" "$out/self.json" && [ ! -s "$TMP/calls" ] \
 	&& ok "verify refuses an --out that is its --before, and keeps that file" \
 	|| bad "verify refuses an --out that is its --before, and keeps that file (exit $code; kept: $([ -e "$out/self.json" ] && echo yes || echo no))"
+# The same file under another name (a hard link here; a case variant on macOS) too.
+ln "$out/self.json" "$out/alias.json"
+(cd "$r" && python3 "$MC" verify --before "$out/self.json" --ids "$sid" --out "$out/alias") >/dev/null 2>&1; code=$?
+[ "$code" = 2 ] && cmp -s "$out/c1.json" "$out/self.json" && [ ! -s "$TMP/calls" ] \
+	&& ok "verify refuses an --out that names its --before by another path" \
+	|| bad "verify refuses an --out that names its --before by another path (exit $code; kept: $([ -e "$out/self.json" ] && echo yes || echo no))"
 
 # --- a real Stryker 10.1.1 report ---------------------------------------------
 # The fake above writes the report shape this script expects, so it cannot catch a

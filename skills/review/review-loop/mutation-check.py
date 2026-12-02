@@ -176,6 +176,14 @@ def unquote_path(s):
     return raw.decode("utf-8", "surrogateescape")
 
 
+def same_file(a, b):
+    """Whether a and b both exist and are one file (same inode)."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def changed_lines(diff_text):
     """{repo-relative path: set of new-side line numbers} from a `git diff -U0`."""
     out, path, body = {}, None, 0
@@ -660,8 +668,10 @@ def main(argv):
     # the repo check, the first exit a call can reach (--selftest and a missing
     # subcommand exit earlier, but neither is a run).
     stale = args.out + ".json"
-    if args.cmd == "verify" and os.path.realpath(stale) == os.path.realpath(args.before):
-        # Deleting it would delete the verdict verify is about to read.
+    if args.cmd == "verify" and (os.path.realpath(stale) == os.path.realpath(args.before)
+                                 or same_file(stale, args.before)):
+        # Deleting it would delete the verdict verify is about to read. realpath alone
+        # misses a hard link and, on a case-insensitive filesystem, a case variant.
         print(f"mutation-check: --out {args.out} would overwrite --before {args.before}", file=sys.stderr)
         return 2
     try:
