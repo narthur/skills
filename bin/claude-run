@@ -27,6 +27,13 @@ usage() {
   sed -n '/^# Usage:/,/^# CLAUDE_RUN_DIR/p' "$0" | sed 's/^# \{0,1\}//'
 }
 
+# True if the file holds a control byte other than tab and newline. Escape
+# sequences (cursor-up, clear-line, ...) can hide lines from the preview, so the
+# script shown would not be the script run. NUL and CR count too.
+has_control() {
+  [ -n "$(LC_ALL=C tr -d '\t\n\040-\176\200-\377' <"$1" | head -c 1 | od -An -c)" ]
+}
+
 # The leading comment block, minus the shebang and the '# ' markers.
 top_comment() {
   awk 'NR == 1 && /^#!/ { next }
@@ -42,21 +49,30 @@ list() {
     echo "No pending scripts in $QUEUE"
     return
   fi
-  local f
+  local f name
   for f in "${files[@]}"; do
-    basename "$f" .sh
-    top_comment "$f" | sed 's/^/    /'
+    name="$(basename "$f" .sh)"
+    if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "$name" == *..* ]]; then
+      echo "(a script with an unusable name; not shown)"
+    elif has_control "$f"; then
+      echo "$name"
+      echo "    (refused: contains control characters; claude-run will not show or run it)"
+    else
+      echo "$name"
+      top_comment "$f" | sed 's/^/    /'
+    fi
   done
 }
 
+# show <snapshot> <label>
 show() {
-  local file="$1"
+  local file="$1" label="$2"
   if command -v bat >/dev/null 2>&1; then
-    bat --paging=never --language=bash --style=header,numbers,grid "$file"
+    bat --paging=never --language=bash --style=header,numbers,grid --file-name="$label" "$file"
   elif command -v batcat >/dev/null 2>&1; then
-    batcat --paging=never --language=bash --style=header,numbers,grid "$file"
+    batcat --paging=never --language=bash --style=header,numbers,grid --file-name="$label" "$file"
   else
-    echo "── $file"
+    echo "── $label"
     cat -n "$file"
     echo "──"
   fi
@@ -72,27 +88,43 @@ confirm() {
   esac
 }
 
+SNAP=""
+trap '[ -z "$SNAP" ] || rm -f "$SNAP"' EXIT
+
 # run <file> <name> <move|copy>
+#
+# Everything after the copy works on a private snapshot, so what is checked,
+# shown, run and recorded is the same bytes even if the file changes while
+# Nathan reads it.
 run() {
   local file="$1" name="$2" how="$3"
-  show "$file"
+  SNAP="$(mktemp "${TMPDIR:-/tmp}/claude-run.XXXXXX")"
+  cp "$file" "$SNAP"
+  if has_control "$SNAP"; then
+    die "refusing $file: it contains control characters (such as ESC) that could hide lines from the preview. Not shown, not run, left where it is."
+  fi
+  show "$SNAP" "$file"
   if ! confirm; then
     echo "Not run. $file is unchanged."
     return 0
   fi
 
   local status=0
-  bash "$file" || status=$?
+  bash "$SNAP" || status=$?
 
   local stamp
   stamp="$(date '+%Y-%m-%d %H:%M:%S')"
   mkdir -p "$DONE"
   local dest
   dest="$DONE/$(date '+%Y-%m-%d-%H%M%S')-$name.sh"
+  cp "$SNAP" "$dest"
   if [ "$how" = move ]; then
-    mv "$file" "$dest"
+    if cmp -s "$SNAP" "$file"; then
+      rm -f "$file"
+    else
+      echo "claude-run: $file changed after it was shown; the shown version ran and the changed one stays queued." >&2
+    fi
   else
-    cp "$file" "$dest"
     printf '\n# claude-run: source %s\n' "$file" >> "$dest"
   fi
   printf '\n# claude-run: ran %s, exit %d\n' "$stamp" "$status" >> "$dest"
@@ -105,6 +137,7 @@ case "${1:-}" in
   "") list ;;
   -h|--help) usage ;;
   */*)
+    if [[ "$1" == *[[:cntrl:]]* ]]; then die "refusing a path that contains control characters"; fi
     [ -f "$1" ] || die "no such file: $1"
     name="$(basename "$1")"
     name="${name%.*}"

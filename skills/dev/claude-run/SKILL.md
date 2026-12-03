@@ -27,7 +27,7 @@ Nathan has to run something by hand, and it is more than a short one-liner he ca
    ...
    ```
 
-4. Use `set -euo pipefail`, plain commands, and comments on anything not obvious. He reads it before saying yes.
+4. Use `set -euo pipefail`, plain commands, and comments on anything not obvious. He reads it before saying yes. Plain text only: `claude-run` refuses a file with control characters other than tab and newline (ESC, CR, NUL), since they can hide lines from the preview. Write `$'\e'` or `printf '\033'` instead of a literal escape.
 5. Tell him: `claude-run <name>`. For a file outside the queue, `claude-run <path>` shows and runs it the same way.
 
 ## Never
