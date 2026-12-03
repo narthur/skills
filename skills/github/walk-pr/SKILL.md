@@ -113,12 +113,12 @@ Files changed:
 Follow each hunk in another terminal pane:
   session-view walk-pr --key <key>
 ══════════════════════════════════════════════
-Ready to start? (press Enter or type a question)
+Ready to start? (type 'go', or ask a question)
 ```
 
 Show the `Follow each hunk` lines only when `session-view` is installed, with the real key filled in. Give the follow command once, here, not on every hunk.
 
-After the user acknowledges, proceed.
+If the user asks a question, answer it and ask again. Any other reply (`go`, `y`, `ok`) means proceed.
 
 ### Step 4: Parse the Diff
 
@@ -217,10 +217,10 @@ After showing the hunk, wait for the user to respond. Their response is one of:
 After the user correctly explains a hunk (or skips it), always ask:
 
 ```
-Any feedback for the PR author? (Enter to skip)
+Any feedback for the PR author? (or 'n' for none)
 ```
 
-- If they press Enter or say nothing meaningful: note no feedback, show progress line, advance to next hunk.
+- If they answer `n`, `no`, `none` or another clear no, or reply with something that isn't feedback for the author: note no feedback, show progress line, advance to next hunk.
 - If they type feedback: save it attached to this hunk, then show progress line and advance.
 - Feedback is freeform — accept any text. Don't evaluate or suggest changes to it.
 
