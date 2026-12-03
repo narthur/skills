@@ -14,8 +14,16 @@
 #   session-view write <ns> <label>   Write stdin as the current item (called by skills)
 #   session-view path <namespace>     Print the watch-file path for this repo
 #
+# Any form takes --key <key> (or --key=<key>), e.g.
+#   session-view write walk-pr --key narthur-skills-21 "File 1/3 · Hunk 1/2"
+#   session-view walk-pr --key narthur-skills-21
+# The key names the watch-file in place of the current repo, so the command
+# works from any directory and never calls gh. Without --key the file is named
+# after `gh repo view` (owner/repo -> owner-repo), so `--key owner-repo` from
+# anywhere reaches the same file as no key from inside that repo.
+#
 # Namespaces are chosen by the writing skill, e.g. 'grooming', 'pr-triage'.
-# Run from inside the git repo whose session you want to follow.
+# Without --key, run from inside the git repo whose session you want to follow.
 
 set -euo pipefail
 
@@ -29,14 +37,27 @@ Usage:
   session-view write <ns> <label>   Write stdin as the current item (called by skills)
   session-view path <namespace>     Print the watch-file path for this repo
 
+Options (any position):
+  --key <key>   Name the session by <key> instead of the current GitHub repo.
+                Works outside a git repo. Letters, digits, '.', '_', '-';
+                must not start with '.'.
+
 Namespaces are chosen by the writing skill, e.g. 'grooming', 'pr-triage'.
-Run from inside the git repo whose session you want to follow.
+Without --key, run from inside the git repo whose session you want to follow.
 EOF
 }
 
+# Set by --key; empty means "derive from the current GitHub repo".
+KEY=""
+
+# Session identity: the explicit --key when given, else owner/repo from gh.
 get_repo() {
+  if [[ -n "$KEY" ]]; then
+    echo "$KEY"
+    return
+  fi
   gh repo view --json nameWithOwner -q '.nameWithOwner' 2>/dev/null || {
-    echo "session-view: not in a GitHub repo or gh not configured" >&2
+    echo "session-view: not in a GitHub repo or gh not configured (pass --key <key> to name the session yourself)" >&2
     exit 1
   }
 }
@@ -50,6 +71,12 @@ view_file() {
     echo "session-view: invalid namespace '$ns' (must match [A-Za-z0-9_-])" >&2
     exit 1
   fi
+  # Same reasoning for the file part. A gh-derived owner/repo has its slash
+  # turned into '-' below; an explicit key must already be a plain file name.
+  if [[ -n "$KEY" ]] && ! [[ "$KEY" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]]; then
+    echo "session-view: invalid key '$KEY' (must match [A-Za-z0-9._-] and not start with '.')" >&2
+    exit 1
+  fi
   local dir="${DATA_ROOT}/${ns}"
   mkdir -p "$dir"
   echo "${dir}/${repo//\//-}.md"
@@ -57,7 +84,11 @@ view_file() {
 
 cmd_path() {
   local ns="${1:?session-view: namespace required}"
-  view_file "$ns" "$(get_repo)"
+  local repo
+  # Assigned on its own line so a gh failure stops here under set -e; inside
+  # view_file's argument list it was ignored and printed a path ending in /.md.
+  repo=$(get_repo)
+  view_file "$ns" "$repo"
 }
 
 # Write stdin to the watch-file in place, with a standard header. Skills pipe
@@ -73,7 +104,7 @@ cmd_write() {
   content=$(cat)
   {
     echo "${ns} — ${label}  (view updated ${stamp})"
-    echo "Repo: ${repo}"
+    if [[ -n "$KEY" ]]; then echo "Key: ${repo}"; else echo "Repo: ${repo}"; fi
     echo "============================================================"
     echo ""
     printf '%s\n' "$content"
@@ -109,6 +140,25 @@ cmd_follow() {
     done
   fi
 }
+
+# Pull --key out of the arguments wherever it appears, keeping the rest in
+# order, so every existing call form stays valid with or without it.
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --key)
+      [[ $# -ge 2 ]] || { echo "session-view: --key needs a value" >&2; exit 1; }
+      KEY="$2"
+      [[ -n "$KEY" ]] || { echo "session-view: --key needs a non-empty value" >&2; exit 1; }
+      shift 2 ;;
+    --key=*)
+      KEY="${1#--key=}"
+      [[ -n "$KEY" ]] || { echo "session-view: --key needs a non-empty value" >&2; exit 1; }
+      shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+set -- ${args[@]+"${args[@]}"}
 
 cmd="${1:-}"
 case "$cmd" in
