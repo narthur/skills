@@ -146,7 +146,11 @@ run() {
   dest="$DONE/$(date '+%Y-%m-%d-%H%M%S')-$name.sh"
   [ ! -e "$dest" ] || dest="${dest%.sh}-$$.sh"
   if ! cp "$SNAP" "$dest"; then
-    echo "claude-run: could not record the run in $DONE; $file left in place, do not run it again." >&2
+    echo "claude-run: could not record the run in $DONE." >&2
+    # It already ran: take it out of the queue so a second 'y' cannot rerun it.
+    if [ "$how" = move ] && mv -- "$file" "$file.ran"; then
+      echo "claude-run: renamed it to $file.ran (no longer listed)." >&2
+    fi
     return "$status"
   fi
   if [ "$how" = move ]; then

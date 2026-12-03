@@ -168,6 +168,16 @@ printf '#!/usr/bin/env bash\ntouch "%s/ran"\n' "$TMP" >"$Q2/x.sh"
 out=$(echo y | CLAUDE_RUN_DIR="$Q2" PATH="/usr/bin:/bin" "$SCRIPT" x 2>&1)
 [ $? -ne 0 ] && [ ! -e "$TMP/ran" ] && [ -f "$Q2/x.sh" ] && ok "an unusable done/ stops it before running" || bad "an unusable done/ stops it before running (got: $out)"
 
+# done/ exists but cannot be written: the script ran, so it leaves the queue anyway.
+if [ "$(id -u)" -ne 0 ]; then
+	Q3="$TMP/q3"; mkdir -p "$Q3/done"; chmod 500 "$Q3/done"
+	printf '#!/usr/bin/env bash\nexit 4\n' >"$Q3/y.sh"
+	out=$(echo y | CLAUDE_RUN_DIR="$Q3" PATH="/usr/bin:/bin" "$SCRIPT" y 2>&1); status=$?
+	[ $status -eq 4 ] && [ ! -e "$Q3/y.sh" ] && [ -f "$Q3/y.sh.ran" ] \
+		&& ok "a failed record still takes the run script out of the queue" || bad "a failed record still takes the run script out of the queue (rc $status, got: $out)"
+	chmod 700 "$Q3/done"
+fi
+
 # Swap after preview: the file is rewritten while the prompt is up. What ran and what
 # is recorded must be what was shown; the rewritten file stays queued.
 rm -f "$TMP/ran" "$TMP/swapped"
