@@ -15,7 +15,8 @@
 #                           the file stays where it is and a copy goes to done/
 #
 # The script always runs under bash, from a temporary copy (so $0 is a temp
-# path), whatever its shebang says.
+# path), whatever its shebang says. The y/N answer is read from stdin, so it is
+# a review aid, not a lock: anything that can pipe 'y' could run bash directly.
 #
 # CLAUDE_RUN_DIR overrides the queue folder (default ~/.claude/claude-run).
 
@@ -137,8 +138,12 @@ run() {
   # lose the record and leave a script that already ran in the queue.
   mkdir -p "$DONE" || die "cannot create $DONE; not run, $file is unchanged."
 
+  # Ctrl-C stops the script but not claude-run, so an interrupted run is still
+  # recorded (exit 130) and leaves the queue instead of waiting to rerun half-done.
   local status=0
+  trap ':' INT
   bash "$SNAP" || status=$?
+  trap - INT
   echo "Exit $status."
 
   local stamp dest

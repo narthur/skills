@@ -178,6 +178,13 @@ if [ "$(id -u)" -ne 0 ]; then
 	chmod 700 "$Q3/done"
 fi
 
+# Ctrl-C mid-script: the terminal sends SIGINT to claude-run and the script; the
+# script dies, claude-run records exit 130 and takes it out of the queue.
+printf '#!/usr/bin/env bash\nkill -INT $PPID\nkill -INT $$\nsleep 5\n' >"$Q/intr.sh"
+out=$(echo y | cr intr 2>&1); status=$?
+[ $status -eq 130 ] && [ ! -e "$Q/intr.sh" ] && grep -q 'exit 130$' "$Q"/done/*-intr.sh 2>/dev/null \
+	&& ok "an interrupted run is recorded and leaves the queue" || bad "an interrupted run is recorded and leaves the queue (rc $status, got: $out)"
+
 # Swap after preview: the file is rewritten while the prompt is up. What ran and what
 # is recorded must be what was shown; the rewritten file stays queued.
 rm -f "$TMP/ran" "$TMP/swapped"
