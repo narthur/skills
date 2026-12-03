@@ -2,7 +2,7 @@
 
 Agent skills for [Claude Code](https://claude.com/claude-code), written by Nathan Arthur and split out of a dotfiles repo so they can be read, borrowed and forked.
 
-28 skills in six groups. Everything here is original work. Skills that are merely *used* — vendor packs, other people's published skills — stay in the dotfiles repo they came from.
+29 skills in six groups. Everything here is original work. Skills that are merely *used* — vendor packs, other people's published skills — stay in the dotfiles repo they came from.
 
 ## Install
 
@@ -69,6 +69,7 @@ Helper commands that skills call, or that are worth running by hand, live in
 | Skill | What it does | Requires |
 |---|---|---|
 | [`architecture`](skills/dev/architecture/) | Baseline architecture tenets — deep modules, framework convention, monorepos, a services layer around external dependencies, raw SQL over optional ORMs, functional style, no premature abstraction | — |
+| [`claude-run`](skills/dev/claude-run/) | Hand Nathan a command to run by hand as a script he reviews and confirms with `claude-run <name>`, instead of a long paste | [`bin/claude-run`](bin/claude-run) on PATH |
 | [`cleanup-worktrees`](skills/dev/cleanup-worktrees/) | Clean up stale git worktrees in the current repo — any tool (Claude, Zenflow, Vibe Kanban, PR triage, etc.) — by checking which branches are merged, then prompting the user to delete them | — |
 | [`local-llm`](skills/dev/local-llm/) | Leverage local Ollama models (qwen2.5-coder) for the current task | `llm-local` on PATH, a running Ollama |
 | [`name-it`](skills/dev/name-it/) | Brainstorm and evaluate names for a product, company, or library against Daniel Reeves' nominology criteria, then check domain availability across many TLDs | — |
@@ -87,6 +88,8 @@ Helper commands that skills call, or that are worth running by hand, live in
 The `Requires` column is honest rather than aspirational. These skills grew inside one working setup, and a few still call a helper that lives on PATH rather than in the repo. Where a skill needs something it cannot ship, it checks for that thing and says so, rather than failing halfway through.
 
 Helpers stay outside a skill only when they are shared by several skills or genuinely useful to run by hand. Everything else lives in the skill directory.
+
+Helpers that are run by hand live in [`bin/`](bin/); put that folder on PATH. [`claude-run`](bin/claude-run) shows a script Claude queued in `~/.claude/claude-run/`, asks before running it, and keeps a dated record in `done/`. Its test is `bin/tests/claude-run.test.sh`.
 
 ## Prior art
 

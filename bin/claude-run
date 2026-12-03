@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+
+# claude-run — look at a script Claude wrote for you, then run it if you agree.
+#
+# Claude writes commands it needs you to run by hand to
+# ~/.claude/claude-run/<name>.sh, with a top comment saying what and why.
+# You run `claude-run <name>`: it shows the script, asks, and only runs on yes.
+# Run scripts are kept in done/ with when they ran and their exit code, as a
+# record to look back on.
+#
+# Usage:
+#   claude-run              List pending scripts with their top comments
+#   claude-run <name>       Show <name>.sh from the queue, confirm, run, move to done/
+#   claude-run <path>       Show any file (argument contains '/'), confirm, run;
+#                           the file stays where it is and a copy goes to done/
+#
+# CLAUDE_RUN_DIR overrides the queue folder (default ~/.claude/claude-run).
+
+set -euo pipefail
+
+QUEUE="${CLAUDE_RUN_DIR:-$HOME/.claude/claude-run}"
+DONE="$QUEUE/done"
+
+die() { echo "claude-run: $*" >&2; exit 1; }
+
+usage() {
+  sed -n '/^# Usage:/,/^# CLAUDE_RUN_DIR/p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+# The leading comment block, minus the shebang and the '# ' markers.
+top_comment() {
+  awk 'NR == 1 && /^#!/ { next }
+       /^[[:space:]]*$/ { if (seen) exit; next }
+       /^#/ { seen = 1; sub(/^# ?/, ""); print; next }
+       { exit }' "$1"
+}
+
+list() {
+  shopt -s nullglob
+  local files=("$QUEUE"/*.sh)
+  if [ ${#files[@]} -eq 0 ]; then
+    echo "No pending scripts in $QUEUE"
+    return
+  fi
+  local f
+  for f in "${files[@]}"; do
+    basename "$f" .sh
+    top_comment "$f" | sed 's/^/    /'
+  done
+}
+
+show() {
+  local file="$1"
+  if command -v bat >/dev/null 2>&1; then
+    bat --paging=never --language=bash --style=header,numbers,grid "$file"
+  elif command -v batcat >/dev/null 2>&1; then
+    batcat --paging=never --language=bash --style=header,numbers,grid "$file"
+  else
+    echo "── $file"
+    cat -n "$file"
+    echo "──"
+  fi
+}
+
+confirm() {
+  local answer=""
+  printf 'Run this? [y/N] '
+  read -r answer || true
+  case "$answer" in
+    [yY]|[yY][eE][sS]) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# run <file> <name> <move|copy>
+run() {
+  local file="$1" name="$2" how="$3"
+  show "$file"
+  if ! confirm; then
+    echo "Not run. $file is unchanged."
+    return 0
+  fi
+
+  local status=0
+  bash "$file" || status=$?
+
+  local stamp
+  stamp="$(date '+%Y-%m-%d %H:%M:%S')"
+  mkdir -p "$DONE"
+  local dest
+  dest="$DONE/$(date '+%Y-%m-%d-%H%M%S')-$name.sh"
+  if [ "$how" = move ]; then
+    mv "$file" "$dest"
+  else
+    cp "$file" "$dest"
+    printf '\n# claude-run: source %s\n' "$file" >> "$dest"
+  fi
+  printf '\n# claude-run: ran %s, exit %d\n' "$stamp" "$status" >> "$dest"
+
+  echo "Exit $status. Recorded in $dest"
+  return "$status"
+}
+
+case "${1:-}" in
+  "") list ;;
+  -h|--help) usage ;;
+  */*)
+    [ -f "$1" ] || die "no such file: $1"
+    name="$(basename "$1")"
+    name="${name%.*}"
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || name="script"
+    run "$1" "$name" copy
+    ;;
+  *)
+    name="${1%.sh}"
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ "$name" != *..* ]] \
+      || die "bad name '$1': use letters, digits, '.', '_' or '-'"
+    file="$QUEUE/$name.sh"
+    [ -f "$file" ] || die "no pending script $file (run claude-run with no argument to list)"
+    run "$file" "$name" move
+    ;;
+esac
