@@ -102,5 +102,74 @@ grep -q 'real item' "$TMP/data/session-view/walk-pr/fol.md" && ok "follow leaves
 [ -f "$TMP/data/session-view/walk-pr/fresh.md" ] && [ ! -s "$TMP/data/session-view/walk-pr/fresh.md" ] && grep -q 'No walk-pr item loaded yet' "$TMP/fresh.out" \
 	&& ok "follow shows the empty state without writing it" || bad "follow shows the empty state without writing it ($(cat "$TMP/fresh.out"))"
 
+# --lang (walk-pr's opt-in highlighting). A fake bat that knows only ruby/rb
+# and wraps each line in magenta keeps these checks the same with or without a
+# real bat installed (CI has none).
+mkdir -p "$TMP/batbin"
+cat >"$TMP/batbin/bat" <<'EOF'
+#!/bin/sh
+for a in "$@"; do case "$a" in --language=*) lang="${a#--language=}" ;; esac; done
+case "$lang" in ruby|rb) ;; *) echo "unknown syntax: '$lang'" >&2; exit 1 ;; esac
+esc=$(printf '\033')
+while IFS= read -r l; do printf '%s[35m%s%s[0m\n' "$esc" "$l" "$esc"; done
+EOF
+chmod +x "$TMP/batbin/bat"
+hunk="$TMP/hunk.txt"
+printf '%s\n' 'lib/foo.rb' 'Does foo.' 'Hunk 1/1 · +2 -1 lines · class Foo' '' \
+	'@@ -1,3 +1,4 @@ class Foo' ' class Foo' '-  def bar; end' '+  def bar' '+    2' '' '   end' >"$hunk"
+E=$(printf '\033')
+# write <key> <PATH> [args...]: pipe the sample hunk in, as walk-pr does.
+lwrite() {
+	local key="$1" path="$2"; shift 2
+	(cd "$work" && cat "$hunk" | XDG_DATA_HOME="$TMP/data" PATH="$path" "$SCRIPT" write walk-pr --key "$key" "$@" "Hunk 1/1")
+}
+body() { tail -n +3 "$TMP/data/session-view/walk-pr/$1.md"; }   # lines 1-2 hold the timestamp and key
+nobat="$TMP/fakebin:/usr/bin:/bin"
+
+lwrite plain "$nobat"
+lwrite hl "$TMP/batbin:$nobat" --lang lib/foo.rb
+[ $? -eq 0 ] && ok "--lang write succeeds" || bad "--lang write succeeds"
+f="$TMP/data/session-view/walk-pr/hl.md"
+grep -qx 'lib/foo.rb' "$f" && grep -qx 'Hunk 1/1 · +2 -1 lines · class Foo' "$f" \
+	&& ok "--lang leaves the header lines plain" || bad "--lang leaves the header lines plain"
+grep -qx "${E}\[32m+${E}\[0m${E}\[35m  def bar${E}\[0m" "$f" \
+	&& ok "--lang gives added lines a green + and highlighted code" || bad "--lang gives added lines a green + and highlighted code ($(cat -v "$f"))"
+grep -qx "${E}\[31m-${E}\[0m${E}\[35m  def bar; end${E}\[0m" "$f" \
+	&& ok "--lang gives removed lines a red -" || bad "--lang gives removed lines a red -"
+grep -qx " ${E}\[35mclass Foo${E}\[0m" "$f" && grep -qx " ${E}\[35m  end${E}\[0m" "$f" \
+	&& ok "--lang highlights context lines without a marker" || bad "--lang highlights context lines without a marker"
+[ "$(wc -l <"$f")" = "$(wc -l <"$TMP/data/session-view/walk-pr/plain.md")" ] \
+	&& ok "--lang keeps the line count" || bad "--lang keeps the line count"
+lwrite hl2 "$TMP/batbin:$nobat" --lang=ruby
+grep -q "${E}\[35m" "$TMP/data/session-view/walk-pr/hl2.md" \
+	&& ok "--lang=<language> also highlights" || bad "--lang=<language> also highlights"
+
+# Every miss stores exactly what a plain write stores.
+if PATH="$nobat" command -v bat >/dev/null 2>&1 || PATH="$nobat" command -v batcat >/dev/null 2>&1; then
+	echo "  skip  bat is in /usr/bin or /bin, so the no-bat fallback can't be tested here"
+else
+	lwrite nob "$nobat" --lang lib/foo.rb
+	[ "$(body nob)" = "$(body plain)" ] && ok "--lang without bat stores plain text" || bad "--lang without bat stores plain text"
+fi
+lwrite unk "$TMP/batbin:$nobat" --lang src/x.zzq
+[ $? -eq 0 ] && [ "$(body unk)" = "$(body plain)" ] \
+	&& ok "--lang with an unknown language stores plain text" || bad "--lang with an unknown language stores plain text"
+printf 'no diff here\n' | (cd "$work" && XDG_DATA_HOME="$TMP/data" PATH="$TMP/batbin:$nobat" "$SCRIPT" write walk-pr --key nodiff --lang rb "x")
+grep -qx 'no diff here' "$TMP/data/session-view/walk-pr/nodiff.md" \
+	&& ok "--lang with no @@ line stores plain text" || bad "--lang with no @@ line stores plain text"
+lwrite nolang "$TMP/batbin:$nobat"
+[ "$(body nolang)" = "$(body plain)" ] && ok "no --lang stores plain text even with bat present" || bad "no --lang stores plain text even with bat present"
+(cd "$work" && XDG_DATA_HOME="$TMP/data" PATH="$nobat" "$SCRIPT" write walk-pr --key k --lang </dev/null >/dev/null 2>&1)
+[ $? -ne 0 ] && ok "--lang with no value is refused" || bad "--lang with no value is refused"
+
+# With the real bat, a Ruby hunk really comes out coloured.
+if command -v bat >/dev/null 2>&1; then
+	lwrite real "$TMP/fakebin:$PATH" --lang lib/foo.rb
+	grep -q "^ ${E}\[[0-9;]*m" "$TMP/data/session-view/walk-pr/real.md" \
+		&& ok "real bat colours a Ruby hunk" || bad "real bat colours a Ruby hunk"
+else
+	echo "  skip  real bat not installed"
+fi
+
 echo "$((checks - fails))/$checks passed"
 [ "$fails" -eq 0 ]
