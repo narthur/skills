@@ -91,6 +91,43 @@ out=$(echo y | cr "$TMP/sneaky-path.sh" 2>&1)
 [ $? -ne 0 ] && [ ! -e "$TMP/ran" ] && ok "the path form refuses it too" || bad "the path form refuses it too (got: $out)"
 rm -f "$Q/sneaky.sh"
 
+# Invisible or reordering Unicode: the preview can differ from what bash parses
+# ("Trojan Source"), so these are refused like control bytes. Each is a printf
+# format for the bytes placed in a comment line before the touch.
+#   U+202E bidi override, U+2066 bidi isolate, U+200B zero-width space,
+#   U+FEFF zero-width no-break space, U+0085 (C1, as UTF-8), U+2028 line separator,
+#   a raw 0x85 byte (C1, not valid UTF-8), an overlong '/' (invalid UTF-8).
+while IFS='|' read -r label bytes; do
+	rm -f "$TMP/ran"
+	printf "#!/usr/bin/env bash\n# Looks harmless.\necho safe # $bytes rm stuff\ntouch \"%s/ran\"\n" "$TMP" >"$Q/uni.sh"
+	out=$(echo y | cr uni 2>&1)
+	[ $? -ne 0 ] && grep -q 'control characters or invisible Unicode' <<<"$out" && [ ! -e "$TMP/ran" ] && [ -f "$Q/uni.sh" ] \
+		&& ok "$label is refused, not run, stays queued" || bad "$label is refused, not run, stays queued (got: $out)"
+	out=$(cr 2>&1)
+	grep -q 'refused: contains control characters or invisible Unicode' <<<"$out" \
+		&& ok "$label is flagged in the list" || bad "$label is flagged in the list (got: $out)"
+done <<'EOF'
+a bidi override (U+202E)|\342\200\256
+a bidi isolate (U+2066)|\342\201\246
+a zero-width space (U+200B)|\342\200\213
+a zero-width no-break space (U+FEFF)|\357\273\277
+a UTF-8 C1 character (U+0085)|\302\205
+a line separator (U+2028)|\342\200\250
+a raw C1 byte (0x85)|\205
+invalid UTF-8 (overlong /)|\300\257
+EOF
+rm -f "$Q/uni.sh"
+
+# Ordinary non-ASCII text still passes: em dash, accented letter, arrow.
+rm -f "$TMP/ran"
+printf '#!/usr/bin/env bash\n# Fix the caf\303\251 menu \342\200\224 old \342\206\222 new.\ntouch "%s/ran"\n' "$TMP" >"$Q/plain.sh"
+out=$(cr 2>&1)
+grep -q $'    Fix the caf\303\251 menu \342\200\224 old \342\206\222 new.' <<<"$out" \
+	&& ok "an em dash, é and → are listed normally" || bad "an em dash, é and → are listed normally (got: $out)"
+out=$(echo y | cr plain 2>&1)
+[ -e "$TMP/ran" ] && grep -q $'\342\200\224' <<<"$out" \
+	&& ok "an em dash, é and → are shown and run" || bad "an em dash, é and → are shown and run (got: $out)"
+
 # Swap after preview: the file is rewritten while the prompt is up. What ran and what
 # is recorded must be what was shown; the rewritten file stays queued.
 rm -f "$TMP/ran" "$TMP/swapped"

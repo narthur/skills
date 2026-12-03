@@ -27,11 +27,29 @@ usage() {
   sed -n '/^# Usage:/,/^# CLAUDE_RUN_DIR/p' "$0" | sed 's/^# \{0,1\}//'
 }
 
-# True if the file holds a control byte other than tab and newline. Escape
-# sequences (cursor-up, clear-line, ...) can hide lines from the preview, so the
-# script shown would not be the script run. NUL and CR count too.
+# True if the file holds anything that could make the preview differ from what
+# bash runs, so the script shown would not be the script run:
+#   - control characters other than tab and newline: C0 (ESC, CR, NUL, ...), DEL
+#     and C1 (U+0080-U+009F). Escape sequences can hide lines from the preview.
+#   - invisible format characters (Unicode Cf): bidi overrides and isolates
+#     (U+202A-U+202E, U+2066-U+2069), U+200E, U+200F, U+061C, zero-width
+#     characters (U+200B-U+200D, U+2060, U+FEFF) and the rest of that category.
+#     Bidi controls reorder what the terminal shows ("Trojan Source").
+#   - line and paragraph separators (U+2028, U+2029): a terminal may break the
+#     line there; bash does not.
+#   - bytes that are not valid UTF-8, raw 0x80-0x9F included.
+# Ordinary text (é, —, →, CJK, ...) passes. Uses the perl that ships with macOS;
+# any failure of the check counts as a refusal.
 has_control() {
-  [ -n "$(LC_ALL=C tr -d '\t\n\040-\176\200-\377' <"$1" | head -c 1 | od -An -c)" ]
+  [ -x /usr/bin/perl ] || die "needs /usr/bin/perl to check scripts before showing them"
+  ! /usr/bin/perl -e '
+    use strict; use Encode ();
+    open my $fh, "<:raw", $ARGV[0] or exit 2;
+    local $/; my $bytes = <$fh>; $bytes = "" unless defined $bytes;
+    my $text = eval { Encode::decode("UTF-8", $bytes, Encode::FB_CROAK) };
+    exit 1 unless defined $text;
+    exit($text =~ /[^\t\n\P{Cc}]|[\p{Cf}\p{Zl}\p{Zp}]/ ? 1 : 0);
+  ' "$1" 2>/dev/null
 }
 
 # The leading comment block, minus the shebang and the '# ' markers.
@@ -56,7 +74,7 @@ list() {
       echo "(a script with an unusable name; not shown)"
     elif has_control "$f"; then
       echo "$name"
-      echo "    (refused: contains control characters; claude-run will not show or run it)"
+      echo "    (refused: contains control characters or invisible Unicode, or is not valid UTF-8; claude-run will not show or run it)"
     else
       echo "$name"
       top_comment "$f" | sed 's/^/    /'
@@ -101,7 +119,7 @@ run() {
   SNAP="$(mktemp "${TMPDIR:-/tmp}/claude-run.XXXXXX")"
   cp "$file" "$SNAP"
   if has_control "$SNAP"; then
-    die "refusing $file: it contains control characters (such as ESC) that could hide lines from the preview. Not shown, not run, left where it is."
+    die "refusing $file: it contains control characters or invisible Unicode (such as ESC, a bidi override or a zero-width space), or is not valid UTF-8, so the preview could differ from what runs. Not shown, not run, left where it is."
   fi
   show "$SNAP" "$file"
   if ! confirm; then
