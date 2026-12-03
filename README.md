@@ -18,6 +18,10 @@ touches a real directory it didn't create. Pass `--prune` to also clear symlinks
 left dangling by a skill renamed or removed upstream; it lists them and asks
 before deleting (`--prune=yes` to skip the prompt in CI).
 
+Helper commands that skills call, or that are worth running by hand, live in
+[`bin/`](bin/). Put that folder on PATH, e.g. `path+=(~/code/skills/bin)` in
+`.zshrc`.
+
 ## Skills
 
 ### `github/` — Driving pull requests and issues to done.
@@ -28,12 +32,12 @@ before deleting (`--prune=yes` to skip the prompt in CI).
 | [`dependabot-alerts`](skills/github/dependabot-alerts/) | Surface open Dependabot security alerts for the current GitHub repo, prioritized by severity and cross-referenced with any open Dependabot PRs | — |
 | [`drive-pr`](skills/github/drive-pr/) | Drive a pull request to a mergeable state: base integrated, conflicts resolved, CI green, every review comment resolved | — |
 | [`fix-ci`](skills/github/fix-ci/) | Address failing CI checks for the PR associated with the currently-checked-out git branch | `gh-budget` on PATH |
-| [`grooming`](skills/github/grooming/) | Groom project issues by reviewing the most stale (least recently touched) issues one at a time | `session-view` on PATH |
+| [`grooming`](skills/github/grooming/) | Groom project issues by reviewing the most stale (least recently touched) issues one at a time | [`session-view`](bin/session-view) on PATH |
 | [`issue-blitz`](skills/github/issue-blitz/) | Go through open issues one-by-one, assess each for actionability, and spawn background agents to fix actionable ones in isolated worktrees with PRs | — |
-| [`pr-triage`](skills/github/pr-triage/) | Go through open pull requests and take actions to move them toward merge | `session-view` on PATH |
+| [`pr-triage`](skills/github/pr-triage/) | Go through open pull requests and take actions to move them toward merge | [`session-view`](bin/session-view) on PATH |
 | [`resolve-feedback`](skills/github/resolve-feedback/) | Retrieve, classify, and resolve PR review feedback from humans and bots — inline threads, review summaries, and PR comments — and mark each one resolved or dismissed on GitHub | — |
 | [`split-pr`](skills/github/split-pr/) | Safely split changes from the current branch into a separate pull request | — |
-| [`walk-pr`](skills/github/walk-pr/) | Walk through a pull request diff hunk-by-hunk, requiring the user to explain each hunk in their own words before advancing | — |
+| [`walk-pr`](skills/github/walk-pr/) | Walk through a pull request diff hunk-by-hunk, requiring the user to explain each hunk in their own words before advancing | [`session-view`](bin/session-view) on PATH for the optional side pane |
 
 ### `review/` — Reviewing code before it ships.
 
