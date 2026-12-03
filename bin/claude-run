@@ -14,6 +14,9 @@
 #   claude-run <path>       Show any file (argument contains '/'), confirm, run;
 #                           the file stays where it is and a copy goes to done/
 #
+# The script always runs under bash, from a temporary copy (so $0 is a temp
+# path), whatever its shebang says.
+#
 # CLAUDE_RUN_DIR overrides the queue folder (default ~/.claude/claude-run).
 
 set -euo pipefail
@@ -60,6 +63,9 @@ top_comment() {
        { exit }' "$1"
 }
 
+# Queue names: start with a letter or digit, then letters, digits, . _ -; no "..".
+valid_name() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ "$1" != *..* ]]; }
+
 list() {
   shopt -s nullglob
   local files=("$QUEUE"/*.sh)
@@ -70,7 +76,7 @@ list() {
   local f name
   for f in "${files[@]}"; do
     name="$(basename "$f" .sh)"
-    if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "$name" == *..* ]]; then
+    if ! valid_name "$name"; then
       echo "(a script with an unusable name; not shown)"
     elif has_control "$f"; then
       echo "$name"
@@ -117,7 +123,7 @@ trap '[ -z "$SNAP" ] || rm -f "$SNAP"' EXIT
 run() {
   local file="$1" name="$2" how="$3"
   SNAP="$(mktemp "${TMPDIR:-/tmp}/claude-run.XXXXXX")"
-  cp "$file" "$SNAP"
+  cp -- "$file" "$SNAP"
   if has_control "$SNAP"; then
     die "refusing $file: it contains control characters or invisible Unicode (such as ESC, a bidi override or a zero-width space), or is not valid UTF-8, so the preview could differ from what runs. Not shown, not run, left where it is."
   fi
@@ -127,15 +133,22 @@ run() {
     return 0
   fi
 
+  # done/ must be usable before anything runs: afterwards a failure here would
+  # lose the record and leave a script that already ran in the queue.
+  mkdir -p "$DONE" || die "cannot create $DONE; not run, $file is unchanged."
+
   local status=0
   bash "$SNAP" || status=$?
+  echo "Exit $status."
 
-  local stamp
+  local stamp dest
   stamp="$(date '+%Y-%m-%d %H:%M:%S')"
-  mkdir -p "$DONE"
-  local dest
   dest="$DONE/$(date '+%Y-%m-%d-%H%M%S')-$name.sh"
-  cp "$SNAP" "$dest"
+  [ ! -e "$dest" ] || dest="${dest%.sh}-$$.sh"
+  if ! cp "$SNAP" "$dest"; then
+    echo "claude-run: could not record the run in $DONE; $file left in place, do not run it again." >&2
+    return "$status"
+  fi
   if [ "$how" = move ]; then
     if cmp -s "$SNAP" "$file"; then
       rm -f "$file"
@@ -147,7 +160,7 @@ run() {
   fi
   printf '\n# claude-run: ran %s, exit %d\n' "$stamp" "$status" >> "$dest"
 
-  echo "Exit $status. Recorded in $dest"
+  echo "Recorded in $dest"
   return "$status"
 }
 
@@ -157,15 +170,15 @@ case "${1:-}" in
   */*)
     if [[ "$1" == *[[:cntrl:]]* ]]; then die "refusing a path that contains control characters"; fi
     [ -f "$1" ] || die "no such file: $1"
-    name="$(basename "$1")"
+    name="$(basename -- "$1")"
     name="${name%.*}"
     [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || name="script"
     run "$1" "$name" copy
     ;;
   *)
     name="${1%.sh}"
-    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ "$name" != *..* ]] \
-      || die "bad name '$1': use letters, digits, '.', '_' or '-'"
+    valid_name "$name" \
+      || die "bad name '$1': start with a letter or digit, then letters, digits, '.', '_' or '-', no '..'"
     file="$QUEUE/$name.sh"
     [ -f "$file" ] || die "no pending script $file (run claude-run with no argument to list)"
     run "$file" "$name" move

@@ -18,8 +18,8 @@ touches a real directory it didn't create. Pass `--prune` to also clear symlinks
 left dangling by a skill renamed or removed upstream; it lists them and asks
 before deleting (`--prune=yes` to skip the prompt in CI).
 
-Helper commands that skills call, or that are worth running by hand, live in
-[`bin/`](bin/). Put that folder on PATH, e.g. `path+=(~/code/skills/bin)` in
+Some helper commands that skills call, or that are worth running by hand, live in
+[`bin/`](bin/) (others, such as `gh-budget` and `llm-local`, are listed in each skill's Requires column). Put that folder on PATH, e.g. `path+=(~/code/skills/bin)` in
 `.zshrc`.
 
 ## Skills

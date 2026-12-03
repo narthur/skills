@@ -16,7 +16,7 @@ Nathan has to run something by hand, and it is more than a short one-liner he ca
 ## How
 
 1. Look in `~/.claude/claude-run/done/` for earlier scripts that did something similar. Reuse what worked; note what failed (the last line records the exit code).
-2. Write `~/.claude/claude-run/<name>.sh`. The name is letters, digits, `.`, `_` or `-`, and says what it does (`rotate-r2-keys`, not `fix`).
+2. Write `~/.claude/claude-run/<name>.sh`. The name starts with a letter or digit, then letters, digits, `.`, `_` or `-` (no `..`), and says what it does (`rotate-r2-keys`, not `fix`).
 3. Start it with a comment block saying **what** it does and **why**. `claude-run` with no argument lists pending scripts with exactly that block, so make the first line stand alone.
 
    ```bash

@@ -67,5 +67,21 @@ run path walk-pr --key >/dev/null 2>&1
 [ -z "$(find "$TMP/data" -name '*escape*' -o -name 'b.md' 2>/dev/null)" ] && [ ! -e "$TMP/data/session-view/escape.md" ] \
 	&& ok "no refused key wrote a file" || bad "no refused key wrote a file"
 
+run path walk-pr --key= >/dev/null 2>&1
+[ $? -ne 0 ] && ok "--key= with an empty value is refused" || bad "--key= with an empty value is refused"
+printf 'x\n' | run write "bad/ns" --key k "label" >/dev/null 2>&1
+[ $? -ne 0 ] && ok "an invalid namespace is refused" || bad "an invalid namespace is refused"
+out=$(run path grooming 2>/dev/null)
+[ -z "$out" ] && ok "path prints nothing on stdout when gh fails" || bad "path prints nothing on stdout when gh fails (got: $out)"
+
+# A second write replaces the file in place (same inode, old body gone), which
+# is what lets entr keep following it.
+printf 'first\n' | run write walk-pr --key inode "one" >/dev/null
+f=$(run path walk-pr --key inode); i1=$(ls -i "$f" | awk '{print $1}')
+printf 'second\n' | run write walk-pr --key inode "two" >/dev/null
+i2=$(ls -i "$f" | awk '{print $1}')
+[ "$i1" = "$i2" ] && grep -q second "$f" && ! grep -q first "$f" \
+	&& ok "a write replaces the file in place" || bad "a write replaces the file in place ($i1 vs $i2)"
+
 echo "$((checks - fails))/$checks passed"
 [ "$fails" -eq 0 ]

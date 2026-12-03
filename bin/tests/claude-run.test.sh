@@ -114,6 +114,9 @@ a zero-width no-break space (U+FEFF)|\357\273\277
 a UTF-8 C1 character (U+0085)|\302\205
 a line separator (U+2028)|\342\200\250
 a raw C1 byte (0x85)|\205
+a carriage return|\r
+a NUL byte|\000
+a DEL byte|\177
 invalid UTF-8 (overlong /)|\300\257
 EOF
 rm -f "$Q/uni.sh"
@@ -127,6 +130,43 @@ grep -q $'    Fix the caf\303\251 menu \342\200\224 old \342\206\222 new.' <<<"$
 out=$(echo y | cr plain 2>&1)
 [ -e "$TMP/ran" ] && grep -q $'\342\200\224' <<<"$out" \
 	&& ok "an em dash, é and → are shown and run" || bad "an em dash, é and → are shown and run (got: $out)"
+
+# A tab-indented script is ordinary and passes.
+rm -f "$TMP/ran"
+printf '#!/usr/bin/env bash\n# Tabbed.\nif true; then\n\ttouch "%s/ran"\nfi\n' "$TMP" >"$Q/tabbed.sh"
+out=$(echo y | cr tabbed 2>&1)
+[ -e "$TMP/ran" ] && ok "a tab-indented script runs" || bad "a tab-indented script runs (got: $out)"
+
+# The prompt: YES is yes; EOF on stdin is no.
+rm -f "$TMP/ran"
+printf '#!/usr/bin/env bash\ntouch "%s/ran"\n' "$TMP" >"$Q/ask.sh"
+out=$(cr ask </dev/null 2>&1)
+[ $? -eq 0 ] && [ ! -e "$TMP/ran" ] && [ -f "$Q/ask.sh" ] && ok "EOF on stdin is a no" || bad "EOF on stdin is a no (got: $out)"
+out=$(echo YES | cr ask 2>&1)
+[ -e "$TMP/ran" ] && ok "YES is a yes" || bad "YES is a yes (got: $out)"
+
+# Two runs of one name in the same second keep both records.
+for _ in 1 2; do printf '#!/usr/bin/env bash\ntrue\n' >"$Q/twice.sh"; echo y | cr twice >/dev/null 2>&1; done
+[ "$(ls "$Q"/done/*-twice*.sh | wc -l)" -eq 2 ] && ok "same-second runs keep both done/ records" || bad "same-second runs keep both done/ records ($(ls "$Q"/done))"
+
+# Path form edge cases: a missing file, a control character in the path, a path
+# starting with '-', and a name with no safe characters falls back to "script".
+out=$(echo y | cr "$TMP/nope.sh" 2>&1)
+[ $? -ne 0 ] && grep -q 'no such file' <<<"$out" && ok "path form: a missing file is an error" || bad "path form: a missing file is an error (got: $out)"
+out=$(echo y | cr "$TMP/a"$'\t'"b.sh" 2>&1)
+[ $? -ne 0 ] && grep -q 'control characters' <<<"$out" && ok "path form: a control character in the path is refused" || bad "path form: a control character in the path is refused (got: $out)"
+mkdir -p "$TMP/-x"; printf '#!/usr/bin/env bash\ntouch "%s/dash"\n' "$TMP" >"$TMP/-x/s.sh"
+out=$(cd "$TMP" && echo y | CLAUDE_RUN_DIR="$Q" PATH="/usr/bin:/bin" "$SCRIPT" -x/s.sh 2>&1)
+[ -e "$TMP/dash" ] && ok "path form: a path starting with '-' runs" || bad "path form: a path starting with '-' runs (got: $out)"
+printf '#!/usr/bin/env bash\ntrue\n' >"$TMP/@@.sh"
+echo y | cr "$TMP/@@.sh" >/dev/null 2>&1
+ls "$Q"/done/*-script.sh >/dev/null 2>&1 && ok "path form: an unsafe name is recorded as 'script'" || bad "path form: an unsafe name is recorded as 'script'"
+
+# done/ unusable: refused before the script runs, so nothing runs unrecorded.
+rm -f "$TMP/ran"; Q2="$TMP/q2"; mkdir -p "$Q2"; touch "$Q2/done"
+printf '#!/usr/bin/env bash\ntouch "%s/ran"\n' "$TMP" >"$Q2/x.sh"
+out=$(echo y | CLAUDE_RUN_DIR="$Q2" PATH="/usr/bin:/bin" "$SCRIPT" x 2>&1)
+[ $? -ne 0 ] && [ ! -e "$TMP/ran" ] && [ -f "$Q2/x.sh" ] && ok "an unusable done/ stops it before running" || bad "an unusable done/ stops it before running (got: $out)"
 
 # Swap after preview: the file is rewritten while the prompt is up. What ran and what
 # is recorded must be what was shown; the rewritten file stays queued.

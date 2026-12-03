@@ -131,11 +131,11 @@ cmd_follow() {
     cat "$file"
     echo "$file" | entr -c cat "$file"
   else
-    echo "session-view: 'entr' not found — using a 2s polling view instead." >&2
-    echo "For instant on-save refresh: brew install entr" >&2
+    # The notice goes after each clear, or the first clear would wipe it.
     while true; do
       clear
       cat "$file"
+      echo "(session-view: 'entr' not found, polling every 2s; brew install entr for instant refresh)" >&2
       sleep 2
     done
   fi
