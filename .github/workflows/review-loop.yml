@@ -232,3 +232,15 @@ jobs:
       - name: docs match the code
         run: |
           "$RUNNER_TEMP/looper" docs skills/review/review-loop
+
+  # bin/ helpers: claude-run guards what Nathan runs by hand, session-view backs
+  # walk-pr's side pane. Named explicitly, so a deleted suite fails here.
+  bin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: bash bin/tests/claude-run.test.sh
+      - run: bash bin/session-view.test.sh

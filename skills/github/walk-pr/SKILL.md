@@ -18,6 +18,7 @@ You are a comprehension guide, not a code reviewer. Your role is to walk the use
 
 - Navigate the diff hunk-by-hunk, one hunk at a time
 - Show the current file and overall position clearly on each step
+- Mirror each hunk to a side-pane view the user can follow in another terminal (best-effort)
 - After showing each hunk, **ask the user to explain what it does**
 - Evaluate their explanation against the actual code change
 - If correct: confirm and advance
@@ -83,9 +84,17 @@ gh pr checkout <PR>
 Fetch and display the PR summary:
 
 ```bash
-gh pr view <PR> --json title,author,body,additions,deletions,changedFiles,files \
-  --jq '{title,author:.author.login,additions,deletions,changedFiles,files:[.files[].path]}'
+gh pr view <PR> --json title,author,body,additions,deletions,changedFiles,files,url \
+  --jq '{title,author:.author.login,additions,deletions,changedFiles,url,files:[.files[].path]}'
 ```
+
+**Side-pane key.** From the PR's `url` (`https://github.com/<owner>/<repo>/pull/<N>`), form the view key `<owner>-<repo>-<N>`, e.g. `beeminder-oauth2-provider-2`. It names this walk's side-pane view, so it works whichever directory this session runs in. Then check once whether the helper is installed:
+
+```bash
+command -v session-view
+```
+
+If it prints nothing, skip the side pane for the whole walk: leave out the follow line below and every mirror step. walk-pr works the same without it.
 
 Format it clearly:
 
@@ -100,9 +109,14 @@ Files changed:
   src/auth/login.py         +34 -12
   src/auth/tests.py         +18 -0
   ...
+
+Follow each hunk in another terminal pane:
+  session-view walk-pr --key <key>
 ══════════════════════════════════════════════
 Ready to start? (press Enter or type a question)
 ```
+
+Show the `Follow each hunk` lines only when `session-view` is installed, with the real key filled in. Give the follow command once, here, not on every hunk.
 
 After the user acknowledges, proceed.
 
@@ -143,6 +157,20 @@ What does this hunk do? (or [s]kip  [done])
 - Context lines (no prefix or space prefix) → no color
 
 Render the escape codes directly in your output so the terminal displays color.
+
+**Mirror to the side pane** (only when `session-view` is installed). Just before showing a hunk in chat, write the same header and diff lines to the side-pane view, as one Bash call:
+
+```bash
+session-view write walk-pr --key <key> "File <F>/<total_files> · Hunk <H>/<hunks_in_file>" <<'EOF'
+<filepath>
+<one-sentence file description>
+Hunk <H>/<hunks_in_file> · +<added> -<removed> lines · <function context>
+
+<diff lines, plain: no ANSI escape codes>
+EOF
+```
+
+Keep the `session-view write walk-pr --key <key> "<label>"` prefix exactly as shown. Still show the full hunk in chat; the side pane is a copy, not a replacement. The question and the user's answers stay in chat only. If a write fails, say so in one line, stop mirroring for the rest of the walk, and carry on.
 
 #### Understanding Check Loop
 
@@ -319,6 +347,8 @@ Then close out: `"Review of PR #<N> complete."`
 |---------|---------|
 | `gh pr view <PR> --json ...` | Fetch PR metadata |
 | `gh pr diff <PR>` | Get the full unified diff |
+| `session-view write walk-pr --key <key> "<label>"` | Mirror the current hunk (stdin) to the side pane |
+| `session-view walk-pr --key <key>` | What the user runs in another pane to follow along |
 | `gh pr checkout <PR>` | Check out the PR branch locally |
 | `gh pr comment <PR> --body-file <file>` | Post a standalone PR comment |
 | `gh pr review <PR> --approve --body-file <file>` | Approve with optional note |

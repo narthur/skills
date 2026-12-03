@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+
+# claude-run — look at a script Claude wrote for you, then run it if you agree.
+#
+# Claude writes commands it needs you to run by hand to
+# ~/.claude/claude-run/<name>.sh, with a top comment saying what and why.
+# You run `claude-run <name>`: it shows the script, asks, and only runs on yes.
+# Run scripts are kept in done/ with when they ran and their exit code, as a
+# record to look back on.
+#
+# Usage:
+#   claude-run              List pending scripts with their top comments
+#   claude-run <name>       Show <name>.sh from the queue, confirm, run, move to done/
+#   claude-run <path>       Show any file (argument contains '/'), confirm, run;
+#                           the file stays where it is and a copy goes to done/
+#
+# The script always runs under bash, from a temporary copy (so $0 is a temp
+# path), whatever its shebang says. The y/N answer is read from stdin, so it is
+# a review aid, not a lock: anything that can pipe 'y' could run bash directly.
+#
+# CLAUDE_RUN_DIR overrides the queue folder (default ~/.claude/claude-run).
+
+set -euo pipefail
+
+QUEUE="${CLAUDE_RUN_DIR:-$HOME/.claude/claude-run}"
+DONE="$QUEUE/done"
+
+die() { echo "claude-run: $*" >&2; exit 1; }
+
+usage() {
+  sed -n '/^# Usage:/,/^# CLAUDE_RUN_DIR/p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+# True if the file holds anything that could make the preview differ from what
+# bash runs, so the script shown would not be the script run:
+#   - control characters other than tab and newline: C0 (ESC, CR, NUL, ...), DEL
+#     and C1 (U+0080-U+009F). Escape sequences can hide lines from the preview.
+#   - invisible format characters (Unicode Cf): bidi overrides and isolates
+#     (U+202A-U+202E, U+2066-U+2069), U+200E, U+200F, U+061C, zero-width
+#     characters (U+200B-U+200D, U+2060, U+FEFF) and the rest of that category.
+#     Bidi controls reorder what the terminal shows ("Trojan Source").
+#   - line and paragraph separators (U+2028, U+2029): a terminal may break the
+#     line there; bash does not.
+#   - bytes that are not valid UTF-8, raw 0x80-0x9F included.
+# Ordinary text (é, —, →, CJK, ...) passes. Uses the perl that ships with macOS;
+# any failure of the check counts as a refusal.
+has_control() {
+  [ -x /usr/bin/perl ] || die "needs /usr/bin/perl to check scripts before showing them"
+  ! /usr/bin/perl -e '
+    use strict; use Encode ();
+    open my $fh, "<:raw", $ARGV[0] or exit 2;
+    local $/; my $bytes = <$fh>; $bytes = "" unless defined $bytes;
+    my $text = eval { Encode::decode("UTF-8", $bytes, Encode::FB_CROAK) };
+    exit 1 unless defined $text;
+    exit($text =~ /[^\t\n\P{Cc}]|[\p{Cf}\p{Zl}\p{Zp}]/ ? 1 : 0);
+  ' "$1" 2>/dev/null
+}
+
+# The leading comment block, minus the shebang and the '# ' markers.
+top_comment() {
+  awk 'NR == 1 && /^#!/ { next }
+       /^[[:space:]]*$/ { if (seen) exit; next }
+       /^#/ { seen = 1; sub(/^# ?/, ""); print; next }
+       { exit }' "$1"
+}
+
+# Queue names: start with a letter or digit, then letters, digits, . _ -; no "..".
+valid_name() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ "$1" != *..* ]]; }
+
+list() {
+  shopt -s nullglob
+  local files=("$QUEUE"/*.sh)
+  if [ ${#files[@]} -eq 0 ]; then
+    echo "No pending scripts in $QUEUE"
+    return
+  fi
+  local f name
+  for f in "${files[@]}"; do
+    name="$(basename "$f" .sh)"
+    if ! valid_name "$name"; then
+      echo "(a script with an unusable name; not shown)"
+    elif has_control "$f"; then
+      echo "$name"
+      echo "    (refused: contains control characters or invisible Unicode, or is not valid UTF-8; claude-run will not show or run it)"
+    else
+      echo "$name"
+      top_comment "$f" | sed 's/^/    /'
+    fi
+  done
+}
+
+# show <snapshot> <label>
+show() {
+  local file="$1" label="$2"
+  if command -v bat >/dev/null 2>&1; then
+    bat --paging=never --language=bash --style=header,numbers,grid --file-name="$label" "$file"
+  elif command -v batcat >/dev/null 2>&1; then
+    batcat --paging=never --language=bash --style=header,numbers,grid --file-name="$label" "$file"
+  else
+    echo "── $label"
+    cat -n "$file"
+    echo "──"
+  fi
+}
+
+confirm() {
+  local answer=""
+  printf 'Run this? [y/N] '
+  read -r answer || true
+  case "$answer" in
+    [yY]|[yY][eE][sS]) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+SNAP=""
+trap '[ -z "$SNAP" ] || rm -f "$SNAP"' EXIT
+
+# run <file> <name> <move|copy>
+#
+# Everything after the copy works on a private snapshot, so what is checked,
+# shown, run and recorded is the same bytes even if the file changes while
+# Nathan reads it.
+run() {
+  local file="$1" name="$2" how="$3"
+  SNAP="$(mktemp "${TMPDIR:-/tmp}/claude-run.XXXXXX")"
+  cp -- "$file" "$SNAP"
+  if has_control "$SNAP"; then
+    die "refusing $file: it contains control characters or invisible Unicode (such as ESC, a bidi override or a zero-width space), or is not valid UTF-8, so the preview could differ from what runs. Not shown, not run, left where it is."
+  fi
+  show "$SNAP" "$file"
+  if ! confirm; then
+    echo "Not run. $file is unchanged."
+    return 0
+  fi
+
+  # done/ must be usable before anything runs: afterwards a failure here would
+  # lose the record and leave a script that already ran in the queue.
+  mkdir -p "$DONE" || die "cannot create $DONE; not run, $file is unchanged."
+
+  # Ctrl-C stops the script but not claude-run, so an interrupted run is still
+  # recorded (exit 130) and leaves the queue instead of waiting to rerun half-done.
+  local status=0
+  trap ':' INT
+  bash "$SNAP" || status=$?
+  trap - INT
+  echo "Exit $status."
+
+  local stamp dest
+  stamp="$(date '+%Y-%m-%d %H:%M:%S')"
+  dest="$DONE/$(date '+%Y-%m-%d-%H%M%S')-$name.sh"
+  # Claim the name with an exclusive create; if another run holds it, add our
+  # PID, which no other live run shares.
+  if ! (set -C; cat "$SNAP" >"$dest") 2>/dev/null; then
+    dest="${dest%.sh}-$$.sh"
+    cp "$SNAP" "$dest" || dest=""
+  fi
+  if [ -z "$dest" ]; then
+    echo "claude-run: could not record the run in $DONE." >&2
+    # It already ran: take it out of the queue so a second 'y' cannot rerun it.
+    # Only if it is still the version that ran; a replacement stays queued.
+    if [ "$how" = move ] && cmp -s "$SNAP" "$file" && mv -- "$file" "$file.ran"; then
+      echo "claude-run: renamed it to $file.ran (no longer listed)." >&2
+    fi
+    return "$status"
+  fi
+  if [ "$how" = move ]; then
+    if cmp -s "$SNAP" "$file"; then
+      rm -f "$file"
+    else
+      echo "claude-run: $file changed after it was shown; the shown version ran and the changed one stays queued." >&2
+    fi
+  else
+    printf '\n# claude-run: source %s\n' "$file" >> "$dest"
+  fi
+  printf '\n# claude-run: ran %s, exit %d\n' "$stamp" "$status" >> "$dest"
+
+  echo "Recorded in $dest"
+  return "$status"
+}
+
+case "${1:-}" in
+  "") list ;;
+  -h|--help) usage ;;
+  */*)
+    if [[ "$1" == *[[:cntrl:]]* ]]; then die "refusing a path that contains control characters"; fi
+    [ -f "$1" ] || die "no such file: $1"
+    name="$(basename -- "$1")"
+    name="${name%.*}"
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || name="script"
+    run "$1" "$name" copy
+    ;;
+  *)
+    name="${1%.sh}"
+    valid_name "$name" \
+      || die "bad name '$1': start with a letter or digit, then letters, digits, '.', '_' or '-', no '..'"
+    file="$QUEUE/$name.sh"
+    [ -f "$file" ] || die "no pending script $file (run claude-run with no argument to list)"
+    run "$file" "$name" move
+    ;;
+esac

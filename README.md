@@ -2,7 +2,7 @@
 
 Agent skills for [Claude Code](https://claude.com/claude-code), written by Nathan Arthur and split out of a dotfiles repo so they can be read, borrowed and forked.
 
-28 skills in six groups. Everything here is original work. Skills that are merely *used* — vendor packs, other people's published skills — stay in the dotfiles repo they came from.
+29 skills in six groups. Everything here is original work. Skills that are merely *used* — vendor packs, other people's published skills — stay in the dotfiles repo they came from.
 
 ## Install
 
@@ -18,6 +18,10 @@ touches a real directory it didn't create. Pass `--prune` to also clear symlinks
 left dangling by a skill renamed or removed upstream; it lists them and asks
 before deleting (`--prune=yes` to skip the prompt in CI).
 
+Some helper commands that skills call, or that are worth running by hand, live in
+[`bin/`](bin/) (others, such as `gh-budget` and `llm-local`, are listed in each skill's Requires column). Put that folder on PATH, e.g. `path+=(~/code/skills/bin)` in
+`.zshrc`.
+
 ## Skills
 
 ### `github/` — Driving pull requests and issues to done.
@@ -28,12 +32,12 @@ before deleting (`--prune=yes` to skip the prompt in CI).
 | [`dependabot-alerts`](skills/github/dependabot-alerts/) | Surface open Dependabot security alerts for the current GitHub repo, prioritized by severity and cross-referenced with any open Dependabot PRs | — |
 | [`drive-pr`](skills/github/drive-pr/) | Drive a pull request to a mergeable state: base integrated, conflicts resolved, CI green, every review comment resolved | — |
 | [`fix-ci`](skills/github/fix-ci/) | Address failing CI checks for the PR associated with the currently-checked-out git branch | `gh-budget` on PATH |
-| [`grooming`](skills/github/grooming/) | Groom project issues by reviewing the most stale (least recently touched) issues one at a time | `session-view` on PATH |
+| [`grooming`](skills/github/grooming/) | Groom project issues by reviewing the most stale (least recently touched) issues one at a time | [`session-view`](bin/session-view) on PATH |
 | [`issue-blitz`](skills/github/issue-blitz/) | Go through open issues one-by-one, assess each for actionability, and spawn background agents to fix actionable ones in isolated worktrees with PRs | — |
-| [`pr-triage`](skills/github/pr-triage/) | Go through open pull requests and take actions to move them toward merge | `session-view` on PATH |
+| [`pr-triage`](skills/github/pr-triage/) | Go through open pull requests and take actions to move them toward merge | [`session-view`](bin/session-view) on PATH |
 | [`resolve-feedback`](skills/github/resolve-feedback/) | Retrieve, classify, and resolve PR review feedback from humans and bots — inline threads, review summaries, and PR comments — and mark each one resolved or dismissed on GitHub | — |
 | [`split-pr`](skills/github/split-pr/) | Safely split changes from the current branch into a separate pull request | — |
-| [`walk-pr`](skills/github/walk-pr/) | Walk through a pull request diff hunk-by-hunk, requiring the user to explain each hunk in their own words before advancing | — |
+| [`walk-pr`](skills/github/walk-pr/) | Walk through a pull request diff hunk-by-hunk, requiring the user to explain each hunk in their own words before advancing | [`session-view`](bin/session-view) on PATH for the optional side pane |
 
 ### `review/` — Reviewing code before it ships.
 
@@ -65,6 +69,7 @@ before deleting (`--prune=yes` to skip the prompt in CI).
 | Skill | What it does | Requires |
 |---|---|---|
 | [`architecture`](skills/dev/architecture/) | Baseline architecture tenets — deep modules, framework convention, monorepos, a services layer around external dependencies, raw SQL over optional ORMs, functional style, no premature abstraction | — |
+| [`claude-run`](skills/dev/claude-run/) | Hand Nathan a command to run by hand as a script he reviews and confirms with `claude-run <name>`, instead of a long paste | [`bin/claude-run`](bin/claude-run) on PATH |
 | [`cleanup-worktrees`](skills/dev/cleanup-worktrees/) | Clean up stale git worktrees in the current repo — any tool (Claude, Zenflow, Vibe Kanban, PR triage, etc.) — by checking which branches are merged, then prompting the user to delete them | — |
 | [`local-llm`](skills/dev/local-llm/) | Leverage local Ollama models (qwen2.5-coder) for the current task | `llm-local` on PATH, a running Ollama |
 | [`name-it`](skills/dev/name-it/) | Brainstorm and evaluate names for a product, company, or library against Daniel Reeves' nominology criteria, then check domain availability across many TLDs | — |
@@ -83,6 +88,8 @@ before deleting (`--prune=yes` to skip the prompt in CI).
 The `Requires` column is honest rather than aspirational. These skills grew inside one working setup, and a few still call a helper that lives on PATH rather than in the repo. Where a skill needs something it cannot ship, it checks for that thing and says so, rather than failing halfway through.
 
 Helpers stay outside a skill only when they are shared by several skills or genuinely useful to run by hand. Everything else lives in the skill directory.
+
+Helpers that are run by hand live in [`bin/`](bin/); put that folder on PATH. [`claude-run`](bin/claude-run) shows a script Claude queued in `~/.claude/claude-run/`, asks before running it, and keeps a dated record in `done/`. Its test is `bin/tests/claude-run.test.sh`.
 
 ## Prior art
 

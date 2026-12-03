@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+
+# session-view — shared "current item" watch-file for interactive skill sessions
+# (grooming, pr-triage, ...). A skill writes the rendered current item to a
+# per-(namespace, repo) file; the user follows that file in another terminal,
+# where it re-renders on every save.
+#
+# The file is overwritten IN PLACE (never mv/replaced), so a single `follow`
+# survives an entire session — the watcher keeps the same inode throughout.
+#
+# Usage:
+#   session-view <namespace>          Follow the current item for this repo's session
+#   session-view follow <namespace>   (same as above)
+#   session-view write <ns> <label>   Write stdin as the current item (called by skills)
+#   session-view path <namespace>     Print the watch-file path for this repo
+#
+# Any form takes --key <key> (or --key=<key>), e.g.
+#   session-view write walk-pr --key narthur-skills-21 "File 1/3 · Hunk 1/2"
+#   session-view walk-pr --key narthur-skills-21
+# The key names the watch-file in place of the current repo, so the command
+# works from any directory and never calls gh. Without --key the file is named
+# after `gh repo view` (owner/repo -> owner-repo), so `--key owner-repo` from
+# anywhere reaches the same file as no key from inside that repo.
+#
+# Namespaces are chosen by the writing skill, e.g. 'grooming', 'pr-triage'.
+# Without --key, run from inside the git repo whose session you want to follow.
+
+set -euo pipefail
+
+DATA_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/session-view"
+
+usage() {
+  cat <<EOF
+Usage:
+  session-view <namespace>          Follow the current item for this repo's session
+  session-view follow <namespace>   (same as above)
+  session-view write <ns> <label>   Write stdin as the current item (called by skills)
+  session-view path <namespace>     Print the watch-file path for this repo
+
+Options (any position):
+  --key <key>   Name the session by <key> instead of the current GitHub repo.
+                Works outside a git repo. Letters, digits, '.', '_', '-';
+                must not start with '.'.
+
+Namespaces are chosen by the writing skill, e.g. 'grooming', 'pr-triage'.
+Without --key, run from inside the git repo whose session you want to follow.
+EOF
+}
+
+# Set by --key; empty means "derive from the current GitHub repo".
+KEY=""
+
+# Session identity: the explicit --key when given, else owner/repo from gh.
+get_repo() {
+  if [[ -n "$KEY" ]]; then
+    printf '%s\n' "$KEY"
+    return
+  fi
+  gh repo view --json nameWithOwner -q '.nameWithOwner' 2>/dev/null || {
+    echo "session-view: not in a GitHub repo or gh not configured (pass --key <key> to name the session yourself)" >&2
+    exit 1
+  }
+}
+
+# Per-(namespace, repo) watch-file path. Creates the namespace dir on demand.
+view_file() {
+  local ns="$1" repo="$2"
+  # Namespaces are simple slugs from trusted callers; reject anything that could
+  # escape DATA_ROOT (path separators / traversal) as defense-in-depth.
+  if ! [[ "$ns" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    echo "session-view: invalid namespace '$ns' (must match [A-Za-z0-9_-])" >&2
+    exit 1
+  fi
+  # Same reasoning for the file part. A gh-derived owner/repo has its slash
+  # turned into '-' below; an explicit key must already be a plain file name.
+  if [[ -n "$KEY" ]] && ! [[ "$KEY" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]]; then
+    echo "session-view: invalid key '$KEY' (must match [A-Za-z0-9._-] and not start with '.')" >&2
+    exit 1
+  fi
+  local dir="${DATA_ROOT}/${ns}"
+  mkdir -p "$dir"
+  echo "${dir}/${repo//\//-}.md"
+}
+
+cmd_path() {
+  local ns="${1:?session-view: namespace required}"
+  local repo
+  # Assigned on its own line so a gh failure stops here under set -e; inside
+  # view_file's argument list it was ignored and printed a path ending in /.md.
+  repo=$(get_repo)
+  view_file "$ns" "$repo"
+}
+
+# Write stdin to the watch-file in place, with a standard header. Skills pipe
+# their already-rendered item in, so the on-disk format is identical across
+# every namespace.
+cmd_write() {
+  local ns="${1:?session-view: namespace required}"
+  local label="${2:-current item}"
+  local repo file stamp content
+  repo=$(get_repo)
+  file=$(view_file "$ns" "$repo")
+  stamp=$(date '+%Y-%m-%d %H:%M:%S')
+  content=$(cat)
+  {
+    echo "${ns} — ${label}  (view updated ${stamp})"
+    if [[ -n "$KEY" ]]; then echo "Key: ${repo}"; else echo "Repo: ${repo}"; fi
+    echo "============================================================"
+    echo ""
+    printf '%s\n' "$content"
+  } > "$file"
+}
+
+# Follow the watch-file in this terminal, re-rendering on every save.
+cmd_follow() {
+  local ns="${1:?session-view: namespace required}"
+  local repo file
+  repo=$(get_repo)
+  file=$(view_file "$ns" "$repo")
+  # Create without truncating (a writer may have just landed the first item),
+  # and show the empty-state message without writing it into the shared file.
+  touch "$file"
+  local empty="No ${ns} item loaded yet for ${repo}.
+Start the ${ns} session to load one."
+  local show='if [ -s "$1" ]; then cat "$1"; else printf "%s\n" "$2"; fi'
+  if command -v entr >/dev/null 2>&1; then
+    # entr only fires on change, so draw once up front, then follow with
+    # clear-on-change (`-c`). The file is overwritten in place, so entr keeps
+    # watching the same inode for the whole session.
+    clear
+    sh -c "$show" _ "$file" "$empty"
+    echo "$file" | entr -c sh -c "$show" _ "$file" "$empty"
+  else
+    # The notice goes after each clear, or the first clear would wipe it.
+    while true; do
+      clear
+      sh -c "$show" _ "$file" "$empty"
+      echo "(session-view: 'entr' not found, polling every 2s; brew install entr for instant refresh)" >&2
+      sleep 2
+    done
+  fi
+}
+
+# Pull --key out of the arguments wherever it appears, keeping the rest in
+# order, so every existing call form stays valid with or without it.
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --key)
+      [[ $# -ge 2 ]] || { echo "session-view: --key needs a value" >&2; exit 1; }
+      KEY="$2"
+      [[ -n "$KEY" ]] || { echo "session-view: --key needs a non-empty value" >&2; exit 1; }
+      shift 2 ;;
+    --key=*)
+      KEY="${1#--key=}"
+      [[ -n "$KEY" ]] || { echo "session-view: --key needs a non-empty value" >&2; exit 1; }
+      shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+set -- ${args[@]+"${args[@]}"}
+
+cmd="${1:-}"
+case "$cmd" in
+  follow)            shift; cmd_follow "$@" ;;
+  write)             shift; cmd_write "$@" ;;
+  path)              shift; cmd_path "$@" ;;
+  ""|-h|--help|help) usage ;;
+  *)                 cmd_follow "$cmd" ;;   # bare namespace → follow
+esac
