@@ -180,10 +180,16 @@ fi
 
 # Ctrl-C mid-script: the terminal sends SIGINT to claude-run and the script; the
 # script dies, claude-run records exit 130 and takes it out of the queue.
-printf '#!/usr/bin/env bash\nkill -INT $PPID\nkill -INT $$\nsleep 5\n' >"$Q/intr.sh"
-out=$(echo y | cr intr 2>&1); status=$?
-[ $status -eq 130 ] && [ ! -e "$Q/intr.sh" ] && grep -q 'exit 130$' "$Q"/done/*-intr.sh 2>/dev/null \
-	&& ok "an interrupted run is recorded and leaves the queue" || bad "an interrupted run is recorded and leaves the queue (rc $status, got: $out)"
+# Skipped where SIGINT is ignored on entry (nohup, some CI wrappers): bash cannot
+# un-ignore it, so the script would never die.
+if bash -c 'kill -INT $$; exit 0'; then
+	echo "  skip  an interrupted run is recorded (SIGINT is ignored in this environment)"
+else
+	printf '#!/usr/bin/env bash\nkill -INT $PPID\nkill -INT $$\nsleep 5\n' >"$Q/intr.sh"
+	out=$(echo y | cr intr 2>&1); status=$?
+	[ $status -eq 130 ] && [ ! -e "$Q/intr.sh" ] && grep -q 'exit 130$' "$Q"/done/*-intr.sh 2>/dev/null \
+		&& ok "an interrupted run is recorded and leaves the queue" || bad "an interrupted run is recorded and leaves the queue (rc $status, got: $out)"
+fi
 
 # Swap after preview: the file is rewritten while the prompt is up. What ran and what
 # is recorded must be what was shown; the rewritten file stays queued.
