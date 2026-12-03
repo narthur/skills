@@ -9,6 +9,8 @@ set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/claude-run-test.XXXXXX") || { echo "mktemp failed"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
+# claude-run's snapshots land here, so the leak check sees only this suite's.
+export TMPDIR="$TMP"
 fails=0
 checks=0
 ok() { echo "  ok  $1"; checks=$((checks + 1)); }
@@ -207,7 +209,7 @@ swap_done=$(ls "$Q"/done/*-swap.sh 2>/dev/null | head -1)
 grep -q '# Original.' "$swap_done" 2>/dev/null && ! grep -q 'Swapped' "$swap_done" \
 	&& ok "done/ records the shown version" || bad "done/ records the shown version"
 grep -q '# Swapped.' "$Q/swap.sh" 2>/dev/null && ok "the swapped file stays queued, unapproved" || bad "the swapped file stays queued, unapproved"
-ls "${TMPDIR:-/tmp}"/claude-run.?????? >/dev/null 2>&1 && bad "no snapshot left behind" || ok "no snapshot left behind"
+ls "$TMP"/claude-run.?????? >/dev/null 2>&1 && bad "no snapshot left behind" || ok "no snapshot left behind"
 
 echo
 echo "$((checks - fails))/$checks passed"

@@ -53,7 +53,7 @@ KEY=""
 # Session identity: the explicit --key when given, else owner/repo from gh.
 get_repo() {
   if [[ -n "$KEY" ]]; then
-    echo "$KEY"
+    printf '%s\n' "$KEY"
     return
   fi
   gh repo view --json nameWithOwner -q '.nameWithOwner' 2>/dev/null || {
@@ -117,24 +117,24 @@ cmd_follow() {
   local repo file
   repo=$(get_repo)
   file=$(view_file "$ns" "$repo")
-  if [[ ! -s "$file" ]]; then
-    {
-      echo "No ${ns} item loaded yet for ${repo}."
-      echo "Start the ${ns} session to load one."
-    } > "$file"
-  fi
+  # Create without truncating (a writer may have just landed the first item),
+  # and show the empty-state message without writing it into the shared file.
+  touch "$file"
+  local empty="No ${ns} item loaded yet for ${repo}.
+Start the ${ns} session to load one."
+  local show='if [ -s "$1" ]; then cat "$1"; else printf "%s\n" "$2"; fi'
   if command -v entr >/dev/null 2>&1; then
     # entr only fires on change, so draw once up front, then follow with
     # clear-on-change (`-c`). The file is overwritten in place, so entr keeps
     # watching the same inode for the whole session.
     clear
-    cat "$file"
-    echo "$file" | entr -c cat "$file"
+    sh -c "$show" _ "$file" "$empty"
+    echo "$file" | entr -c sh -c "$show" _ "$file" "$empty"
   else
     # The notice goes after each clear, or the first clear would wipe it.
     while true; do
       clear
-      cat "$file"
+      sh -c "$show" _ "$file" "$empty"
       echo "(session-view: 'entr' not found, polling every 2s; brew install entr for instant refresh)" >&2
       sleep 2
     done

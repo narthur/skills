@@ -83,5 +83,19 @@ i2=$(ls -i "$f" | awk '{print $1}')
 [ "$i1" = "$i2" ] && grep -q second "$f" && ! grep -q first "$f" \
 	&& ok "a write replaces the file in place" || bad "a write replaces the file in place ($i1 vs $i2)"
 
+# A key that looks like an echo option is kept as-is.
+[ "$(run path walk-pr --key=-n)" = "$TMP/data/session-view/walk-pr/-n.md" ] \
+	&& ok "--key=-n names -n.md" || bad "--key=-n names -n.md (got: $(run path walk-pr --key=-n))"
+
+# follow never writes into the shared file: an existing item survives, and a
+# missing file is created empty (the empty-state message is only displayed).
+printf 'real item\n' | run write walk-pr --key fol "one" >/dev/null
+(cd "$work" && XDG_DATA_HOME="$TMP/data" PATH="$TMP/fakebin:/usr/bin:/bin" TERM=xterm "$SCRIPT" follow walk-pr --key fol >"$TMP/fol.out" 2>&1) &
+(cd "$work" && XDG_DATA_HOME="$TMP/data" PATH="$TMP/fakebin:/usr/bin:/bin" TERM=xterm "$SCRIPT" follow walk-pr --key fresh >"$TMP/fresh.out" 2>&1) &
+sleep 1; kill %1 %2 2>/dev/null; wait 2>/dev/null
+grep -q 'real item' "$TMP/data/session-view/walk-pr/fol.md" && ok "follow leaves an existing item alone" || bad "follow leaves an existing item alone"
+[ -f "$TMP/data/session-view/walk-pr/fresh.md" ] && [ ! -s "$TMP/data/session-view/walk-pr/fresh.md" ] && grep -q 'No walk-pr item loaded yet' "$TMP/fresh.out" \
+	&& ok "follow shows the empty state without writing it" || bad "follow shows the empty state without writing it ($(cat "$TMP/fresh.out"))"
+
 echo "$((checks - fails))/$checks passed"
 [ "$fails" -eq 0 ]

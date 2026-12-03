@@ -149,11 +149,17 @@ run() {
   local stamp dest
   stamp="$(date '+%Y-%m-%d %H:%M:%S')"
   dest="$DONE/$(date '+%Y-%m-%d-%H%M%S')-$name.sh"
-  [ ! -e "$dest" ] || dest="${dest%.sh}-$$.sh"
-  if ! cp "$SNAP" "$dest"; then
+  # Claim the name with an exclusive create; if another run holds it, add our
+  # PID, which no other live run shares.
+  if ! (set -C; cat "$SNAP" >"$dest") 2>/dev/null; then
+    dest="${dest%.sh}-$$.sh"
+    cp "$SNAP" "$dest" || dest=""
+  fi
+  if [ -z "$dest" ]; then
     echo "claude-run: could not record the run in $DONE." >&2
     # It already ran: take it out of the queue so a second 'y' cannot rerun it.
-    if [ "$how" = move ] && mv -- "$file" "$file.ran"; then
+    # Only if it is still the version that ran; a replacement stays queued.
+    if [ "$how" = move ] && cmp -s "$SNAP" "$file" && mv -- "$file" "$file.ran"; then
       echo "claude-run: renamed it to $file.ran (no longer listed)." >&2
     fi
     return "$status"
