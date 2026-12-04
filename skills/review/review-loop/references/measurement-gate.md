@@ -27,7 +27,7 @@ For each metric and guardrail named above, check the **code**, not your assumpti
 3. **Both arms covered** — if the change is behind a flag, rollout, or A/B split, the metric fires identically on both sides. One-armed instrumentation produces a before/after with a confound baked in.
 4. **Baseline readable now** — you can query the pre-change value today. If the metric only starts existing when this ships, there is no baseline and the experiment is already broken.
 
-Anything failing is a **gap**, and gaps block — see below.
+Anything failing is a **gap**: instrument it before the push — see below.
 
 ## 13.5c: Outcome
 

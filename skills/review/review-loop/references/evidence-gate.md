@@ -2,7 +2,7 @@
 
 SKILL Step 13 holds the trigger and skip conditions. This file is the 13a→13b→13c procedure, run only when the gate is active.
 
-The gate runs **before the push, whether or not a PR exists**. Only publishing the evidence needs a PR. With no PR yet, which is the normal case on a fresh branch since the push gate forces loop → push → PR, the evidence goes into the run's pending report and is posted when the PR appears (Step 0c). A gate that waited for the PR would never run, because nothing runs a deferral before the merge.
+The gate runs **before the push, whether or not a PR exists**. Only publishing the evidence needs a PR. With no PR yet, which is the normal case on a fresh branch since the push gate forces loop → push → PR, the evidence goes into the run's pending report and is posted when the PR appears (Step 0c). A gate that waited for the PR might never run: only a later run's Step 0c would run it, and nothing guarantees one before the merge.
 
 ## 13a: Check the PR for existing evidence (only when a PR exists)
 

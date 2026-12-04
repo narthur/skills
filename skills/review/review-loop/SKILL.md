@@ -625,7 +625,7 @@ If the user explicitly says "remember globally" or "remember for all repos", off
 
 ## Step 13: Manual-Testing Evidence Gate
 
-Runs **only after everything else passes** — a clean loop exit (auto-fix bucket empty, tests green, no unresolved high-risk findings). It is the last gate before Step 14's report/auto-push, and it runs **before the push whether or not a PR exists**. Testing needs no PR; only publishing the evidence does. On a fresh branch there is never a PR yet, because the push gate forces loop → push → PR, so a gate that waited for one would never run.
+Runs **only after everything else passes** — a clean loop exit (auto-fix bucket empty, tests green, no unresolved high-risk findings). It is the last gate before Step 14's report/auto-push, and it runs **before the push whether or not a PR exists**. Testing needs no PR; only publishing the evidence does. On a fresh branch there is never a PR yet, because the push gate forces loop → push → PR, so a gate that waited for one ran only if another review-loop run happened before the merge.
 
 **Skip entirely** (say so in one line in the final report) only when **the diff changes no runtime functionality** — docs, comments, config, dependency bumps, CI-only changes, or pure refactors already pinned by tests. The gate is about *changed behavior*, and when in doubt, run it. A missing PR is not a reason to skip.
 
