@@ -65,8 +65,8 @@ exit=0
       "reason": "written spec artifact captured verbatim at Step 4b"
     },
     "evidence_gate": {
-      "planned": "skip",
-      "reason": "no PR to attach evidence to \u2014 deferred, not dropped (Step 0c)"
+      "planned": "run",
+      "reason": "runtime behavior changes \u2014 test before the push; the evidence posts to the PR, or waits in the pending report until one exists"
     },
     "measurement_gate": {
       "planned": "run",

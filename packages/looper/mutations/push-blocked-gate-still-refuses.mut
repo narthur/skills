@@ -1,0 +1,8 @@
+target: internal/push/push.go
+verify: go test ./internal/push/ -count=1 -run 'TestDecide$'
+expect: Decide = false, want true
+why:    2026-12-04: a gate that could not run (a missing secret, a broken dev environment) discloses and pushes. Once the evidence and measurement gates run before the push, a hard block stalls every branch whose local testing needs credentials the agent lacks, and pushes agents toward faking evidence.
+--- old
+	if s.GateState == "blocked" && !s.GateDisclosed {
+--- new
+	if s.GateState == "blocked" {

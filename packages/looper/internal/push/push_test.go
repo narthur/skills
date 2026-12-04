@@ -55,15 +55,30 @@ func TestDecide(t *testing.T) {
 			s.GateState = "passed"
 		}), true, "unknown (review not finished)"},
 
-		// What genuinely blocks is a different question: broken, not unfinished.
-		{"a blocked gate blocks", with(ok, func(s *State) {
+		// A gate that could not run DISCLOSES and pushes (2026-12-04): once the evidence and
+		// measurement gates run before the push, a hard block would stall every branch whose
+		// local testing needs credentials the agent lacks.
+		{"a recorded blocked gate pushes", with(ok, func(s *State) {
+			s.Convergence, s.GateState, s.GateDisclosed = record.Converged, "blocked", true
+		}), true, "converged, a post-loop gate blocked (disclosed)"},
+		{"a recorded blocked gate pushes whatever the flag said", with(ok, func(s *State) {
+			s.Convergence, s.GateState, s.GateDisclosed = record.Converged, "passed", true
+		}), true, "a post-loop gate blocked (disclosed)"},
+		{"a recorded blocked gate on an unfinished review pushes", with(ok, func(s *State) {
+			s.Convergence, s.GateState, s.GateDisclosed = record.Capped, "blocked", true
+		}), true, "capped (review not finished), a post-loop gate blocked (disclosed)"},
+		// The flag with nothing recorded behind it still refuses: the disclosure is rendered
+		// from the finish row, so without one there is nothing for the push to owe.
+		{"a blocked flag with no recorded gate refuses", with(ok, func(s *State) {
 			s.Convergence, s.GateState = record.Converged, "blocked"
-		}), false, "evidence gate blocked"},
-		// And it outranks convergence either way, so an unconverged run cannot push past a
-		// real blocker by virtue of being merely unfinished.
-		{"a blocked gate outranks an unfinished review", with(ok, func(s *State) {
+		}), false, "nothing to disclose"},
+		{"a blocked flag with no recorded gate outranks an unfinished review", with(ok, func(s *State) {
 			s.Convergence, s.GateState = record.Capped, "blocked"
-		}), false, "evidence gate blocked"},
+		}), false, "nothing to disclose"},
+		// A recorded broken outcome still outranks a disclosed gate.
+		{"a broken outcome outranks a disclosed gate", with(ok, func(s *State) {
+			s.Convergence, s.GateState, s.GateDisclosed, s.Outcome = record.Converged, "blocked", true, "blocked"
+		}), false, "blocked — broken"},
 		{"an unresolved skip blocks", with(ok, func(s *State) {
 			s.Convergence, s.GateState, s.UnresolvedSkip = record.Converged, "passed", true
 		}), false, "skipped without 'remember as dismissal'"},
@@ -1358,4 +1373,54 @@ func noStore(t *testing.T) {
 	t.Helper()
 	t.Setenv("REVIEW_LOOP_HOME", "")
 	t.Setenv("HOME", "")
+}
+
+// A gate that could not run pushes with a disclosure carrying the recorded reason, and the
+// report must carry that line to count as landed (2026-12-04). Before, `-gate-state blocked`
+// refused outright, and the rule never fired because no-PR runs skipped the gate entirely.
+func TestABlockedGatePushesWithItsDisclosure(t *testing.T) {
+	shimGh(t, "exit 1")
+	dir, _ := repo(t)
+	const why = "tried pnpm dev; STRIPE_SECRET_KEY is not set, so checkout cannot be exercised"
+	store := writeStore(t,
+		`{"run_id":"blk1","phase":"plan","planned_at":"2026-01-01T00:00:00","repo":"x","agent_cap":40,"gates":{"evidence_gate":{"planned":"run"},"measurement_gate":{"planned":"run"}}}`,
+		`{"run_id":"blk1","phase":"cycle","n":1,"applied":0,"asked":0,"agents":3}`,
+		`{"run_id":"blk1","phase":"finish","outcome":"clean","executed":{"evidence_gate":{"status":"blocked","reason":"`+why+`"},"measurement_gate":{"status":"done"}}}`)
+	runs, err := record.Load(store, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runs["blk1"]
+	lines := r.GateDisclosures()
+	if len(lines) != 1 || !strings.Contains(lines[0], why) || !strings.Contains(lines[0], "BLOCKED") {
+		t.Fatalf("GateDisclosures = %q, want one BLOCKED line carrying the reason", lines)
+	}
+	check := func() Result {
+		t.Helper()
+		res, err := Check(CheckParams{Store: store, RunID: "blk1", GateState: "blocked",
+			Branch: "feat/x", DefaultBranch: "main", Repo: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	// A report rendered before the gate's line existed does not satisfy the gate: the line is
+	// the whole consideration for pushing untested work.
+	landReport(t, "blk1", []string{"## review-loop", "1 cycle(s) · 3 agent(s)"})
+	if res := check(); res.Push {
+		t.Errorf("a report without the blocked-gate line was accepted: %+v", res)
+	}
+
+	landReport(t, "blk1", Fingerprint(r))
+	res := check()
+	if !res.Push {
+		t.Fatalf("a recorded blocked gate refused the push: %q", res.Reason)
+	}
+	if res.Disclose == nil || *res.Disclose != lines[0] {
+		t.Errorf("disclose = %v, want the gate's line %q", deref(res.Disclose), lines[0])
+	}
+	if !strings.Contains(res.Reason, "a post-loop gate blocked (disclosed)") {
+		t.Errorf("reason %q does not say the gate was disclosed", res.Reason)
+	}
 }

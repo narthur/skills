@@ -1,0 +1,8 @@
+target: internal/record/record.go
+verify: go test ./internal/push/ -count=1 -run 'TestParityWithPushCheck'
+expect: a blocked gate recorded at finish: disclose
+why:    the gate's reason is orchestrator free text. A newline in it would end the report's blockquote early and let the rest of the line forge text under the real disclosure, so it is collapsed to one line before it reaches the report or push-check.
+--- old
+		why := strings.Join(strings.Fields(res.Reason), " ")
+--- new
+		why := res.Reason

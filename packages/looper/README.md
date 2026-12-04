@@ -180,9 +180,17 @@ guessed, so the default-branch guard is never skipped. A flag that is given wins
 The decision is split in two, and the split is the whole design. **"We stopped
 looking" is a disclosure**: a capped, halted or unknown run pushes and owes the
 `disclose` line, because a cap that strands commits just moves the decision back to
-a human every time. **"It is broken" is a block**: a recorded `test-failure`,
-`blocked` or `abandoned` outcome, a blocked evidence gate, a finding skipped with no
-recorded dismissal, or the default branch. A run that ended with findings still waiting on
+a human every time. **A post-loop gate that could not run is a disclosure too** (from
+2026-12-04): a finish row recording `evidence_gate` or `measurement_gate` with status
+`blocked` pushes, and `disclose` carries one line per such gate with its recorded reason —
+what was tried and what is missing. The report renders the same lines under its convergence
+line, and the report check requires them. `-gate-state blocked` with no such gate in the
+record still refuses, since there is nothing to disclose; a defect left at the gate's restart
+cap is a broken tree and records `--outcome blocked`. Before, a blocked gate refused outright,
+which stalled every branch whose local testing needs credentials the agent lacks, once the
+gates began running before the push. **"It is broken" is a block**: a recorded `test-failure`,
+`blocked` or `abandoned` outcome, a finding skipped with no recorded dismissal, or the
+default branch. A run that ended with findings still waiting on
 the user records `asks-open`, which is unfinished, not broken. It derives `halted` when the run
 has cycle rows, or `unknown` when it has none, and push-check permits either with its disclosure
 when the other checks pass. review-loop then stamps the tip as the baseline the next run's delta
@@ -203,9 +211,9 @@ to be flags:
 
 The report check is the third, and it reads the artifact rather than a claim about
 it. A push is refused until this run's rendered report is found either in a PR
-comment or in the run dir's `pending-report.md`, carrying all three
-of the run's marker, the `## review-loop` heading, and its `N cycle(s) · M agent(s)`
-line — numbers that cannot be produced without rendering from the record. Requiring the marker alone was cheaper
+comment or in the run dir's `pending-report.md`, carrying the run's marker, the
+`## review-loop` heading, its `N cycle(s) · M agent(s)` line and any blocked-gate
+disclosure — numbers that cannot be produced without rendering from the record. Requiring the marker alone was cheaper
 to forge (37 bytes of `printf` for a real run id) than the self-report it replaced. It is required on
 every terminal exit, converged included: the incident behind the design was a clean
 exit on a fresh branch whose summary never reached the PR.
@@ -777,6 +785,13 @@ timestamps are the only normalisations.
 
 The divergences, each with its own test:
 
+- **The evidence gate is planned `run` whether or not a PR exists** (2026-12-04), whenever the
+  runtime behavior changes. plan.py planned it `skip` with no PR, "deferred, not dropped (Step
+  0c)", but the push gate forces loop → push → PR, so a fresh branch never had one, and in the
+  planner/builder setup nothing ran the deferral. Testing needs no PR; only publishing the
+  evidence does, and that waits in the pending report. The measurement gate already ran without
+  a PR. The frozen goldens were edited by hand for this change, so they record looper's answer
+  and no longer plan.py's for this gate (`TestANoPRRunPlansBothGates`).
 - **Error sentences are looper's own** and say `looper plan`. Where plan.py said to run
   context.sh, which no longer exists, they and `--context`'s help name `looper context`. The
   exit statuses are plan.py's: 1 for a context that cannot be read or parsed, 2 for a usage

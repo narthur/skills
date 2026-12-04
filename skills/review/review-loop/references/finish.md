@@ -20,7 +20,9 @@ The mutation pass (Step 4c) is the one entry the plan never plans: add `mutation
 
 **Reasons citing precedent are rejected and nothing is written.** "It matches an existing pattern here" is not evidence the existing pattern is correct — a copied pattern carries its bugs, and the copy is the cheapest moment to catch them. State a measurable reason (size, no logic touched, no runtime change) or run the gate.
 
-**Three statuses, and the third matters.** `done` ran. `skipped` means you chose not to run it, and that makes the run `partial`. `n/a` means there was nothing for the gate to act on — no PR exists to post a report to, the repo has no telemetry to verify — and does NOT make the run partial, because a gate that cannot apply is not a gate that was dropped. All three need a reason; for `n/a` the reason is what was absent.
+**Three statuses, and the third matters.** `done` ran. `skipped` means you chose not to run it, and that makes the run `partial`. `n/a` means there was nothing for the gate to act on — no PR exists to post a report to, the repo has no telemetry to verify — and does NOT make the run partial, because a gate that cannot apply is not a gate that was dropped. All three need a reason; for `n/a` the reason is what was absent. A missing PR is never `n/a` for the evidence or measurement gate: both run before the push regardless.
+
+**A fourth, for those two gates only: `blocked`.** The gate could not run: a secret or service the local test needs is missing, or the dev environment will not come up. Its reason says what was tried and what is missing, because it becomes the disclosure push-check returns and the report prints at its top (§3). It makes the run `partial`, like `skipped`.
 
 **`record_reviewed` on a run that did not converge is `n/a`, not `skipped`.** It is the one gate whose applicability depends on the run's own outcome: the plan marks it `run` with the reason "on clean exit", because at plan time nobody knows whether the loop will converge. When it doesn't, the stamp has still not happened at finish time: it follows the finish, on push-check's `push: true`, whatever the convergence (§2), and a capped, halted or `asks-open` run is stamped then like a converged one. So it is `n/a` with the reason that it follows the push decision, and the run's `convergence` (`capped`/`halted`/`unknown`) is what carries "not finished" to the push gate. Only a refused push (§3) leaves the tip unstamped. Recording `skipped` instead says you declined a gate you could have run, which forces `partial` on a run that actually executed the whole process, and three such runs raise the Step 0 alarm about a gate that was working correctly every time. That is not hypothetical: it is where five of the alarm's reported misses came from, none of them real.
 
@@ -55,7 +57,8 @@ converged state and its description should not claim otherwise.
 On **any terminal exit** with **no PR yet** the comment is **deferred**, and so is the reconcile
 when the exit was clean — the reconcile itself stays clean-exit-only. Write the
 report to `~/.claude/review-loop/run/<run_id>/pending-report.md` (shape in `references/report-format.md`) so
-Step 0c flushes them when the PR appears. The comment posts directly on any terminal exit where a
+Step 0c flushes them when the PR appears. The evidence and measurement gates are not deferred:
+they ran before this, and their evidence and plan are in the narrative the report carries. The comment posts directly on any terminal exit where a
 PR already exists.
 
 ## 2. Record the reviewed commit
@@ -183,11 +186,17 @@ the error verbatim in the final report and continue — do not retry, do not for
   detached HEAD, an unset origin/HEAD). Fail closed rather than skip the default-branch guard.
 - **Branch is the repo's default branch (main/master).** Never auto-push to main; surface the
   unusual state instead.
-- **The Step 13 evidence gate is blocked or hit its restart cap.** Untested (or known-broken)
-  functionality does not get pushed on your say-so.
-- **The Step 13.5 measurement gate is blocked or hit its restart cap.** An unmeasurable ship is a
-  ship you cannot learn from, and the instrumentation belongs in this PR. (A *waived* gate is not
-  blocked — that one pushes.)
+- **The Step 13 evidence gate found a defect still open at its restart cap.** That tree is known
+  broken: finish with `--outcome blocked`, which push-check refuses.
+- **`--gate-state blocked` with no evidence or measurement gate recorded `blocked` at finish.**
+  There is nothing to disclose, so push-check refuses.
+
+**Not a reason to skip: a gate that could not run.** An evidence gate that can't test, or a
+measurement gate that can't verify (a gap still open at the restart cap included), is recorded
+`blocked` with what was tried and what is missing, and pushes with that line as a disclosure. A
+hard block there would stall every branch whose local testing needs credentials the agent lacks,
+once the gates run before the push (2026-12-04). (A *waived* measurement gate pushes too, with no
+disclosure beyond its reported waiver.)
 
 When skipping the auto-push, end the report with `Next step: <reason>; push when ready.` Do not
 pretend it was a clean exit.

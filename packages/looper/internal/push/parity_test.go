@@ -126,6 +126,16 @@ func TestParityWithPushCheck(t *testing.T) {
 		{name: "a blocked evidence gate", rows: []string{plan40,
 			fmt.Sprintf(`{"run_id":%q,"phase":"cycle","n":1,"applied":0,"asked":0,"agents":3}`, id),
 			finish("")}, gateState: "blocked", land: true},
+		// A gate that could not run discloses and pushes (2026-12-04). Hand-written goldens:
+		// push-check.py refused every blocked gate, so it has no answer to freeze for these.
+		{name: "a blocked gate recorded at finish", rows: []string{plan40,
+			fmt.Sprintf(`{"run_id":%q,"phase":"cycle","n":1,"applied":0,"asked":0,"agents":3}`, id),
+			fmt.Sprintf(`{"run_id":%q,"phase":"finish","outcome":"clean","finished_at":"2026-01-01T01:00:00","executed":{"t":{"status":"done"},"evidence_gate":{"status":"blocked","reason":"tried pnpm dev;\n STRIPE_SECRET_KEY is not set"}}}`, id)},
+			gateState: "blocked", land: true},
+		{name: "a blocked gate on a capped run", rows: []string{plan8,
+			fmt.Sprintf(`{"run_id":%q,"phase":"cycle","n":1,"applied":3,"agents":9}`, id),
+			fmt.Sprintf(`{"run_id":%q,"phase":"finish","outcome":"cycle-limit","finished_at":"2026-01-01T01:00:00","executed":{"t":{"status":"done"},"measurement_gate":{"status":"blocked","reason":"no analytics key in this sandbox"}}}`, id)},
+			gateState: "blocked", land: true},
 		{name: "an unresolved skip", rows: []string{plan40,
 			fmt.Sprintf(`{"run_id":%q,"phase":"cycle","n":1,"applied":0,"asked":0,"agents":3}`, id),
 			finish("")}, unresolvedSkip: true, land: true},

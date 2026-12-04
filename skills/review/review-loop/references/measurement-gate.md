@@ -2,6 +2,8 @@
 
 SKILL Step 13.5 holds the trigger and skip conditions. This file is the 13.5a → 13.5b → 13.5c procedure, run only when the gate is active.
 
+Like Step 13, the gate runs **before the push, whether or not a PR exists**. The plan, the commit that carries it and the Taskwarrior follow-up need no PR. Only posting the plan to the PR waits: with no PR yet, it goes into the pending report and is posted when the PR appears (Step 0c).
+
 Step 13 asks "does it work?". This gate asks **"when this is live, how will we know whether it helped?"** — and it is the last moment that question can still be answered, because the fix for a wrong answer is *code in this PR*. Instrumentation added after merge cannot produce a pre-ship baseline, and a threshold picked after seeing the data is not a threshold.
 
 ## 13.5a: State the measurement plan
@@ -31,7 +33,9 @@ Anything failing is a **gap**, and gaps block — see below.
 
 **Plan complete, instrumentation verified** → publish it, make it survive, schedule the read, and pass:
 
-1. **Add an `## Impact measurement` section to the PR description** with the five lines (Step 14 reconciles the body anyway — fold it in there), or post it as a PR comment if the description is the author's and you'd be rewriting it. **This is the review surface — it is where a reviewer can argue with the threshold before it's too late.**
+1. **Put the five lines where a reviewer will see them.** **This is the review surface — it is where a reviewer can argue with the threshold before it's too late.**
+   - **A PR exists** → add an `## Impact measurement` section to the PR description (Step 14 reconciles the body anyway — fold it in there), or post it as a PR comment if the description is the author's and you'd be rewriting it.
+   - **No PR yet** → put the `## Impact measurement` section in the findings narrative (`<run dir>/narrative.md`). `looper pr-report --post` writes it into the pending report, and Step 0c posts that when the PR appears. Steps 2 and 3 below do not wait for it.
 
 2. ⭐⭐ **PUT THE PLAN IN A COMMIT MESSAGE TOO. The PR description alone does not survive.** A `git clone` captures commits, never PR bodies, so a plan that lives only in GitHub metadata dies the day repo access does — which is exactly how the `pa11y-ratchet` CI baselines were lost (see `Fieldnotes/Capturing Impact Evidence At The Time`). **Most repos here squash with `squash_merge_commit_message: COMMIT_MESSAGES`, which concatenates every commit message into the squash body — so a plan in any one commit lands in `main` automatically, and the existing per-commit rationale is preserved.**
 
@@ -46,6 +50,7 @@ Anything failing is a **gap**, and gaps block — see below.
    ```bash
    task add due:<window end> project:impact "read impact metric for <repo>#<pr>, then comment the result on the PR: <the exact query>"
    ```
+   With no PR yet, name the branch instead of `#<pr>` (`<repo> branch <branch>`): the PR number does not exist when the task is filed.
    **Put the literal query in the task, not a description of it** — future-you must be able to run it without reconstructing anything. If Taskwarrior isn't available in the environment, write the same line into the PR as a checklist item and say in the report that the read is unscheduled.
 
    **When the read is done, post it as a comment on that PR** (`## Impact measurement: read-back`) — the PR is where the plan and threshold live, so the result belongs next to them. Include: the windows read, with counts and rates against the baseline; the verdict by the pre-registered threshold; every caveat that weakens it (traffic concentrated in a burst, a shifted window landing in a different verdict band, a baseline that doesn't reproduce, renamed environments); and links to the queries. Read the comment back after posting.
@@ -57,7 +62,9 @@ Anything failing is a **gap**, and gaps block — see below.
 1. Add the missing instrumentation **in this PR** — the event, the property, the flag-aware emission, whatever 13.5b found missing. This is not scope creep: shipping the change without it forfeits the measurement permanently.
 2. Commit it (`feat(telemetry): <what it measures>` or the repo's convention).
 3. **Restart the loop from Step 4, cycle 1** — new code, unreviewed.
-4. Restarts share the Step 13 budget: **2 gate-triggered restarts per invocation across both gates.** At the cap, stop, report the gap, and don't auto-push.
+4. Restarts share the Step 13 budget: **2 gate-triggered restarts per invocation across both gates.** At the cap, the gap is still open. Record the gate as blocked, as below, naming the gap.
+
+**Can't verify** (no access to the analytics store, so the baseline cannot be read; or a gap still open at the restart cap) → **disclose it and let the push go ahead**, as Step 13's *Can't test* does. Record the gate at Step 14's finish as `"measurement_gate":{"status":"blocked","reason":"<what was attempted; what is missing>"}` and pass `--gate-state blocked` to push-check. It returns `push: true` with a `disclose` line carrying that reason, and the report renders the same line at its top. Report the gate as `blocked — <reason>`. This replaces the old rule that a blocked measurement gate stopped the push.
 
 **Genuinely unmeasurable** → **waive it, out loud.** The waiver requires a stated reason, always visible in the report and the PR — never silent.
 

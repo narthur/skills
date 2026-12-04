@@ -1139,6 +1139,47 @@ func (r *Run) Disclosure() (string, error) {
 	return b.String(), nil
 }
 
+// GateBlocked is the executed status for a post-loop gate that could not run: a secret or
+// service the local test needs is missing, or the dev environment will not come up. It
+// DISCLOSES rather than blocking the push. Once these gates run before the push, a hard block
+// would stall every branch whose testing needs credentials the agent lacks, and would push
+// agents toward faking evidence. A gate that found a real defect and hit its restart cap is
+// not this: that tree is known broken, and the run records `--outcome blocked`.
+const GateBlocked = "blocked"
+
+// DisclosedGates are the gates whose GateBlocked status owes a disclosure, with the name the
+// line reads under. Ordered, so the lines come out the same way every time.
+var DisclosedGates = []struct{ Key, Label string }{
+	{"evidence_gate", "Manual-testing evidence gate"},
+	{"measurement_gate", "Impact measurement gate"},
+}
+
+// GateDisclosures is one line per disclosed gate the finish recorded as GateBlocked, carrying
+// the recorded reason: what was tried and what is missing. Nil when none was.
+//
+// Derived from the finish row, like Disclosure, and not from push-check's -gate-state flag: the
+// report renders these lines from the same record, so the PR and the push decision cannot
+// disagree about what went untested. The reason is collapsed to one line so a newline in it
+// cannot forge a second blockquote under the real one.
+func (r *Run) GateDisclosures() []string {
+	if r == nil || r.Finish == nil {
+		return nil
+	}
+	var out []string
+	for _, g := range DisclosedGates {
+		res, ok := r.Finish.Executed[g.Key]
+		if !ok || res.Status.Value != GateBlocked {
+			continue
+		}
+		why := strings.Join(strings.Fields(res.Reason), " ")
+		if why == "" {
+			why = "no reason recorded"
+		}
+		out = append(out, fmt.Sprintf("%s BLOCKED — not run before the push: %s", g.Label, why))
+	}
+	return out
+}
+
 // AgentsSpent is the agents this run spent: the sum over its cycles, with an absent count
 // reading as zero to match the Python's `or 0`.
 //

@@ -1,1 +1,1 @@
-{"push": false, "reason": "evidence gate blocked or hit its restart cap", "convergence": "converged", "disclose": null}
+{"push": false, "reason": "gate-state blocked, but no evidence_gate or measurement_gate is recorded as blocked, so there is nothing to disclose — a defect left at the restart cap is --outcome blocked; a gate that could not run needs a fresh run that records it as {\"status\":\"blocked\",\"reason\":\"<tried; missing>\"}", "convergence": "converged", "disclose": null}

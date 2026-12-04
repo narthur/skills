@@ -452,3 +452,37 @@ func TestAWrongReEntryFieldIsAnError(t *testing.T) {
 		})
 	}
 }
+
+// A fresh branch has no PR when the loop finishes, because the push gate forces loop → push →
+// PR. plan.py planned the evidence gate as a skip there, "deferred to Step 0c", and nothing in
+// the planner/builder setup ever ran the deferral: TaskRatchet #1515 merged untested. Both
+// post-loop gates now run before the push whether or not a PR exists; only the PR report
+// still keys on one.
+func TestANoPRRunPlansBothGates(t *testing.T) {
+	d := divergence{scenario: scenario{ctx: ctxDefault, record: true}} // ghDefault: `gh pr view` fails
+	code, _, errOut, w := d.run(t)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	runs, err := record.Load(w.store, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p *record.Plan
+	for _, r := range runs {
+		if r.Plan != nil {
+			p = r.Plan
+		}
+	}
+	if p == nil {
+		t.Fatalf("no plan row in %+v", runs)
+	}
+	if got := p.Gates["pr_report"].Planned; got != "skip" {
+		t.Fatalf("pr_report planned %q; the fixture is meant to have no PR", got)
+	}
+	for _, g := range []string{"evidence_gate", "measurement_gate"} {
+		if got := p.Gates[g]; got.Planned != "run" {
+			t.Errorf("%s planned %q (%s) with no PR; want run", g, got.Planned, got.Reason)
+		}
+	}
+}

@@ -155,12 +155,15 @@ jobs:
           # that stayed at 18 would have had to be met by some other case, which is how a
           # count starts measuring the wrong thing.
           c=$(awk '$0 ~ "^    --- PASS: TestParityWithPushCheck/" {n++} END{print n+0}' push.log)
-          [ "$c" -ge 17 ] || { echo "only $c push parity subtests passed, expected at least 17"; cat push.log; exit 1; }
-          for d in TestTheDisclosureWordingDivergence TestTheEmptyRecordDivergence TestTheUnfinishedRunDivergence; do
+          # Raised from 17 to 19 deliberately: two blocked-gate cases, whose goldens are hand-written
+          # because push-check.py refused every blocked gate (2026-12-04, gates disclose now).
+          [ "$c" -ge 19 ] || { echo "only $c push parity subtests passed, expected at least 19"; cat push.log; exit 1; }
+          for d in TestTheDisclosureWordingDivergence TestTheEmptyRecordDivergence TestTheUnfinishedRunDivergence \
+                   TestABlockedGatePushesWithItsDisclosure; do
             grep -q -- "--- PASS: $d" push.log || {
               echo "enumerated divergence $d did not pass"; cat push.log; exit 1; }
           done
-          echo "$c push parity subtests compared against the frozen oracle, plus 3 enumerated divergences"
+          echo "$c push parity subtests compared against the frozen oracle, plus 4 enumerated divergences"
 
       # internal/report is the same: the whole report body against what pr-report.py
       # rendered before it was retired, frozen under internal/report/testdata/oracle.
@@ -281,7 +284,7 @@ jobs:
           for d in TestAnAbbreviatedFlagIsRefused TestAFailedRecordSaysSo TestAnUnmeasuredDiffPlansWide \
                    TestATimedOutProbeStopsAtItsTimeout TestHelpGoesToStdout TestTheDeltaAnswerLeavesTheRiskAlone \
                    TestAProbeWithALingeringGrandchildIsAnswered TestAGarbledDeltaAnswerIsAUsageError TestAFailedAuthProbeSaysWhatItSaw \
-                   TestEveryDocumentedDeltaAnswerIsRead; do
+                   TestEveryDocumentedDeltaAnswerIsRead TestANoPRRunPlansBothGates; do
             grep -q -- "--- PASS: $d" plan.log || { echo "divergence $d did not pass"; cat plan.log; exit 1; }
           done
 
@@ -389,6 +392,11 @@ jobs:
       # no longer exist; push-reportlanded-no-store-counted-as-asked was added.
       # Then 474 -> 476: home-git-ignores-timeout and home-git-ignores-held-pipe guard the two
       # halves of home.git's "cannot answer" check.
+      # Then 476 -> 481 (2026-12-04, blocked post-loop gates disclose and push; the evidence gate
+      # runs with no PR): push-blocked-gate-does-not-block and plan-evidence-without-a-pr went,
+      # because they guarded the behaviour that change reverses; seven were added for it
+      # (push-blocked-*, push-fingerprint-omits-the-gate-disclosure, report-gate-disclosure-not-
+      # rendered, record-gate-disclosure-reason-not-collapsed, plan-evidence-skipped-without-a-pr).
       - name: no catalog entry has gone missing
         run: |
           # A glob array, not `ls | wc -l`: wc counts LINES, so one filename containing a
@@ -401,7 +409,7 @@ jobs:
           # Zero is a different failure from n-1: the directory or the glob is gone, not one
           # file, and "was one deleted?" would name the wrong cause.
           [ "$n" -gt 0 ] || { echo "mutations/ has no .mut files at all"; exit 1; }
-          [ "$n" -ge 476 ] || { echo "only $n mutations, expected at least 476 — was one deleted?"; ls mutations/; exit 1; }
+          [ "$n" -ge 481 ] || { echo "only $n mutations, expected at least 481 — was one deleted?"; ls mutations/; exit 1; }
           echo "$n mutations present"
 
       # The suite passing says nothing on its own. This reintroduces each defect in

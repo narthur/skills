@@ -225,6 +225,12 @@ func Render(r *record.Run, runID, conv, narrative string) (string, error) {
 	} else {
 		add("Review **converged** — the final cycle found nothing left to apply.", "")
 	}
+	// A post-loop gate that could not run pushed anyway, on the strength of these lines, so
+	// they sit beside the convergence disclosure rather than in the gate table alone. Written
+	// as record.GateDisclosures returns them, because push.Fingerprint looks for them verbatim.
+	for _, l := range r.GateDisclosures() {
+		add("> **"+l+"**", "")
+	}
 
 	agents := r.AgentsSpent()
 	tokens := 0

@@ -1,0 +1,1 @@
+{"push": true, "reason": "converged, a post-loop gate blocked (disclosed), feature branch has no upstream yet — push with -u", "convergence": "converged", "disclose": "Manual-testing evidence gate BLOCKED — not run before the push: tried pnpm dev; STRIPE_SECRET_KEY is not set"}
