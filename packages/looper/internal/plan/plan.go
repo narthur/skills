@@ -506,18 +506,14 @@ func build(c contextJSON, a answers) obj {
 
 	// --- post-loop gates
 	// No PR is not a reason to skip: the push gate forces loop → push → PR, so a fresh branch
-	// never has one here, and a gate deferred to "when the PR appears" was never run at all
-	// (TaskRatchet #1515 merged untested that way). Testing needs no PR; only the evidence's
+	// never has one here, and a gate deferred to "when the PR appears" never runs. Testing needs no PR; only the evidence's
 	// publishing does, and it waits in the pending report until one exists.
 	if a.runtimeChange {
 		set("evidence_gate", gate("run", "runtime behavior changes — test before the push; "+
 			"the evidence posts to the PR, or waits in the pending report until one exists"))
-	} else {
-		set("evidence_gate", gate("skip", "diff changes no runtime functionality"))
-	}
-	if a.runtimeChange {
 		set("measurement_gate", gate("run", "user-facing behavior may change — waive in the report if the repo cannot measure"))
 	} else {
+		set("evidence_gate", gate("skip", "diff changes no runtime functionality"))
 		set("measurement_gate", gate("skip", "no user-facing behavior change"))
 	}
 

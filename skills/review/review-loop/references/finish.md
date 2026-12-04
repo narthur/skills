@@ -143,7 +143,8 @@ converge", so there is no way to buy a silent push by leaving the rows out.
 It checks the git facts itself — is this the default branch, is an upstream configured — and emits
 `{push, reason, convergence, disclose}`. **Push only when `push` is true.**
 
-`disclose` is non-null whenever the loop did not converge. **Put it in the PR summary verbatim.**
+`disclose` is non-null whenever the loop did not converge or a gate was recorded blocked; it joins
+every owed line into one string. **Put it in the PR summary verbatim.**
 A capped run is allowed to push precisely because it says so; a capped run that pushes silently is
 worse than one that stalls.
 
@@ -194,8 +195,7 @@ the error verbatim in the final report and continue — do not retry, do not for
 **Not a reason to skip: a gate that could not run.** An evidence gate that can't test, or a
 measurement gate that can't verify (a gap still open at the restart cap included), is recorded
 `blocked` with what was tried and what is missing, and pushes with that line as a disclosure. A
-hard block there would stall every branch whose local testing needs credentials the agent lacks,
-once the gates run before the push (2026-12-04). (A *waived* measurement gate pushes too, with no
+hard block there would stall every branch whose local testing needs credentials the agent lacks. (A *waived* measurement gate pushes too, with no
 disclosure beyond its reported waiver.)
 
 When skipping the auto-push, end the report with `Next step: <reason>; push when ready.` Do not

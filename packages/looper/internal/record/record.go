@@ -1141,7 +1141,7 @@ func (r *Run) Disclosure() (string, error) {
 
 // GateBlocked is the executed status for a post-loop gate that could not run: a secret or
 // service the local test needs is missing, or the dev environment will not come up. It
-// DISCLOSES rather than blocking the push. Once these gates run before the push, a hard block
+// DISCLOSES rather than blocking the push. These gates run before the push, so a hard block
 // would stall every branch whose testing needs credentials the agent lacks, and would push
 // agents toward faking evidence. A gate that found a real defect and hit its restart cap is
 // not this: that tree is known broken, and the run records `--outcome blocked`.

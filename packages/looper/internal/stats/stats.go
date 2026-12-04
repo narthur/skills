@@ -49,8 +49,8 @@ const (
 // benign bucket; enumerating the deliberate words from memory missed `waived`, which
 // references/measurement-gate.md documents as passing the gate.
 //
-// `blocked` and `passed` are deliberately absent. references/finish.md contrasts a blocked
-// evidence gate with a waived one ("A *waived* gate is not blocked — that one pushes."), and
+// `blocked` and `passed` are deliberately absent. A blocked gate pushes with a disclosure, but
+// the gate still did not run, so the alarm counts it as a miss (references/finish.md). And
 // `passed` is report prose, not an `--executed` status: accounting for it here would put this
 // alarm at odds with the tier `looper record finish` derives, which also leaves it out.
 //

@@ -211,8 +211,9 @@ or its description was not reconciled.
    ~/.local/bin/looper record show --run-id <id> | jq -c '{evidence: [.gates.evidence_gate, .executed.evidence_gate], measurement: [.gates.measurement_gate, .executed.measurement_gate]}'
    ```
 
-   A gate never ran when its finish entry's status is none of `done`, `blocked` or `waived`, and
-   the plan's or the finish's reason gives a missing PR or a deferral to Step 0c as the cause
+   The output's first element is the plan's entry (`.gates`) and the second is the finish's
+   (`.executed`). A gate never ran when the finish entry's status is none of `done`, `blocked` or
+   `waived`, and the plan's or the finish's reason gives a missing PR or a deferral to Step 0c as the cause
    (`no PR to attach evidence to — deferred, not dropped (Step 0c)`, say). A gate the plan
    skipped because the diff changes no runtime functionality did not need to run. For one that
    never ran, run it now against the pushed branch, with the PR existing, and post its result.

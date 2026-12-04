@@ -150,13 +150,12 @@ jobs:
           # vanish under a table that grew by one. Each is named individually for the same
           # reason the record floors are per-oracle.
           #
-          # The table floor is 17, not 18: `absent from the store` moved OUT of it when the
-          # empty-record block landed, because it stopped being an agreement case. A floor
-          # that stayed at 18 would have had to be met by some other case, which is how a
-          # count starts measuring the wrong thing.
+          # The floor is 19: the 17 older cases plus two blocked-gate cases. Those two goldens, and
+          # the edited `a blocked evidence gate` one, are hand-written because push-check.py
+          # refused every blocked gate. `absent from the store`
+          # is not in the table: it stopped being an agreement case when the empty-record block
+          # landed, and a floor met by some other case would measure the wrong thing.
           c=$(awk '$0 ~ "^    --- PASS: TestParityWithPushCheck/" {n++} END{print n+0}' push.log)
-          # Raised from 17 to 19 deliberately: two blocked-gate cases, whose goldens are hand-written
-          # because push-check.py refused every blocked gate (2026-12-04, gates disclose now).
           [ "$c" -ge 19 ] || { echo "only $c push parity subtests passed, expected at least 19"; cat push.log; exit 1; }
           for d in TestTheDisclosureWordingDivergence TestTheEmptyRecordDivergence TestTheUnfinishedRunDivergence \
                    TestABlockedGatePushesWithItsDisclosure; do

@@ -5,7 +5,8 @@
 // halted run pushes and owes the line record.Disclosure derives, because a cap that strands
 // commits just moves the decision back to a human every time. So does an evidence or
 // measurement gate that could not run (record.GateDisclosures). "It is broken" is a BLOCK: a
-// recorded broken outcome, an unresolved finding, the default branch. So is "there is no evidence": no readable record, or a record never finished.
+// recorded broken outcome, an unresolved finding, the default branch. "There is no evidence"
+// is a BLOCK too: no readable record, or a record never finished.
 // Conflating the two is what made the old `--clean-exit` flag the whole gate.
 package push
 
@@ -37,7 +38,7 @@ var BrokenOutcomes = []string{"test-failure", "blocked", "abandoned"}
 type State struct {
 	// Convergence is derived from the record, never asserted — see record.Convergence.
 	Convergence string
-	// GateState is "passed", "skipped" or "blocked".
+	// GateState is "passed", "skipped" or "blocked"; see GateDisclosed for what "blocked" needs.
 	GateState string
 	// GateDisclosed is true when the finish row records an evidence or measurement gate as
 	// blocked (record.GateDisclosures). Derived, never asserted: a blocked gate pushes with
@@ -108,7 +109,7 @@ func Decide(s State) (bool, string) {
 	if s.Unreported != "" {
 		return false, s.Unreported
 	}
-	// A gate that could not run discloses and pushes; it no longer blocks. The flag still
+	// A gate that could not run discloses and pushes. The flag
 	// refuses when the record does not say which gate and why, because the disclosure is the
 	// whole consideration for pushing untested work, and it is rendered from the finish row.
 	if s.GateState == "blocked" && !s.GateDisclosed {
@@ -391,7 +392,8 @@ func shTimeout(repo string, budget time.Duration, prog string, args ...string) (
 }
 
 // Result is what the subcommand prints, field for field as push-check.py's JSON. Disclose is
-// a pointer so a converged run emits `null` rather than `""` or no key at all; SKILL.md
+// a pointer so a run that owes no disclosure (converged, and no gate recorded blocked) emits
+// `null` rather than `""` or no key at all; SKILL.md
 // Step 14 reads this, and the two are not the same answer to "what must the PR say".
 type Result struct {
 	Push        bool    `json:"push"`
@@ -409,7 +411,8 @@ type CheckParams struct {
 	// Store is the run record's path; see record.StorePath for the default.
 	Store string
 	RunID string
-	// GateState is "passed", "skipped" or "blocked".
+	// GateState is "passed", "skipped" or "blocked". "blocked" pushes only when the finish
+	// row records an evidence or measurement gate as blocked; otherwise it refuses.
 	GateState      string
 	UnresolvedSkip bool
 	// Branch and DefaultBranch are read from git in Repo when "" — the current branch, and
@@ -585,13 +588,8 @@ func Check(p CheckParams) (Result, error) {
 	})
 	res := Result{Push: push, Reason: reason, Convergence: conv}
 	// One line: the convergence disclosure first, then each blocked gate's.
-	lines := gateLines
-	if disclose != "" {
-		lines = append([]string{disclose}, gateLines...)
-	}
-	if len(lines) > 0 {
-		all := strings.Join(lines, " ")
-		res.Disclose = &all
+	if joined := strings.TrimSpace(strings.Join(append([]string{disclose}, gateLines...), " ")); joined != "" {
+		res.Disclose = &joined
 	}
 	return res, nil
 }

@@ -51,20 +51,20 @@ Anything failing is a **gap**, and gaps block — see below.
    task add due:<window end> project:impact "read impact metric for <repo>#<pr>, then comment the result on the PR: <the exact query>"
    ```
    With no PR yet, name the branch instead of `#<pr>` (`<repo> branch <branch>`): the PR number does not exist when the task is filed.
-   **Put the literal query in the task, not a description of it** — future-you must be able to run it without reconstructing anything. If Taskwarrior isn't available in the environment, write the same line into the PR as a checklist item and say in the report that the read is unscheduled.
+   **Put the literal query in the task, not a description of it** — future-you must be able to run it without reconstructing anything. If Taskwarrior isn't available in the environment, write the same line into the PR as a checklist item, or with no PR yet into the narrative's `## Impact measurement` section, and say in the report that the read is unscheduled.
 
    **When the read is done, post it as a comment on that PR** (`## Impact measurement: read-back`) — the PR is where the plan and threshold live, so the result belongs next to them. Include: the windows read, with counts and rates against the baseline; the verdict by the pre-registered threshold; every caveat that weakens it (traffic concentrated in a burst, a shifted window landing in a different verdict band, a baseline that doesn't reproduce, renamed environments); and links to the queries. Read the comment back after posting.
 
 4. Gate passes → continue to Step 14.
 
-**Instrumentation gap** → **stop; do not push.**
+**Instrumentation gap** → **stop and instrument before the push.**
 
 1. Add the missing instrumentation **in this PR** — the event, the property, the flag-aware emission, whatever 13.5b found missing. This is not scope creep: shipping the change without it forfeits the measurement permanently.
 2. Commit it (`feat(telemetry): <what it measures>` or the repo's convention).
 3. **Restart the loop from Step 4, cycle 1** — new code, unreviewed.
 4. Restarts share the Step 13 budget: **2 gate-triggered restarts per invocation across both gates.** At the cap, the gap is still open. Record the gate as blocked, as below, naming the gap.
 
-**Can't verify** (no access to the analytics store, so the baseline cannot be read; or a gap still open at the restart cap) → **disclose it and let the push go ahead**, as Step 13's *Can't test* does. Record the gate at Step 14's finish as `"measurement_gate":{"status":"blocked","reason":"<what was attempted; what is missing>"}` and pass `--gate-state blocked` to push-check. It returns `push: true` with a `disclose` line carrying that reason, and the report renders the same line at its top. Report the gate as `blocked — <reason>`. This replaces the old rule that a blocked measurement gate stopped the push.
+**Can't verify** (no access to the analytics store, so the baseline cannot be read; or a gap still open at the restart cap) → **disclose it and let the push go ahead**, as Step 13's *Can't test* does. Record the gate at Step 14's finish as `"measurement_gate":{"status":"blocked","reason":"<what was attempted; what is missing>"}` and pass `--gate-state blocked` to push-check. It returns `push: true` with a `disclose` line carrying that reason, and the report renders the same line at its top. Report the gate as `blocked — <reason>`.
 
 **Genuinely unmeasurable** → **waive it, out loud.** The waiver requires a stated reason, always visible in the report and the PR — never silent.
 

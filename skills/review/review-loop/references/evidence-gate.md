@@ -2,7 +2,7 @@
 
 SKILL Step 13 holds the trigger and skip conditions. This file is the 13a→13b→13c procedure, run only when the gate is active.
 
-The gate runs **before the push, whether or not a PR exists**. Only publishing the evidence needs a PR. With no PR yet, which is the normal case on a fresh branch since the push gate forces loop → push → PR, the evidence goes into the run's pending report and is posted when the PR appears (Step 0c). It used to skip here and defer the whole gate to Step 0c. In the planner/builder setup nothing ran that deferral: TaskRatchet #1515 merged untested.
+The gate runs **before the push, whether or not a PR exists**. Only publishing the evidence needs a PR. With no PR yet, which is the normal case on a fresh branch since the push gate forces loop → push → PR, the evidence goes into the run's pending report and is posted when the PR appears (Step 0c). A gate that waited for the PR would never run, because nothing runs a deferral before the merge.
 
 ## 13a: Check the PR for existing evidence (only when a PR exists)
 
@@ -43,7 +43,7 @@ Write one `## Manual testing evidence` section either way: what was tested and h
    ```
 
    Reference a file in the body as `![alt](./after.png)` and gh rewrites that reference to the uploaded asset URL; anything unreferenced is appended at the end. Alt text follows the path after `#` (videos render as a player and take none). Up to 50 files per command.
-2. Gate passes → Step 14.
+2. Gate passes → Step 14. Report it as `passed — evidence captured & posted (<comment link>)`.
 
 Only OAuth/PAT credentials can upload, and only on GitHub.com/GHEC. On GHES, or if the upload is rejected, fall back to the **surge-image-upload** skill (`~/.claude/skills/surge-image-upload/upload.sh <files>`) and embed the returned URLs.
 
@@ -58,6 +58,6 @@ Only OAuth/PAT credentials can upload, and only on GitHub.com/GHEC. On GHES, or 
 
 1. Record the gate at Step 14's finish as `"evidence_gate":{"status":"blocked","reason":"<what was attempted; what is missing>"}`, for example `"tried pnpm dev; checkout needs STRIPE_SECRET_KEY, which this environment lacks"`. The reason is the disclosure, so make it say what a person would need to provide.
 2. Pass `--gate-state blocked` to push-check. It returns `push: true` with a `disclose` line carrying that reason, and the report renders the same line at its top. push-check refuses the push if the report lacks the line.
-3. Report the gate as `blocked — <reason>`. In planner/builder, the planner relays it to the user.
+3. Report the gate as `blocked — <reason>`. When a planner delegated the run, it relays the line to the user.
 
-The push is not blocked, because a hard block here would stall every branch whose local testing needs credentials the agent lacks, and would push agents toward faking evidence. It used to block, but that rule never fired: the gate never ran on a fresh branch.
+The push is not blocked, because a hard block here would stall every branch whose local testing needs credentials the agent lacks, and would push agents toward faking evidence.

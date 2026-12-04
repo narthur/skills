@@ -28,7 +28,8 @@ func TestDecide(t *testing.T) {
 		push   bool
 		reason string // substring; "" asserts nothing about the text
 	}{
-		// Converged pushes with no disclosure owed, whatever the gate did.
+		// Converged with a passed or skipped gate pushes with no disclosure owed; a gate recorded
+		// blocked is covered below.
 		{"converged with a passed gate", with(ok, func(s *State) {
 			s.Convergence, s.GateState = record.Converged, "passed"
 		}), true, "converged, evidence gate ok"},
@@ -1376,8 +1377,7 @@ func noStore(t *testing.T) {
 }
 
 // A gate that could not run pushes with a disclosure carrying the recorded reason, and the
-// report must carry that line to count as landed (2026-12-04). Before, `-gate-state blocked`
-// refused outright, and the rule never fired because no-PR runs skipped the gate entirely.
+// report must carry that line to count as landed.
 func TestABlockedGatePushesWithItsDisclosure(t *testing.T) {
 	shimGh(t, "exit 1")
 	dir, _ := repo(t)
@@ -1422,5 +1422,45 @@ func TestABlockedGatePushesWithItsDisclosure(t *testing.T) {
 	}
 	if !strings.Contains(res.Reason, "a post-loop gate blocked (disclosed)") {
 		t.Errorf("reason %q does not say the gate was disclosed", res.Reason)
+	}
+}
+
+// Both gates blocked: one line each, evidence first, joined into the one disclose string, and
+// the report must carry both. The record decides, so a `passed` flag still owes the lines.
+func TestTwoBlockedGatesDiscloseBothInOrder(t *testing.T) {
+	shimGh(t, "exit 1")
+	dir, _ := repo(t)
+	store := writeStore(t,
+		`{"run_id":"blk2","phase":"plan","planned_at":"2026-01-01T00:00:00","repo":"x","agent_cap":40,"gates":{"evidence_gate":{"planned":"run"},"measurement_gate":{"planned":"run"}}}`,
+		`{"run_id":"blk2","phase":"cycle","n":1,"applied":0,"asked":0,"agents":3}`,
+		`{"run_id":"blk2","phase":"finish","outcome":"clean","executed":{"measurement_gate":{"status":"blocked","reason":"no analytics access"},"evidence_gate":{"status":"blocked","reason":"no dev env"}}}`)
+	runs, err := record.Load(store, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runs["blk2"]
+	lines := r.GateDisclosures()
+	if len(lines) != 2 || !strings.Contains(lines[0], "no dev env") || !strings.Contains(lines[1], "no analytics access") {
+		t.Fatalf("GateDisclosures = %q, want the evidence line then the measurement line", lines)
+	}
+	fp := Fingerprint(r)
+	landReport(t, "blk2", fp[:len(fp)-1])
+	for _, gs := range []string{"blocked", "passed"} {
+		if res, _ := Check(CheckParams{Store: store, RunID: "blk2", GateState: gs, Branch: "feat/x", DefaultBranch: "main", Repo: dir}); res.Push {
+			t.Errorf("gate-state %s: a report missing the second gate's line was accepted", gs)
+		}
+	}
+	landReport(t, "blk2", fp)
+	for _, gs := range []string{"blocked", "passed"} {
+		res, err := Check(CheckParams{Store: store, RunID: "blk2", GateState: gs, Branch: "feat/x", DefaultBranch: "main", Repo: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.Push {
+			t.Fatalf("gate-state %s: refused: %q", gs, res.Reason)
+		}
+		if want := lines[0] + " " + lines[1]; res.Disclose == nil || *res.Disclose != want {
+			t.Errorf("gate-state %s: disclose = %v, want %q", gs, deref(res.Disclose), want)
+		}
 	}
 }

@@ -180,15 +180,13 @@ guessed, so the default-branch guard is never skipped. A flag that is given wins
 The decision is split in two, and the split is the whole design. **"We stopped
 looking" is a disclosure**: a capped, halted or unknown run pushes and owes the
 `disclose` line, because a cap that strands commits just moves the decision back to
-a human every time. **A post-loop gate that could not run is a disclosure too** (from
-2026-12-04): a finish row recording `evidence_gate` or `measurement_gate` with status
+a human every time. **A post-loop gate that could not run is a disclosure too**: a finish row recording `evidence_gate` or `measurement_gate` with status
 `blocked` pushes, and `disclose` carries one line per such gate with its recorded reason —
 what was tried and what is missing. The report renders the same lines under its convergence
 line, and the report check requires them. `-gate-state blocked` with no such gate in the
-record still refuses, since there is nothing to disclose; a defect left at the gate's restart
-cap is a broken tree and records `--outcome blocked`. Before, a blocked gate refused outright,
-which stalled every branch whose local testing needs credentials the agent lacks, once the
-gates began running before the push. **"It is broken" is a block**: a recorded `test-failure`,
+record still refuses, since there is nothing to disclose; an evidence-gate defect left at the restart
+cap is a broken tree and records `--outcome blocked`. A hard block on a gate that could not run
+would stall every branch whose local testing needs credentials the agent lacks. **"It is broken" is a block**: a recorded `test-failure`,
 `blocked` or `abandoned` outcome, a finding skipped with no recorded dismissal, or the
 default branch. A run that ended with findings still waiting on
 the user records `asks-open`, which is unfinished, not broken. It derives `halted` when the run
@@ -213,7 +211,7 @@ The report check is the third, and it reads the artifact rather than a claim abo
 it. A push is refused until this run's rendered report is found either in a PR
 comment or in the run dir's `pending-report.md`, carrying the run's marker, the
 `## review-loop` heading, its `N cycle(s) · M agent(s)` line and any blocked-gate
-disclosure — numbers that cannot be produced without rendering from the record. Requiring the marker alone was cheaper
+disclosure. The numbers and the disclosure cannot be produced without rendering from the record. Requiring the marker alone was cheaper
 to forge (37 bytes of `printf` for a real run id) than the self-report it replaced. It is required on
 every terminal exit, converged included: the incident behind the design was a clean
 exit on a fresh branch whose summary never reached the PR.

@@ -625,7 +625,7 @@ If the user explicitly says "remember globally" or "remember for all repos", off
 
 ## Step 13: Manual-Testing Evidence Gate
 
-Runs **only after everything else passes** — a clean loop exit (auto-fix bucket empty, tests green, no unresolved high-risk findings). It is the last gate before Step 14's report/auto-push, and it runs **before the push whether or not a PR exists**. Testing needs no PR; only publishing the evidence does. On a fresh branch there is never a PR yet, because the push gate forces loop → push → PR, so a gate that waited for one never ran: TaskRatchet #1515 merged untested that way.
+Runs **only after everything else passes** — a clean loop exit (auto-fix bucket empty, tests green, no unresolved high-risk findings). It is the last gate before Step 14's report/auto-push, and it runs **before the push whether or not a PR exists**. Testing needs no PR; only publishing the evidence does. On a fresh branch there is never a PR yet, because the push gate forces loop → push → PR, so a gate that waited for one would never run.
 
 **Skip entirely** (say so in one line in the final report) only when **the diff changes no runtime functionality** — docs, comments, config, dependency bumps, CI-only changes, or pure refactors already pinned by tests. The gate is about *changed behavior*, and when in doubt, run it. A missing PR is not a reason to skip.
 
@@ -671,8 +671,9 @@ honesty rule, and the full "when NOT to auto-push" spec.
    open count as `--asks` anyway, and never let `asks-open` stand in for a broken tree, since
    `asks-open` pushes and gets stamped. (A blocked evidence or measurement gate is not an outcome. Record
    it in `--executed` as `{"status":"blocked","reason":"<what was tried; what is missing>"}` and pass
-   `--gate-state blocked` to push-check, which pushes with that reason as a disclosure. A defect still
-   open at the gates' restart cap is a broken tree: `blocked`.) With the tree sound, any question still owed to the
+   `--gate-state blocked` to push-check, which pushes with that reason as a disclosure. A defect the
+   evidence gate found, still open at its restart cap, is a broken tree: `blocked`. A measurement
+   gap at the cap is a blocked gate, not a blocked outcome.) With the tree sound, any question still owed to the
    user (interactive or not) is `asks-open`, even when the agent budget is also spent, and it derives
    `halted`, not `capped` (`unknown` if the run wrote no cycle rows); a spent budget with nothing owed is `cycle-limit`; nothing left at all is
    `clean`.
@@ -814,9 +815,8 @@ honesty rule, and the full "when NOT to auto-push" spec.
    blocked` and the gate recorded `blocked` at finish, push-check returns `push: true` and a
    `disclose` line per blocked gate, carrying its recorded reason; the report renders the same line
    at its top, and push-check refuses a report without it. `--gate-state blocked` with no gate
-   recorded blocked refuses: there is nothing to disclose. Before 2026-12-04 a blocked gate refused
-   the push, which would stall every branch whose local testing needs credentials the agent lacks,
-   now that the gates run before the push.
+   recorded blocked refuses: there is nothing to disclose. A hard block would stall every branch
+   whose local testing needs credentials the agent lacks.
 
    **A recorded `test-failure`, `blocked` or `abandoned` outcome does block**, and outranks a
    converged review: that is "the tree is broken", not "we stopped looking". `asks-open` is not
