@@ -195,7 +195,7 @@ jobs:
           # The divergences with no subtests of their own, one name each. Each is the only
           # thing asserting which side owns which answer, so none can be left to an aggregate.
           for d in TestTheDisclosureDivergenceReachesTheBody TestThePostDiagnosisDivergence \
-                   TestThePushGateFindsWhatThisPackageWrites; do
+                   TestThePushGateFindsWhatThisPackageWrites TestABlockedGateRendersAboveTheConvergenceLine; do
             grep -q -- "--- PASS: $d" report.log || {
               echo "enumerated divergence $d did not pass"; cat report.log; exit 1; }
           done
@@ -396,6 +396,8 @@ jobs:
       # because they guarded the behaviour that change reverses; seven were added for it
       # (push-blocked-*, push-fingerprint-omits-the-gate-disclosure, report-gate-disclosure-not-
       # rendered, record-gate-disclosure-reason-not-collapsed, plan-evidence-skipped-without-a-pr).
+      # Then 481 -> 482: report-gate-disclosure-below-the-banner, since a blocked gate's line now
+      # renders above the convergence line.
       - name: no catalog entry has gone missing
         run: |
           # A glob array, not `ls | wc -l`: wc counts LINES, so one filename containing a
@@ -408,7 +410,7 @@ jobs:
           # Zero is a different failure from n-1: the directory or the glob is gone, not one
           # file, and "was one deleted?" would name the wrong cause.
           [ "$n" -gt 0 ] || { echo "mutations/ has no .mut files at all"; exit 1; }
-          [ "$n" -ge 481 ] || { echo "only $n mutations, expected at least 481 — was one deleted?"; ls mutations/; exit 1; }
+          [ "$n" -ge 482 ] || { echo "only $n mutations, expected at least 482 — was one deleted?"; ls mutations/; exit 1; }
           echo "$n mutations present"
 
       # The suite passing says nothing on its own. This reintroduces each defect in

@@ -218,18 +218,20 @@ func Render(r *record.Run, runID, conv, narrative string) (string, error) {
 
 	add(marker, "", "## review-loop", "")
 
-	// Disclosure first and unabbreviated. A capped run is allowed to push BECAUSE it says
-	// so, and burying that under a table would make the push silent in practice.
+	// A post-loop gate that could not run pushed anyway, on the strength of these lines, so
+	// they lead the report rather than sit in the gate table alone, and they come BEFORE the
+	// convergence line: under "Review **converged**" a reader has already taken the run as
+	// clean before reaching the line saying something went untested. Written as
+	// record.GateDisclosures returns them, because push.Fingerprint looks for them verbatim.
+	for _, l := range r.GateDisclosures() {
+		add("> **"+l+"**", "")
+	}
+	// Then the convergence disclosure, unabbreviated. A capped run is allowed to push BECAUSE
+	// it says so, and burying that under a table would make the push silent in practice.
 	if disclose != "" {
 		add("> **"+disclose+"**", "")
 	} else {
 		add("Review **converged** — the final cycle found nothing left to apply.", "")
-	}
-	// A post-loop gate that could not run pushed anyway, on the strength of these lines, so
-	// they sit beside the convergence disclosure rather than in the gate table alone. Written
-	// as record.GateDisclosures returns them, because push.Fingerprint looks for them verbatim.
-	for _, l := range r.GateDisclosures() {
-		add("> **"+l+"**", "")
 	}
 
 	agents := r.AgentsSpent()
