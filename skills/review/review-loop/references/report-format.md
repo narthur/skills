@@ -56,8 +56,8 @@ What `--post` does with it: when a PR exists for the branch, it posts the report
 
 ```
 review-loop complete: <N> cycle(s), <M> commits, pushed: <yes|no — reason>.
-Evidence gate: <passed — existing evidence | passed — evidence captured & posted (link) | passed — evidence captured, posts with the pending report (Step 0c) | skipped — no functional changes | blocked — <what was tried; what is missing> (pushed with a disclosure)>.
-Measurement gate: <passed — plan posted (metric: <name>) | passed — plan committed, posts with the pending report (metric: <name>) | waived — <reason> | skipped — <no user-facing change | repo has no measurement capability> | blocked — <gap, or what was tried; what is missing> (pushed with a disclosure)>.
+Evidence gate: <passed — existing evidence | passed — evidence captured & posted (link) | passed — evidence captured, posts with the pending report (Step 0c) | skipped — no functional changes | blocked — <what was tried; what is missing> (pushed with a disclosure) | defect open at the restart cap — <defect> (not pushed)>.
+Measurement gate: <passed — plan posted (metric: <name>) | passed — plan committed, posts with the pending report (metric: <name>) | waived — <reason> | skipped — <no user-facing change | repo has no measurement capability> | blocked — <what was tried; what is missing> (pushed with a disclosure) | gap open at the restart cap — <gap> (not pushed)>.
 PR description: <reconciled to final change | already accurate — no edit | deferred — no PR yet (flushes via Step 0c) | skipped — not converged (agent budget spent / test failure)>.
 
 Cycle 1: <summary>

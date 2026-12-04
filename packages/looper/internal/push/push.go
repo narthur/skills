@@ -114,8 +114,8 @@ func Decide(s State) (bool, string) {
 	// whole consideration for pushing untested work, and it is rendered from the finish row.
 	if s.GateState == "blocked" && !s.GateDisclosed {
 		return false, "gate-state blocked, but no evidence_gate or measurement_gate is recorded " +
-			"as blocked, so there is nothing to disclose — a defect left at the restart cap is " +
-			"--outcome blocked; a gate that could not run needs a fresh run that records it as " +
+			"as blocked, so there is nothing to disclose — a defect or measurement gap left at the " +
+			"restart cap is --outcome blocked; a gate that could not run needs a fresh run that records it as " +
 			"{\"status\":\"blocked\",\"reason\":\"<tried; missing>\"}"
 	}
 	if s.UnresolvedSkip {

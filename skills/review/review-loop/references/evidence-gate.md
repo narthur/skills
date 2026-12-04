@@ -50,14 +50,9 @@ Only OAuth/PAT credentials can upload, and only on GitHub.com/GHEC. On GHES, or 
 **Testing finds a real issue** (broken behavior, error, regression). This is why the gate runs before the push: a bug found here is fixed while it is cheapest.
 
 1. **Stop the review immediately** — post no evidence, push nothing.
-2. Fix the issue and commit it (`fix(<scope>): <description>`).
-3. **Restart the loop from Step 4, cycle 1** — the fix is new, unreviewed code and goes through the full review before the gate runs again.
-4. Cap gate-triggered restarts at **2 per invocation**. At the cap, stop and report the unresolved issues. The tree is known broken, so finish with `--outcome blocked`, which push-check refuses: no auto-push.
+2. Clear the run's evidence: `rm -rf ~/.claude/review-loop/run/<run_id>/evidence`. Those files show the tree before the fix, and Step 0c attaches every file in that directory, so a screenshot left there would be posted as evidence for code it never ran. The gate captures fresh evidence when it runs again after the restart.
+3. Fix the issue and commit it (`fix(<scope>): <description>`).
+4. **Restart the loop from Step 4, cycle 1** — the fix is new, unreviewed code and goes through the full review before the gate runs again.
+5. Cap gate-triggered restarts at **2 per invocation**. A defect still open at the cap does not push: `references/finish.md` §3, *Blocked evidence and measurement gates*, says how to record it.
 
-**Can't test** (a required secret or service is unavailable, the dev environment won't come up) → **disclose it and let the push go ahead.** Don't fake or hand-wave evidence.
-
-1. Record the gate at Step 14's finish as `"evidence_gate":{"status":"blocked","reason":"<what was attempted; what is missing>"}`, for example `"tried pnpm dev; checkout needs STRIPE_SECRET_KEY, which this environment lacks"`. The reason is the disclosure, so make it say what a person would need to provide.
-2. Pass `--gate-state blocked` to push-check. It returns `push: true` with a `disclose` line carrying that reason, and the report renders the same line at its top. push-check refuses the push if the report lacks the line.
-3. Report the gate as `blocked — <reason>`. When a planner delegated the run, it relays the line to the user.
-
-The push is not blocked, because a hard block here would stall every branch whose local testing needs credentials the agent lacks, and would push agents toward faking evidence.
+**Can't test** (a required secret or service is unavailable, the dev environment won't come up) → don't fake or hand-wave evidence. Record the gate as blocked and let the push go ahead with a disclosure, as `references/finish.md` §3, *Blocked evidence and measurement gates*, sets out.

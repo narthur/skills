@@ -27,7 +27,7 @@ For each metric and guardrail named above, check the **code**, not your assumpti
 3. **Both arms covered** — if the change is behind a flag, rollout, or A/B split, the metric fires identically on both sides. One-armed instrumentation produces a before/after with a confound baked in.
 4. **Baseline readable now** — you can query the pre-change value today. If the metric only starts existing when this ships, there is no baseline and the experiment is already broken.
 
-Anything failing is a **gap**: instrument it before the push — see below.
+Anything failing is a **gap**, and a gap blocks the push until it is instrumented — see below.
 
 ## 13.5c: Outcome
 
@@ -61,10 +61,10 @@ Anything failing is a **gap**: instrument it before the push — see below.
 
 1. Add the missing instrumentation **in this PR** — the event, the property, the flag-aware emission, whatever 13.5b found missing. This is not scope creep: shipping the change without it forfeits the measurement permanently.
 2. Commit it (`feat(telemetry): <what it measures>` or the repo's convention).
-3. **Restart the loop from Step 4, cycle 1** — new code, unreviewed.
-4. Restarts share the Step 13 budget: **2 gate-triggered restarts per invocation across both gates.** At the cap, the gap is still open. Record the gate as blocked, as below, naming the gap.
+3. **Restart the loop from Step 4, cycle 1** — new code, unreviewed. Clear the run's `evidence/` first, as Step 13's restart does: Step 13 runs again after the restart and captures fresh evidence.
+4. Restarts share the Step 13 budget: **2 gate-triggered restarts per invocation across both gates.** A gap still open at the cap **does not push**: instrumentation added after the merge has no pre-ship baseline. `references/finish.md` §3, *Blocked evidence and measurement gates*, says how to record it.
 
-**Can't verify** (no access to the analytics store, so the baseline cannot be read; or a gap still open at the restart cap) → **disclose it and let the push go ahead**, as Step 13's *Can't test* does. Record the gate at Step 14's finish as `"measurement_gate":{"status":"blocked","reason":"<what was attempted; what is missing>"}` and pass `--gate-state blocked` to push-check. It returns `push: true` with a `disclose` line carrying that reason, and the report renders the same line at its top. Report the gate as `blocked — <reason>`.
+**Can't verify** (no access to the analytics store, so the baseline cannot be read) → record the gate as blocked and let the push go ahead with a disclosure, as `references/finish.md` §3, *Blocked evidence and measurement gates*, sets out. A gap still open at the restart cap is not this case.
 
 **Genuinely unmeasurable** → **waive it, out loud.** The waiver requires a stated reason, always visible in the report and the PR — never silent.
 

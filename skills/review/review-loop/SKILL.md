@@ -629,7 +629,7 @@ Runs **only after everything else passes** — a clean loop exit (auto-fix bucke
 
 **Skip entirely** (say so in one line in the final report) only when **the diff changes no runtime functionality** — docs, comments, config, dependency bumps, CI-only changes, or pure refactors already pinned by tests. The gate is about *changed behavior*, and when in doubt, run it. A missing PR is not a reason to skip.
 
-Otherwise the gate is active — **Read `references/evidence-gate.md`** and follow it: 13a (only when a PR exists: check it for sufficient existing evidence) → 13b (stand up the app and produce evidence yourself — playwright for UI, real requests for API/CLI — saving files to the run dir) → 13c (publish to the PR, or with no PR put the evidence in the narrative so it travels in the pending report; or on a found issue, stop, fix, and restart the loop from cycle 1, capped at 2 restarts, with a defect still open at the cap finishing as `--outcome blocked`; or, when it can't test, record the gate as blocked with what was tried and what is missing, which push-check lets through with a disclosure).
+Otherwise the gate is active — **Read `references/evidence-gate.md`** and follow it: 13a (only when a PR exists: check it for sufficient existing evidence) → 13b (stand up the app and produce evidence yourself — playwright for UI, real requests for API/CLI — saving files to the run dir) → 13c (publish to the PR, or with no PR put the evidence in the narrative so it travels in the pending report; or on a found issue, clear the run's `evidence/`, fix, and restart the loop from cycle 1, capped at 2 restarts; or, when it can't test, record the gate as blocked. What a blocked gate or a defect at the cap does to the push is in `references/finish.md` §3, *Blocked evidence and measurement gates*).
 
 ## Step 13.5: Impact Measurement Gate
 
@@ -642,7 +642,7 @@ Runs **immediately after Step 13 passes** (or is recorded blocked), on the same 
 
 A missing PR is not a reason to skip: only posting the plan to the PR waits, in the pending report.
 
-Otherwise the gate is active — **Read `references/measurement-gate.md`** and follow it: 13.5a (turn the Step 4b hypothesis into a five-line plan: effect, metric, baseline, window+threshold, guardrail) → 13.5b (verify in the code that each metric is actually emitted on the changed path, segmentable, flag-symmetric, and baseline-readable now) → 13.5c (publish the plan to the PR, or with no PR into the narrative for the pending report; **put it in a commit message so it survives in git**, and **file a Taskwarrior follow-up due at the window's end carrying the exact query**, both before the push; or on a gap, stop, instrument in this PR, and restart the loop from cycle 1 — sharing Step 13's 2-restart cap; or waive with a stated reason; or, when it can't verify, record the gate as blocked, which push-check lets through with a disclosure).
+Otherwise the gate is active — **Read `references/measurement-gate.md`** and follow it: 13.5a (turn the Step 4b hypothesis into a five-line plan: effect, metric, baseline, window+threshold, guardrail) → 13.5b (verify in the code that each metric is actually emitted on the changed path, segmentable, flag-symmetric, and baseline-readable now) → 13.5c (publish the plan to the PR, or with no PR into the narrative for the pending report; **put it in a commit message so it survives in git**, and **file a Taskwarrior follow-up due at the window's end carrying the exact query**, both before the push; or on a gap, stop, instrument in this PR, and restart the loop from cycle 1 — sharing Step 13's 2-restart cap; or waive with a stated reason; or, when it can't verify, record the gate as blocked. What a blocked gate or a gap at the cap does to the push is in `references/finish.md` §3, *Blocked evidence and measurement gates*).
 
 **A waiver is a real outcome, not a failure** — some changes genuinely can't be measured. It just has to be said out loud, with its reason, in the report and on the PR. What the gate exists to prevent is the silent version.
 
@@ -669,11 +669,9 @@ honesty rule, and the full "when NOT to auto-push" spec.
    **Pick the outcome by what stopped the run, broken tree first.** A Step 9 failure is
    `test-failure`, and a tree you know is broken is `blocked`, even with asks still open: pass the
    open count as `--asks` anyway, and never let `asks-open` stand in for a broken tree, since
-   `asks-open` pushes and gets stamped. (A blocked evidence or measurement gate is not an outcome. Record
-   it in `--executed` as `{"status":"blocked","reason":"<what was tried; what is missing>"}` and pass
-   `--gate-state blocked` to push-check, which pushes with that reason as a disclosure. A defect the
-   evidence gate found, still open at its restart cap, is a broken tree: `blocked`. A measurement
-   gap at the cap is a blocked gate, not a blocked outcome.) With the tree sound, any question still owed to the
+   `asks-open` pushes and gets stamped. (A gate that could not run is a gate status, not an outcome; a
+   defect or measurement gap still open at the restart cap is the outcome `blocked`. Both are set out
+   in `references/finish.md` §3, *Blocked evidence and measurement gates*.) With the tree sound, any question still owed to the
    user (interactive or not) is `asks-open`, even when the agent budget is also spent, and it derives
    `halted`, not `capped` (`unknown` if the run wrote no cycle rows); a spent budget with nothing owed is `cycle-limit`; nothing left at all is
    `clean`.
@@ -709,8 +707,7 @@ honesty rule, and the full "when NOT to auto-push" spec.
    nothing to act on (no PR exists to post the report to, the repo has no telemetry); use `skipped` when you chose not to
    run one that could have run. A missing PR is not "nothing to act on" for the evidence or
    measurement gate: both run before the push regardless (Steps 13 and 13.5). Use `blocked` for one of
-   those two that could not run, with what was tried and what is missing as the reason; it pushes
-   with a disclosure (step 2) and, like `skipped`, makes the tier `partial`. Every status but `done` needs a reason. `partial` is the tier when any planned agent
+   those two that could not run, as `references/finish.md` §3, *Blocked evidence and measurement gates*, sets out. Every status but `done` needs a reason. `partial` is the tier when any planned agent
    failed or any planned gate went unexecuted. `looper record finish` derives that rather than accepting your
    claim, and it has to, because nothing downstream enforces it: the push gate never reads the tier
    and the PR label is keyed on `convergence`. The tier reaches the PR comment body and
@@ -811,12 +808,8 @@ honesty rule, and the full "when NOT to auto-push" spec.
    the PR summary must say, verbatim, about how far the review got. Omitting it turns a disclosed
    push into a silent one, which is worse than the stall it replaced.
 
-   **A blocked evidence or measurement gate does not block the push either.** With `--gate-state
-   blocked` and the gate recorded `blocked` at finish, push-check returns `push: true` and a
-   `disclose` line per blocked gate, carrying its recorded reason; the report renders the same line
-   at its top, and push-check refuses a report without it. `--gate-state blocked` with no gate
-   recorded blocked refuses: there is nothing to disclose. A hard block would stall every branch
-   whose local testing needs credentials the agent lacks.
+   **An evidence or measurement gate that could not run does not block the push either**; one
+   still failing at its restart cap does. The rule is in `references/finish.md` §3, *Blocked evidence and measurement gates*.
 
    **A recorded `test-failure`, `blocked` or `abandoned` outcome does block**, and outranks a
    converged review: that is "the tree is broken", not "we stopped looking". `asks-open` is not

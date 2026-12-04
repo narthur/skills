@@ -180,13 +180,12 @@ guessed, so the default-branch guard is never skipped. A flag that is given wins
 The decision is split in two, and the split is the whole design. **"We stopped
 looking" is a disclosure**: a capped, halted or unknown run pushes and owes the
 `disclose` line, because a cap that strands commits just moves the decision back to
-a human every time. **A post-loop gate that could not run is a disclosure too**: a finish row recording `evidence_gate` or `measurement_gate` with status
-`blocked` pushes, and `disclose` carries one line per such gate with its recorded reason —
-what was tried and what is missing. The report renders the same lines under its convergence
-line, and the report check requires them. `-gate-state blocked` with no such gate in the
-record still refuses, since there is nothing to disclose; an evidence-gate defect left at the restart
-cap is a broken tree and records `--outcome blocked`. A hard block on a gate that could not run
-would stall every branch whose local testing needs credentials the agent lacks. **"It is broken" is a block**: a recorded `test-failure`,
+a human every time. **A post-loop gate that could not run is a disclosure too**: a finish row recording
+`evidence_gate` or `measurement_gate` with status `blocked` pushes, and `disclose` carries one
+line per such gate with its recorded reason. The report renders the same lines above its
+convergence line, and the report check requires them. When a gate is recorded `blocked`, and when
+it must not be, is stated once, in review-loop's `references/finish.md` §3, *Blocked evidence and
+measurement gates*. **"It is broken" is a block**: a recorded `test-failure`,
 `blocked` or `abandoned` outcome, a finding skipped with no recorded dismissal, or the
 default branch. A run that ended with findings still waiting on
 the user records `asks-open`, which is unfinished, not broken. It derives `halted` when the run

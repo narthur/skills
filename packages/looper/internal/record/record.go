@@ -1143,8 +1143,11 @@ func (r *Run) Disclosure() (string, error) {
 // service the local test needs is missing, or the dev environment will not come up. It
 // DISCLOSES rather than blocking the push. These gates run before the push, so a hard block
 // would stall every branch whose testing needs credentials the agent lacks, and would push
-// agents toward faking evidence. A gate that found a real defect and hit its restart cap is
-// not this: that tree is known broken, and the run records `--outcome blocked`.
+// agents toward faking evidence. A gate still failing at its restart cap is not this: an
+// evidence defect means the tree is known broken, and a measurement gap means the change would
+// ship with no pre-ship baseline, which instrumentation added after the merge cannot recover.
+// Both record `--outcome blocked`, which push-check refuses. This status cannot tell those
+// cases apart from "could not run", so the docs keep them out of it (references/finish.md).
 const GateBlocked = "blocked"
 
 // DisclosedGates are the gates whose GateBlocked status owes a disclosure, with the name the
