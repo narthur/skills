@@ -64,11 +64,11 @@ Anything failing is a **gap**, and a gap blocks the push until it is instrumente
 3. **Restart the loop from Step 4, cycle 1** — new code, unreviewed. Clear the run's `evidence/` first, as Step 13's restart does: Step 13 runs again after the restart and captures fresh evidence.
 4. Restarts share the Step 13 budget: **2 gate-triggered restarts per invocation across both gates.** A gap still open at the cap **does not push**: instrumentation added after the merge has no pre-ship baseline. `references/finish.md` §3, *Blocked evidence and measurement gates*, says how to record it.
 
-**Can't verify** (no access to the analytics store, so the baseline cannot be read) → record the gate as blocked and let the push go ahead with a disclosure, as `references/finish.md` §3, *Blocked evidence and measurement gates*, sets out. A gap still open at the restart cap is not this case.
+**Can't verify** (no access to the analytics store that holds the baseline) → record the gate as blocked and let the push go ahead with a disclosure, as `references/finish.md` §3, *Blocked evidence and measurement gates*, sets out. A gap still open at the restart cap is not this case.
 
 **Genuinely unmeasurable** → **waive it, out loud.** The waiver requires a stated reason, always visible in the report and the PR — never silent.
 
 - Legitimate: no user-visible surface (internal tooling with a handful of users); traffic too low for any effect to separate from noise inside a useful window; the measurement would cost more than the change is worth; the effect is definitionally unobservable (a fix for a failure mode that has never fired).
-- Not legitimate: "we'll add analytics later", "hard to measure", "obviously an improvement". Those are 13.5b gaps wearing a disguise — instrument them.
+- Not legitimate: "we'll add analytics later", "hard to measure", "obviously an improvement", and a gap still open at the restart cap. Those are 13.5b gaps wearing a disguise — instrument them.
 
 A waiver passes the gate and reports as `waived — <reason>`.

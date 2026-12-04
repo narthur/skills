@@ -175,14 +175,19 @@ This is the one statement of the rule. SKILL.md, the looper README, `evidence-ga
   Report the gate as `blocked — <reason>`; when a planner delegated the run, it relays the line to
   the user. Why it pushes: these gates run before the push, so a hard block would stall every
   branch whose local testing needs credentials the agent lacks, and would push agents toward
-  faking evidence.
+  faking evidence. A baseline the agent cannot read because it lacks access to a store that
+  holds it is this case. A baseline that does not exist yet, because the metric only starts
+  when this change ships, is a gap (the next bullet), whatever access the agent has.
 - **Still failing at the restart cap: `--outcome blocked`, no push.** Gate-triggered restarts are
   capped at 2 per invocation, shared by both gates. An evidence defect still open at the cap
   means the tree is known broken. A measurement gap still open at the cap means the change would
   ship with no pre-ship baseline, and instrumentation added after the merge cannot recover one.
   Both finish with `--outcome blocked`, which push-check refuses. The gate ran, so record it
   `done` with the open defect or gap as its reason, never as a `blocked` gate: push-check cannot
-  tell that status apart from "could not run", and would push.
+  tell that status apart from "could not run", and would push. A gap open at the cap is not
+  waived instead: a waiver is for a change that cannot be measured, not one left uninstrumented.
+  `--outcome blocked` refuses the push even when another gate is recorded `blocked` in the same
+  run.
 - **`--gate-state blocked` with no gate recorded `blocked`** refuses: there is nothing to
   disclose.
 - **A *waived* measurement gate** is neither. It pushes, with its waiver in the report.
