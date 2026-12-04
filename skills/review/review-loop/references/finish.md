@@ -184,8 +184,8 @@ This is the one statement of the rule. SKILL.md, the looper README, `evidence-ga
   ship with no pre-ship baseline, and instrumentation added after the merge cannot recover one.
   Both finish with `--outcome blocked`, which push-check refuses. The gate ran, so record it
   `done` with the open defect or gap as its reason, never as a `blocked` gate: push-check cannot
-  tell that status apart from "could not run", and would push. A gap open at the cap is not
-  waived instead: a waiver is for a change that cannot be measured, not one left uninstrumented.
+  tell that status apart from "could not run", and would push. A gap open at the cap cannot be
+  waived: a waiver is for a change that cannot be measured, not one left uninstrumented.
   `--outcome blocked` refuses the push even when another gate is recorded `blocked` in the same
   run.
 - **`--gate-state blocked` with no gate recorded `blocked`** refuses: there is nothing to

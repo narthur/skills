@@ -69,6 +69,8 @@ Anything failing is a **gap**, and a gap blocks the push until it is instrumente
 **Genuinely unmeasurable** → **waive it, out loud.** The waiver requires a stated reason, always visible in the report and the PR — never silent.
 
 - Legitimate: no user-visible surface (internal tooling with a handful of users); traffic too low for any effect to separate from noise inside a useful window; the measurement would cost more than the change is worth; the effect is definitionally unobservable (a fix for a failure mode that has never fired).
-- Not legitimate: "we'll add analytics later", "hard to measure", "obviously an improvement", and a gap still open at the restart cap. Those are 13.5b gaps wearing a disguise — instrument them.
+- Not legitimate: "we'll add analytics later", "hard to measure", "obviously an improvement". Those are 13.5b gaps wearing a disguise — instrument them.
+
+A gap still open at the restart cap is not waived either: `references/finish.md` §3, *Blocked evidence and measurement gates*, says how to record it.
 
 A waiver passes the gate and reports as `waived — <reason>`.
