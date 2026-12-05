@@ -1417,8 +1417,8 @@ func TestABlockedGatePushesWithItsDisclosure(t *testing.T) {
 	if !res.Push {
 		t.Fatalf("a recorded blocked gate refused the push: %q", res.Reason)
 	}
-	if res.Disclose == nil || *res.Disclose != lines[0] {
-		t.Errorf("disclose = %v, want the gate's line %q", deref(res.Disclose), lines[0])
+	if res.Disclose == nil || *res.Disclose != lines[0]+"." {
+		t.Errorf("disclose = %v, want the gate's line %q, full-stopped", deref(res.Disclose), lines[0])
 	}
 	if !strings.Contains(res.Reason, "a post-loop gate blocked (disclosed)") {
 		t.Errorf("reason %q does not say the gate was disclosed", res.Reason)
@@ -1459,8 +1459,44 @@ func TestTwoBlockedGatesDiscloseBothInOrder(t *testing.T) {
 		if !res.Push {
 			t.Fatalf("gate-state %s: refused: %q", gs, res.Reason)
 		}
-		if want := lines[0] + " " + lines[1]; res.Disclose == nil || *res.Disclose != want {
+		if want := lines[0] + ". " + lines[1] + "."; res.Disclose == nil || *res.Disclose != want {
 			t.Errorf("gate-state %s: disclose = %v, want %q", gs, deref(res.Disclose), want)
 		}
+	}
+}
+
+// On an unconverged run every gate line leads, each ended as a sentence, and the convergence
+// disclosure follows. A reason that already ends a sentence gets no second stop. Without the
+// stop the last reason runs into "Review CAPPED", and the PR summary repeats that verbatim.
+func TestGateLinesLeadTheConvergenceLineAsSentences(t *testing.T) {
+	shimGh(t, "exit 1")
+	dir, _ := repo(t)
+	store := writeStore(t,
+		`{"run_id":"blk3","phase":"plan","planned_at":"2026-01-01T00:00:00","repo":"x","agent_cap":8,"gates":{"evidence_gate":{"planned":"run"},"measurement_gate":{"planned":"run"}}}`,
+		`{"run_id":"blk3","phase":"cycle","n":1,"applied":3,"agents":9}`,
+		`{"run_id":"blk3","phase":"finish","outcome":"cycle-limit","executed":{"evidence_gate":{"status":"blocked","reason":"no dev env"},"measurement_gate":{"status":"blocked","reason":"no analytics access."}}}`)
+	runs, err := record.Load(store, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runs["blk3"]
+	lines := r.GateDisclosures()
+	conv, err := r.Disclosure()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 2 || !strings.HasPrefix(conv, "Review CAPPED") {
+		t.Fatalf("fixture: GateDisclosures = %q, Disclosure = %q", lines, conv)
+	}
+	landReport(t, "blk3", Fingerprint(r))
+	res, err := Check(CheckParams{Store: store, RunID: "blk3", GateState: "blocked", Branch: "feat/x", DefaultBranch: "main", Repo: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Push {
+		t.Fatalf("refused: %q", res.Reason)
+	}
+	if want := lines[0] + ". " + lines[1] + " " + conv; res.Disclose == nil || *res.Disclose != want {
+		t.Errorf("disclose not gate sentences then the convergence line:\n got %q\nwant %q", deref(res.Disclose), want)
 	}
 }

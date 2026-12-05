@@ -400,6 +400,8 @@ jobs:
       # renders above the convergence line.
       # Then 482 -> 483: push-disclose-gate-lines-after-the-convergence-line, since push-check's
       # disclose string now puts the blocked-gate lines first too.
+      # Then 483 -> 484: push-disclose-gate-line-runs-into-the-next, since each gate line in that
+      # string now ends as a sentence before the next line follows it.
       - name: no catalog entry has gone missing
         run: |
           # A glob array, not `ls | wc -l`: wc counts LINES, so one filename containing a
@@ -412,7 +414,7 @@ jobs:
           # Zero is a different failure from n-1: the directory or the glob is gone, not one
           # file, and "was one deleted?" would name the wrong cause.
           [ "$n" -gt 0 ] || { echo "mutations/ has no .mut files at all"; exit 1; }
-          [ "$n" -ge 483 ] || { echo "only $n mutations, expected at least 483 — was one deleted?"; ls mutations/; exit 1; }
+          [ "$n" -ge 484 ] || { echo "only $n mutations, expected at least 484 — was one deleted?"; ls mutations/; exit 1; }
           echo "$n mutations present"
 
       # The suite passing says nothing on its own. This reintroduces each defect in

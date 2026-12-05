@@ -590,10 +590,25 @@ func Check(p CheckParams) (Result, error) {
 	// One line: each blocked gate's disclosure first, then the convergence one. The same order
 	// the report renders them in, and for the same reason: a gate line is the condition the push
 	// was made on, and the PR summary repeats this string verbatim.
-	if joined := strings.TrimSpace(strings.Join(append(append([]string{}, gateLines...), disclose), " ")); joined != "" {
+	parts := make([]string, 0, len(gateLines)+1)
+	for _, l := range gateLines {
+		parts = append(parts, sentence(l))
+	}
+	if joined := strings.TrimSpace(strings.Join(append(parts, disclose), " ")); joined != "" {
 		res.Disclose = &joined
 	}
 	return res, nil
+}
+
+// sentence ends a gate line with a full stop unless its recorded reason already ends a
+// sentence. A gate line ends in free text, and in the one-line disclose the next line
+// follows it after a space: unterminated, "no analytics key in this sandbox Review CAPPED
+// at …" reads as one sentence. The report renders each line on its own and needs no stop.
+func sentence(l string) string {
+	if strings.HasSuffix(l, ".") || strings.HasSuffix(l, "!") || strings.HasSuffix(l, "?") {
+		return l
+	}
+	return l + "."
 }
 
 // Encode renders the result as the subcommand prints it. HTML escaping off, because

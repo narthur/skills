@@ -1,0 +1,8 @@
+target: internal/push/push.go
+verify: go test ./internal/push/ -count=1 -run 'TestGateLinesLeadTheConvergenceLineAsSentences'
+expect: disclose not gate sentences then the convergence line
+why:    a gate line ends in its free-text reason, and in the one-line disclose the next line follows after a space. Unterminated, the reason runs into "Review CAPPED …" in a PR summary that repeats the string verbatim.
+--- old
+		parts = append(parts, sentence(l))
+--- new
+		parts = append(parts, l)
