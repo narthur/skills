@@ -1,6 +1,6 @@
 target: internal/push/push.go
 verify: go test ./internal/push/ -count=1 -run 'TestParityWithPushCheck/a_blocked_gate_on_a_capped_run'
-expect: the convergence disclosure leads the disclose string
+expect: a blocked gate on a capped run: disclose
 why:    the PR summary repeats `disclose` verbatim, so it has to lead with the blocked-gate line as the report does. A summary that opens on "Review CAPPED" buries the condition the push was made on.
 --- old
 	if joined := strings.TrimSpace(strings.Join(append(append([]string{}, gateLines...), disclose), " ")); joined != "" {
