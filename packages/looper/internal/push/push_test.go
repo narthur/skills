@@ -1467,7 +1467,8 @@ func TestTwoBlockedGatesDiscloseBothInOrder(t *testing.T) {
 
 // On an unconverged run every gate line leads, each ended as a sentence, and the convergence
 // disclosure follows. A reason that already ends a sentence gets no second stop. Without the
-// stop the last reason runs into "Review CAPPED", and the PR summary repeats that verbatim.
+// stop "no dev env" runs into the next gate line, as a last unterminated reason would run into
+// "Review CAPPED", and the PR summary repeats that verbatim.
 func TestGateLinesLeadTheConvergenceLineAsSentences(t *testing.T) {
 	shimGh(t, "exit 1")
 	dir, _ := repo(t)
@@ -1498,5 +1499,20 @@ func TestGateLinesLeadTheConvergenceLineAsSentences(t *testing.T) {
 	}
 	if want := lines[0] + ". " + lines[1] + " " + conv; res.Disclose == nil || *res.Disclose != want {
 		t.Errorf("disclose not gate sentences then the convergence line:\n got %q\nwant %q", deref(res.Disclose), want)
+	}
+}
+
+// A reason already ending in any sentence terminator keeps it; only an unterminated one gains a
+// stop. The capped-run test above covers "." and the bare case; this one pins "!" and "?".
+func TestSentenceKeepsAnExistingTerminator(t *testing.T) {
+	for in, want := range map[string]string{
+		"no dev env":         "no dev env.",
+		"no dev env.":        "no dev env.",
+		"Stripe is down!":    "Stripe is down!",
+		"is the key needed?": "is the key needed?",
+	} {
+		if got := sentence(in); got != want {
+			t.Errorf("sentence(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
