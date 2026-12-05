@@ -50,7 +50,7 @@ Only OAuth/PAT credentials can upload, and only on GitHub.com/GHEC. On GHES, or 
 **Testing finds a real issue** (broken behavior, error, regression). This is why the gate runs before the push: a bug found here is fixed while it is cheapest.
 
 1. **Stop the review immediately** — post no evidence, push nothing.
-2. Clear the run's evidence: `rm -rf ~/.claude/review-loop/run/<run_id>/evidence`. Those files show the tree before the fix, and Step 0c attaches every file in that directory, so a screenshot left there would be posted as evidence for code it never ran. The gate captures fresh evidence when it runs again after the restart.
+2. Clear the run's evidence: `rm -rf ~/.claude/review-loop/run/<run_id>/evidence`. Those files show the tree before the fix, and Step 0c attaches every file in that directory, so a screenshot left there would be posted as evidence for code it never ran. Delete the `## Manual testing evidence` section from `<run dir>/narrative.md` too, since it cites the files just removed. The gate captures fresh evidence, and writes the section afresh, when it runs again after the restart.
 3. Fix the issue and commit it (`fix(<scope>): <description>`).
 4. **Restart the loop from Step 4, cycle 1** — the fix is new, unreviewed code and goes through the full review before the gate runs again.
 5. Cap gate-triggered restarts at **2 per invocation**. A defect still open at the cap does not push: `references/finish.md` §3, *Blocked evidence and measurement gates*, says how to record it.

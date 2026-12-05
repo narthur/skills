@@ -61,7 +61,7 @@ Anything failing is a **gap**, and a gap blocks the push until it is instrumente
 
 1. Add the missing instrumentation **in this PR** — the event, the property, the flag-aware emission, whatever 13.5b found missing. This is not scope creep: shipping the change without it forfeits the measurement permanently.
 2. Commit it (`feat(telemetry): <what it measures>` or the repo's convention).
-3. **Restart the loop from Step 4, cycle 1** — new code, unreviewed. Clear the run's `evidence/` first, as Step 13's restart does: Step 13 runs again after the restart and captures fresh evidence.
+3. **Restart the loop from Step 4, cycle 1** — new code, unreviewed. Clear the run's evidence first, `evidence/` and the narrative's `## Manual testing evidence` section, as Step 13's restart does: Step 13 runs again after the restart and captures fresh evidence.
 4. Restarts share the Step 13 budget: **2 gate-triggered restarts per invocation across both gates.** A gap still open at the cap **does not push**: instrumentation added after the merge has no pre-ship baseline. `references/finish.md` §3, *Blocked evidence and measurement gates*, says how to record it.
 
 **Can't verify** (no access to the analytics store that holds the baseline) → record the gate as blocked and let the push go ahead with a disclosure, as `references/finish.md` §3, *Blocked evidence and measurement gates*, sets out. A gap still open at the restart cap is not this case.
