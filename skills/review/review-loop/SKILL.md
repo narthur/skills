@@ -197,7 +197,8 @@ knows it was considered rather than forgotten.
 
 **To resolve a deferral** (a run fixed the deferred defect), do not delete the entry: the fix is
 on this branch only, and the store is shared with every other branch. Add a line under the entry
-naming the commit that fixed it, on its own line (it may also be a list item, `- RESOLVED @ …`):
+naming the commit that fixed it, on its own line (a leading dash and one space, as in
+`- RESOLVED @ …`, is allowed):
 
 ```
   RESOLVED @ <sha> (run <run_id>)

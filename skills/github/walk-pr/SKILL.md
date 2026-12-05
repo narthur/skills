@@ -228,9 +228,8 @@ After the user correctly explains a hunk (or skips it), always ask:
 Any feedback for the PR author? (or 'n' for none)
 ```
 
-- If they answer `n`, `no`, `none` or another clear no: note no feedback, show progress line, advance to next hunk.
-- If they type `done`: end the review loop and go to Step 6, as at the understanding prompt.
-- If they type `quit`, `exit` or `stop`: go to Step 6, as in Tips.
+- If they type `done`, `quit`, `exit` or `stop`: end the review loop and go to Step 6, as at the understanding prompt and in Tips.
+- If they answer `n`, `no` or `none`: note no feedback, show progress line, advance to next hunk.
 - If they ask you a question about the hunk ("what does X do?"): answer it, then ask the feedback prompt again. A question meant for the author ("why is this removed?", "should this have a test?") is feedback: save it.
 - If they type feedback: save it attached to this hunk, then show progress line and advance.
 - Feedback is freeform — accept any text. Don't evaluate or suggest changes to it.
