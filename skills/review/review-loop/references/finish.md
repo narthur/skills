@@ -144,7 +144,7 @@ It checks the git facts itself — is this the default branch, is an upstream co
 `{push, reason, convergence, disclose}`. **Push only when `push` is true.**
 
 `disclose` is non-null whenever the loop did not converge or a gate was recorded blocked; it joins
-every owed line into one string. **Put it in the PR summary verbatim.**
+every owed line into one string, blocked-gate lines first, in the order the report renders them. **Put it in the PR summary verbatim.**
 A capped run is allowed to push precisely because it says so; a capped run that pushes silently is
 worse than one that stalls.
 

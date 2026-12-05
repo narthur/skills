@@ -587,8 +587,10 @@ func Check(p CheckParams) (Result, error) {
 		Unfinished:     unfinished,
 	})
 	res := Result{Push: push, Reason: reason, Convergence: conv}
-	// One line: the convergence disclosure first, then each blocked gate's.
-	if joined := strings.TrimSpace(strings.Join(append([]string{disclose}, gateLines...), " ")); joined != "" {
+	// One line: each blocked gate's disclosure first, then the convergence one. The same order
+	// the report renders them in, and for the same reason: a gate line is the condition the push
+	// was made on, and the PR summary repeats this string verbatim.
+	if joined := strings.TrimSpace(strings.Join(append(append([]string{}, gateLines...), disclose), " ")); joined != "" {
 		res.Disclose = &joined
 	}
 	return res, nil
