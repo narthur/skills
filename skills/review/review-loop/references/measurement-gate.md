@@ -41,15 +41,19 @@ Anything failing is a **gap**, and a gap blocks the push until it is instrumente
 
    - If 13.5b required a telemetry commit, put the five lines in **that commit's body**.
    - Otherwise make one empty commit:
+
      ```bash
      git commit --allow-empty -m "docs(impact): measurement plan" -m "$PLAN"
      ```
+
    - ⚠️ **If the repo is set to `PR_BODY` instead, the description already reaches the commit — skip the extra commit rather than duplicating it.** Check with `gh api repos/{owner}/{repo} --jq .squash_merge_commit_message`.
 
 3. ⭐⭐ **SCHEDULE THE READ, OR THE WINDOW IS DECORATION.** A threshold nobody returns to is worth nothing: the numbers exist during the window and are gone afterwards, which is the single most common way impact evidence is lost. **Before passing the gate, file the follow-up:**
+
    ```bash
    task add due:<window end> project:impact "read impact metric for <repo>#<pr>, then comment the result on the PR: <the exact query>"
    ```
+
    With no PR yet, name the branch instead of `#<pr>` (`<repo> branch <branch>`): the PR number does not exist when the task is filed.
    **Put the literal query in the task, not a description of it** — future-you must be able to run it without reconstructing anything. If Taskwarrior isn't available in the environment, write the same line into the PR as a checklist item, or with no PR yet into the narrative's `## Impact measurement` section, and say in the report that the read is unscheduled.
 

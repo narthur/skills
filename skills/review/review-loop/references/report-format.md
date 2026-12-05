@@ -5,12 +5,14 @@
 On a clean loop exit, if a PR exists, make the PR description **accurate and complete** for the now-final reviewed change. This is the counterpart to Step 4b: 4b captured *intended goals* for review and deliberately left the description alone; this runs *after* review converges, so describing what the change actually does is correct rather than contaminating, and it's the moment to leave the PR merge-ready.
 
 **When it runs — only when the change is done (converged):**
+
 - **Clean exit** (loop converged): reconcile. This is the only state where "accurate and complete" is meaningful and stable.
 - **Cycle limit reached**: **skip.** The loop didn't converge — open findings still need addressing, and fixing them will change the code, so a description written now goes stale immediately and would document known-open defects as "what the change does." It's reconciled on the eventual clean re-run instead. (Mirrors the auto-push and evidence-gate gates, which likewise hold off until the change is done.)
 - **Test failure short-circuit**: skip — the tree is knowingly broken.
 - **No PR** (local branch): skip; nothing to reconcile.
 
 Then:
+
 - Compare the current description against the final diff. Update it to state the purpose, the actual behavior (including notable edge cases and any decisions the review surfaced or resolved), and — if the repo's PRs use one — the test plan.
 - **Preserve author intent and structure**: fill gaps and correct drift, don't rewrite wholesale, and never delete a human's rationale.
 - Edit in place with `gh pr edit <n> --body …` — a low-risk update to your own PR.
@@ -117,7 +119,6 @@ Remaining <50 findings (low confidence, not surfaced):
 - <count only, not detail>
 ```
 
-
 ## Backfilling a deferred report (Step 0c)
 
 The deferred file ends with an HTML comment naming the `review:<convergence>` label still owed: with
@@ -219,4 +220,3 @@ or its description was not reconciled.
    never ran, run it now against the pushed branch, with the PR existing, and post its result.
 3. Delete the pending file, but only once the post (or, for a file whose marker had already landed, nothing) and every label command in step 1 succeeded. If any failed, keep it: the next Step 0c retries, and the landed marker then skips the repost.
 4. This branch's file only: if HEAD still equals the reviewed sha the deferral was recorded at (nothing changed since), this backfill **was** the reason to run — report what you posted and exit without re-reviewing. Otherwise continue into the loop normally to review the new commits.
-

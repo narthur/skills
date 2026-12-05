@@ -144,6 +144,10 @@ render_diff() {
     esac
   done
   (( ${#code[@]} > 0 )) || return 1
+  # Drop ESC bytes from the code: bat re-applies a colour escape found in its
+  # input before every later token, so one "\033[31m" in a source line would
+  # turn the rest of the hunk red. The escape's text stays visible.
+  code=("${code[@]//$'\033'/}")
   local out
   # The trailing 'x' keeps blank last lines, which $(...) would strip.
   out=$(printf '%s\n' "${code[@]}" | "$bat" --color=always --paging=never --style=plain "--language=$syntax" 2>/dev/null && printf x) || return 1

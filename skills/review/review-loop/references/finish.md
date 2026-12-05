@@ -3,7 +3,6 @@
 Read this at Step 14. SKILL.md carries the five-step order and the script invocations; this file
 carries the rules behind them.
 
-
 ## 0. Close the run record
 
 Runs on **every** terminal exit — clean, cycle-limit, asks-open, test-failure, or blocked — not just a clean one. `looper plan` wrote the planned half at Step 0b; this writes the executed half. A plan with no finish is a visibly abandoned run, which is the whole point: before this existed, a dropped gate was indistinguishable from never having invoked the skill.
@@ -40,6 +39,7 @@ A run that finished `asks-open` is closed; a finish is final, so the answers do 
 - **Skip** → write a learnings Dismissed entry with the user's reason (`references/learnings-format.md`), so the next run does not raise it again. Nothing changed in the tree, so no new review is owed when that tip was stamped: it already passes the pre-push gate.
 
 When push-check refused the `asks-open` run (a reason in §3 other than its outcome), its tip is unstamped: resolve that refusal first, and expect the next run to measure from the last stamp, or from the base branch when there is none.
+
 - **Defer** → append a DEFERRED entry to the deferred ledger (SKILL.md Step 2a), with its grounding.
 
 The PR keeps the `asks-open` run's `review:halted` label and disclosure. Re-deriving them from the answers is looper #37; until then the answers live in the learnings, the ledger, or the follow-up run's report.
