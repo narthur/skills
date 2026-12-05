@@ -5,12 +5,14 @@
 On a clean loop exit, if a PR exists, make the PR description **accurate and complete** for the now-final reviewed change. This is the counterpart to Step 4b: 4b captured *intended goals* for review and deliberately left the description alone; this runs *after* review converges, so describing what the change actually does is correct rather than contaminating, and it's the moment to leave the PR merge-ready.
 
 **When it runs — only when the change is done (converged):**
+
 - **Clean exit** (loop converged): reconcile. This is the only state where "accurate and complete" is meaningful and stable.
 - **Cycle limit reached**: **skip.** The loop didn't converge — open findings still need addressing, and fixing them will change the code, so a description written now goes stale immediately and would document known-open defects as "what the change does." It's reconciled on the eventual clean re-run instead. (Mirrors the auto-push and evidence-gate gates, which likewise hold off until the change is done.)
 - **Test failure short-circuit**: skip — the tree is knowingly broken.
 - **No PR** (local branch): skip; nothing to reconcile.
 
 Then:
+
 - Compare the current description against the final diff. Update it to state the purpose, the actual behavior (including notable edge cases and any decisions the review surfaced or resolved), and — if the repo's PRs use one — the test plan.
 - **Preserve author intent and structure**: fill gaps and correct drift, don't rewrite wholesale, and never delete a human's rationale.
 - Edit in place with `gh pr edit <n> --body …` — a low-risk update to your own PR.
@@ -46,7 +48,7 @@ report assembled from memory is the failure this command exists to prevent.
 
 What `--post` does with it: when a PR exists for the branch, it posts the report as a PR comment, on any terminal exit (clean, cycle-limit, asks-open or test-failure), and that includes fast-path and fast-path re-entry runs (Step 3b). It also keeps a local copy.
 
-**No PR yet: defer, don't skip.** A fresh branch is pushed *after* the loop runs (the gate forces that order), so "no PR" is the normal first-branch case. `looper pr-report --post` then writes the pending file itself, at `~/.claude/review-loop/run/<run_id>/pending-report.md`. Never write that file by hand: push-check reads it as proof that the report landed. Two things flush it, and both run Step 0c's procedure (post the report, run the evidence gate, reconcile the description):
+**No PR yet: defer, don't skip.** A fresh branch is pushed *after* the loop runs (the gate forces that order), so "no PR" is the normal first-branch case. `looper pr-report --post` then writes the pending file itself, at `~/.claude/review-loop/run/<run_id>/pending-report.md`. Never write that file by hand: push-check reads it as proof that the report landed. The evidence and measurement gates have already run by then (Steps 13 and 13.5 run before the push, PR or not), so the file carries their evidence and plan in its narrative, and the screenshots sit beside it in the run dir's `evidence/`. Two things flush it, and both run Step 0c's procedure (post the report with its attachments, reconcile the description):
 
 (a) If you create the PR **later in this same session**, flush it immediately.
 
@@ -56,8 +58,8 @@ What `--post` does with it: when a PR exists for the branch, it posts the report
 
 ```
 review-loop complete: <N> cycle(s), <M> commits, pushed: <yes|no — reason>.
-Evidence gate: <passed — existing evidence | passed — evidence captured & posted (link) | deferred — no PR yet (flushes via Step 0c) | skipped — no functional changes | blocked — <reason>>.
-Measurement gate: <passed — plan posted (metric: <name>) | waived — <reason> | deferred — no PR yet (flushes via Step 0c) | skipped — <no user-facing change | repo has no measurement capability> | blocked — <gap>>.
+Evidence gate: <passed — existing evidence | passed — evidence captured & posted (link) | passed — evidence captured, posts with the pending report (Step 0c) | skipped — no functional changes | blocked — <what was tried; what is missing> (pushed with a disclosure) | defect open at the restart cap — <defect> (not pushed)>.
+Measurement gate: <passed — plan posted (metric: <name>) | passed — plan committed, posts with the pending report (metric: <name>) | waived — <reason> | skipped — <no user-facing change | repo has no measurement capability> | blocked — <what was tried; what is missing> (pushed with a disclosure) | gap open at the restart cap — <gap> (not pushed)>.
 PR description: <reconciled to final change | already accurate — no edit | deferred — no PR yet (flushes via Step 0c) | skipped — not converged (agent budget spent / test failure)>.
 
 Cycle 1: <summary>
@@ -117,7 +119,6 @@ Remaining <50 findings (low confidence, not surfaced):
 - <count only, not detail>
 ```
 
-
 ## Backfilling a deferred report (Step 0c)
 
 The deferred file ends with an HTML comment naming the `review:<convergence>` label still owed: with
@@ -138,12 +139,23 @@ leave it in place, continue the run, and list it in the report.)
 Run each `gh` below as its own command, with nothing chained, piped or redirected onto it: `gh`
 is excluded from the sandbox only when it runs alone, and inside the sandbox its TLS fails.
 
-**A file from another branch gets steps 1 and 3 only.** Its evidence gate, measurement gate and
-description reconcile belong to that branch's checkout, and its PR may already be merged; post it,
-label it, delete it, and say in this run's report that those gates were not run for it.
+**A file from another branch gets steps 1 and 3 only.** Its evidence and measurement plan are
+already in the file, and its screenshots are in its own run dir, so step 1 posts them as for this
+branch. Step 2 belongs to that branch's checkout, and its PR may already be merged; post it, label
+it, delete it, and say in this run's report if a gate never ran for it (step 2 says how to tell)
+or its description was not reconciled.
 
-1. Post the file's contents as a PR comment (`gh pr comment <n> --body-file <the pending file>`),
-   then label it with the convergence the note names (`label review:<convergence> still owed`).
+1. Post the file's contents as a PR comment, attaching every file in the same run dir's
+   `evidence/` (the Step 13 screenshots and recordings; skip the flags when there is none). The
+   body references them as `./evidence/<file>`, which gh resolves against the body file's
+   directory and rewrites to the uploaded asset:
+
+   ```bash
+   gh pr comment <n> --body-file <run dir>/pending-report.md --attach '<run dir>/evidence/after.png#Rows rendered after the fix'
+   ```
+
+   Repeat `--attach` per file, up to 50. On GHES, or if the upload is rejected, follow the fallback
+   in `references/evidence-gate.md` 13c. Then label it with the convergence the note names (`label review:<convergence> still owed`).
    Notes written by the retired Python name `pr-report.py` in their suggested command; read only
    the label from them. Create the label first, since `gh pr edit` will not add one the repo does
    not have, and remove the other three so two cannot stand at once:
@@ -190,7 +202,21 @@ label it, delete it, and say in this run's report that those gates were not run 
    the removal runs, once for each of the three.
 
    Colours: high `d93f0b`, medium `fbca04`, low `0e8a16`.
-2. This branch's file only: run the Step 13 evidence gate and the Step 13.5 measurement gate now (the branch is pushed and testable) and reconcile the PR description (Step 14), which the no-PR exit couldn't do.
+2. This branch's file only: reconcile the PR description (Step 14), which the no-PR exit couldn't
+   do. Do **not** re-run the evidence or measurement gate: both ran before the push, and step 1
+   posted what they produced. Run one now only if it **never ran** for that run, which is the case
+   for runs from before 2026-12-04, when the gates themselves deferred to this step. Read the run
+   record:
+
+   ```bash
+   ~/.local/bin/looper record show --run-id <id> | jq -c '{evidence: [.gates.evidence_gate, .executed.evidence_gate], measurement: [.gates.measurement_gate, .executed.measurement_gate]}'
+   ```
+
+   The output's first element is the plan's entry (`.gates`) and the second is the finish's
+   (`.executed`). A gate never ran when the finish entry's status is none of `done`, `blocked` or
+   `waived`, and the plan's or the finish's reason gives a missing PR or a deferral to Step 0c as the cause
+   (`no PR to attach evidence to — deferred, not dropped (Step 0c)`, say). A gate the plan
+   skipped because the diff changes no runtime functionality did not need to run. For one that
+   never ran, run it now against the pushed branch, with the PR existing, and post its result.
 3. Delete the pending file, but only once the post (or, for a file whose marker had already landed, nothing) and every label command in step 1 succeeded. If any failed, keep it: the next Step 0c retries, and the landed marker then skips the repost.
 4. This branch's file only: if HEAD still equals the reviewed sha the deferral was recorded at (nothing changed since), this backfill **was** the reason to run — report what you posted and exit without re-reviewing. Otherwise continue into the loop normally to review the new commits.
-

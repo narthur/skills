@@ -150,17 +150,19 @@ jobs:
           # vanish under a table that grew by one. Each is named individually for the same
           # reason the record floors are per-oracle.
           #
-          # The table floor is 17, not 18: `absent from the store` moved OUT of it when the
-          # empty-record block landed, because it stopped being an agreement case. A floor
-          # that stayed at 18 would have had to be met by some other case, which is how a
-          # count starts measuring the wrong thing.
+          # The floor is 19: the 17 older cases plus two blocked-gate cases. Those two goldens, and
+          # the edited `a blocked evidence gate` one, are hand-written because push-check.py
+          # refused every blocked gate. `absent from the store`
+          # is not in the table: it stopped being an agreement case when the empty-record block
+          # landed, and a floor met by some other case would measure the wrong thing.
           c=$(awk '$0 ~ "^    --- PASS: TestParityWithPushCheck/" {n++} END{print n+0}' push.log)
-          [ "$c" -ge 17 ] || { echo "only $c push parity subtests passed, expected at least 17"; cat push.log; exit 1; }
-          for d in TestTheDisclosureWordingDivergence TestTheEmptyRecordDivergence TestTheUnfinishedRunDivergence; do
+          [ "$c" -ge 19 ] || { echo "only $c push parity subtests passed, expected at least 19"; cat push.log; exit 1; }
+          for d in TestTheDisclosureWordingDivergence TestTheEmptyRecordDivergence TestTheUnfinishedRunDivergence \
+                   TestABlockedGatePushesWithItsDisclosure; do
             grep -q -- "--- PASS: $d" push.log || {
               echo "enumerated divergence $d did not pass"; cat push.log; exit 1; }
           done
-          echo "$c push parity subtests compared against the frozen oracle, plus 3 enumerated divergences"
+          echo "$c push parity subtests compared against the frozen oracle, plus 4 enumerated divergences"
 
       # internal/report is the same: the whole report body against what pr-report.py
       # rendered before it was retired, frozen under internal/report/testdata/oracle.
@@ -193,7 +195,7 @@ jobs:
           # The divergences with no subtests of their own, one name each. Each is the only
           # thing asserting which side owns which answer, so none can be left to an aggregate.
           for d in TestTheDisclosureDivergenceReachesTheBody TestThePostDiagnosisDivergence \
-                   TestThePushGateFindsWhatThisPackageWrites; do
+                   TestThePushGateFindsWhatThisPackageWrites TestABlockedGateRendersAboveTheConvergenceLine; do
             grep -q -- "--- PASS: $d" report.log || {
               echo "enumerated divergence $d did not pass"; cat report.log; exit 1; }
           done
@@ -281,7 +283,7 @@ jobs:
           for d in TestAnAbbreviatedFlagIsRefused TestAFailedRecordSaysSo TestAnUnmeasuredDiffPlansWide \
                    TestATimedOutProbeStopsAtItsTimeout TestHelpGoesToStdout TestTheDeltaAnswerLeavesTheRiskAlone \
                    TestAProbeWithALingeringGrandchildIsAnswered TestAGarbledDeltaAnswerIsAUsageError TestAFailedAuthProbeSaysWhatItSaw \
-                   TestEveryDocumentedDeltaAnswerIsRead; do
+                   TestEveryDocumentedDeltaAnswerIsRead TestANoPRRunPlansBothGates; do
             grep -q -- "--- PASS: $d" plan.log || { echo "divergence $d did not pass"; cat plan.log; exit 1; }
           done
 
@@ -389,6 +391,19 @@ jobs:
       # no longer exist; push-reportlanded-no-store-counted-as-asked was added.
       # Then 474 -> 476: home-git-ignores-timeout and home-git-ignores-held-pipe guard the two
       # halves of home.git's "cannot answer" check.
+      # Then 476 -> 481 (2026-12-04, blocked post-loop gates disclose and push; the evidence gate
+      # runs with no PR): push-blocked-gate-does-not-block and plan-evidence-without-a-pr went,
+      # because they guarded the behaviour that change reverses; seven were added for it
+      # (push-blocked-*, push-fingerprint-omits-the-gate-disclosure, report-gate-disclosure-not-
+      # rendered, record-gate-disclosure-reason-not-collapsed, plan-evidence-skipped-without-a-pr).
+      # Then 481 -> 482: report-gate-disclosure-below-the-banner, since a blocked gate's line now
+      # renders above the convergence line.
+      # Then 482 -> 483: push-disclose-gate-lines-after-the-convergence-line, since push-check's
+      # disclose string now puts the blocked-gate lines first too.
+      # Then 483 -> 484: push-disclose-gate-line-runs-into-the-next, since each gate line in that
+      # string now ends as a sentence before the next line follows it.
+      # Then 484 -> 485: push-disclose-gate-line-terminator-only-a-stop, since a reason already
+      # ending in "!" or "?" keeps it and gains no stop.
       - name: no catalog entry has gone missing
         run: |
           # A glob array, not `ls | wc -l`: wc counts LINES, so one filename containing a
@@ -401,7 +416,7 @@ jobs:
           # Zero is a different failure from n-1: the directory or the glob is gone, not one
           # file, and "was one deleted?" would name the wrong cause.
           [ "$n" -gt 0 ] || { echo "mutations/ has no .mut files at all"; exit 1; }
-          [ "$n" -ge 476 ] || { echo "only $n mutations, expected at least 476 — was one deleted?"; ls mutations/; exit 1; }
+          [ "$n" -ge 485 ] || { echo "only $n mutations, expected at least 485 — was one deleted?"; ls mutations/; exit 1; }
           echo "$n mutations present"
 
       # The suite passing says nothing on its own. This reintroduces each defect in

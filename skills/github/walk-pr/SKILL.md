@@ -113,12 +113,12 @@ Files changed:
 Follow each hunk in another terminal pane:
   session-view walk-pr --key <key>
 ══════════════════════════════════════════════
-Ready to start? (press Enter or type a question)
+Ready to start? (type 'go', or ask a question)
 ```
 
 Show the `Follow each hunk` lines only when `session-view` is installed, with the real key filled in. Give the follow command once, here, not on every hunk.
 
-After the user acknowledges, proceed.
+If the user asks a question, answer it and ask again. A clear no (`no`, `stop`, `cancel`) ends the skill there: say `Walk cancelled.` and skip Steps 6 and 7. Any other reply (`go`, `y`, `ok`) means proceed.
 
 ### Step 4: Parse the Diff
 
@@ -151,6 +151,7 @@ What does this hunk do? (or [s]kip  [done])
 ```
 
 **Color-coding diff lines:** Use ANSI escape codes so the diff is easy to scan:
+
 - Lines starting with `+` → green: `\e[32m+ line text\e[0m`
 - Lines starting with `-` → red: `\e[31m- line text\e[0m`
 - Lines starting with `@@` (hunk headers) → cyan: `\e[36m@@ ... @@\e[0m`
@@ -161,23 +162,23 @@ Render the escape codes directly in your output so the terminal displays color.
 **Mirror to the side pane** (only when `session-view` is installed). Just before showing a hunk in chat, write the same header and diff lines to the side-pane view, as one Bash call:
 
 ```bash
-session-view write walk-pr --key <key> "File <F>/<total_files> · Hunk <H>/<hunks_in_file>" <<'EOF'
+session-view write walk-pr --key <key> --lang <filepath> "File <F>/<total_files> · Hunk <H>/<hunks_in_file>" <<'EOF'
 <filepath>
 <one-sentence file description>
 Hunk <H>/<hunks_in_file> · +<added> -<removed> lines · <function context>
 
-<diff lines, plain: no ANSI escape codes>
+<the hunk's @@ line, then its diff lines, plain: no ANSI escape codes>
 EOF
 ```
 
-Keep the `session-view write walk-pr --key <key> "<label>"` prefix exactly as shown. Still show the full hunk in chat; the side pane is a copy, not a replacement. The question and the user's answers stay in chat only. If a write fails, say so in one line, stop mirroring for the rest of the walk, and carry on.
+Keep the `session-view write walk-pr --key <key> --lang <filepath> "<label>"` prefix exactly as shown. `--lang <filepath>` takes the hunk's file path as is (`lib/foo.rb`); with bat installed the pane shows the code syntax-highlighted with a green `+` / red `-` column, otherwise plain text. Either way, write the diff lines plain, starting with the `@@` line: without it the pane falls back to plain text. Still show the full hunk in chat; the side pane is a copy, not a replacement. The question and the user's answers stay in chat only. If a write fails, say so in one line, stop mirroring for the rest of the walk, and carry on.
 
 #### Understanding Check Loop
 
 After showing the hunk, wait for the user to respond. Their response is one of:
 
 | Input | Action |
-|-------|--------|
+| ------- | -------- |
 | `s` | Skip this hunk without proving understanding. Note it as skipped. Go to feedback prompt. |
 | `done` | End the review loop and go to Step 6. |
 | anything else | Treat as an explanation attempt — evaluate it (see below). |
@@ -187,27 +188,34 @@ After showing the hunk, wait for the user to respond. Their response is one of:
 1. Mentally identify the **key facts** the explanation must capture — e.g., "removes the token expiry check", "adds a null guard before the loop", "renames the variable and updates all call sites".
 2. Compare the user's explanation against those key facts.
 3. **If accurate** (all key facts covered, no significant misconceptions):
+
    ```
    ✓ Correct. <one sentence confirming what they got right>
    ```
+
    Then go to the **Feedback Prompt** below.
 4. **If partially correct** (some facts right, some missing or wrong):
+
    ```
    ✗ Not quite. You got: <what they got right>
      Missing: <what they missed, described without giving the full answer away>
    Try again:
    ```
+
    Wait for another attempt.
 5. **If incorrect or too vague**:
+
    ```
    ✗ That's not right. Hint: <a single targeted hint — point them at a line or concept, don't explain it>
    Try again:
    ```
+
    Wait for another attempt.
 
 **Never reveal the full explanation outright** — give hints that guide the user to reason through the code themselves. If they are stuck after 3 failed attempts, you may give more direct hints but still require them to articulate the answer.
 
 **If the user asks a question mid-attempt** (e.g., "what does X function do?"):
+
 1. Use Read, Grep, or Glob to look up context
 2. Answer concisely
 3. Re-prompt: `What does this hunk do?`
@@ -217,10 +225,12 @@ After showing the hunk, wait for the user to respond. Their response is one of:
 After the user correctly explains a hunk (or skips it), always ask:
 
 ```
-Any feedback for the PR author? (Enter to skip)
+Any feedback for the PR author? (or 'n' for none)
 ```
 
-- If they press Enter or say nothing meaningful: note no feedback, show progress line, advance to next hunk.
+- If they type `done`, `quit`, `exit` or `stop`: end the review loop and go to Step 6, as at the understanding prompt and in Tips.
+- If they answer `n`, `no`, `none` or another clear no (`nope`, `nothing`): note no feedback, show progress line, advance to next hunk.
+- If they ask you a question about the hunk ("what does X do?"): answer it, then ask the feedback prompt again. A question meant for the author ("why is this removed?", "should this have a test?") is feedback: save it.
 - If they type feedback: save it attached to this hunk, then show progress line and advance.
 - Feedback is freeform — accept any text. Don't evaluate or suggest changes to it.
 
@@ -271,6 +281,7 @@ Ask the user: `"Approve, comment, or request changes?"`
 Write the combined body to a temp file, then post the review. **These MUST be two separate Bash calls** — first write the file, then post the review. Never combine them into a single command, as ambiguous output can cause a duplicate review.
 
 Step A — write the file:
+
 ```bash
 cat > /tmp/pr_review.md << 'EOF'
 <combined feedback notes, each prefixed with the file/hunk location>
@@ -278,6 +289,7 @@ EOF
 ```
 
 Step B — post the review (only after Step A succeeds):
+
 ```bash
 # Comment only
 gh pr review <PR> --comment --body-file /tmp/pr_review.md
@@ -298,6 +310,7 @@ Confirm it was posted, then move on to Step 7.
 For each feedback item, write the body to a temp file and then post. **Always use two separate Bash calls** — first write the file, then post the comment. Never combine them, as ambiguous output can cause duplicates.
 
 Step A — write the file:
+
 ```bash
 cat > /tmp/pr_comment.md << 'EOF'
 <note>
@@ -307,6 +320,7 @@ EOF
 ```
 
 Step B — post the comment (only after Step A succeeds):
+
 ```bash
 gh pr comment <PR> --body-file /tmp/pr_comment.md
 ```
@@ -344,10 +358,10 @@ Then close out: `"Review of PR #<N> complete."`
 ## Commands Reference
 
 | Command | Purpose |
-|---------|---------|
+| --------- | --------- |
 | `gh pr view <PR> --json ...` | Fetch PR metadata |
 | `gh pr diff <PR>` | Get the full unified diff |
-| `session-view write walk-pr --key <key> "<label>"` | Mirror the current hunk (stdin) to the side pane |
+| `session-view write walk-pr --key <key> --lang <filepath> "<label>"` | Mirror the current hunk (stdin) to the side pane |
 | `session-view walk-pr --key <key>` | What the user runs in another pane to follow along |
 | `gh pr checkout <PR>` | Check out the PR branch locally |
 | `gh pr comment <PR> --body-file <file>` | Post a standalone PR comment |

@@ -377,7 +377,8 @@ func runPushCheck(args []string, out, errOut io.Writer) error {
 	// broken-outcome check while a BOGUS id was correctly caught — the cheapest wrong
 	// spelling was the one that passed.
 	runID := fs.String("run-id", "", "the run to read convergence, outcome and the owed report from (required)")
-	gateState := fs.String("gate-state", "skipped", "passed, skipped or blocked")
+	gateState := fs.String("gate-state", "skipped", "passed, skipped or blocked; blocked pushes with a disclosure when the "+
+		"finish row records evidence_gate or measurement_gate as blocked, and refuses when it does not")
 	unresolvedSkip := fs.Bool("unresolved-skip", false, "a 50-79 finding was skipped without a recorded dismissal")
 	branch := fs.String("branch", "", "the current branch (default: git's current branch in -repo)")
 	defaultBranch := fs.String("default-branch", "", "the repo's default branch (default: the branch origin/HEAD names in -repo)")

@@ -17,6 +17,14 @@
 # Any form takes --key <key> (or --key=<key>), e.g.
 #   session-view write walk-pr --key narthur-skills-21 "File 1/3 · Hunk 1/2"
 #   session-view walk-pr --key narthur-skills-21
+#
+# write also takes --lang <language-or-path> (opt-in, for diffs). When bat is
+# installed and knows the language, the unified diff in stdin (from its first
+# '@@' line on) is stored with bat's syntax colours and a green '+' / red '-'
+# marker column, e.g.
+#   cat hunk.txt | session-view write walk-pr --key k --lang lib/foo.rb "Hunk 1/2"
+# Without bat, or for a language bat doesn't know, the item is stored as plain
+# text, exactly as without --lang.
 # The key names the watch-file in place of the current repo, so the command
 # works from any directory and never calls gh. Without --key the file is named
 # after `gh repo view` (owner/repo -> owner-repo), so `--key owner-repo` from
@@ -41,6 +49,9 @@ Options (any position):
   --key <key>   Name the session by <key> instead of the current GitHub repo.
                 Works outside a git repo. Letters, digits, '.', '_', '-';
                 must not start with '.'.
+  --lang <x>    write only: syntax-highlight the unified diff in stdin with bat.
+                <x> is a bat language (ruby, rb) or a file path (lib/foo.rb).
+                Plain text when bat is missing or doesn't know <x>.
 
 Namespaces are chosen by the writing skill, e.g. 'grooming', 'pr-triage'.
 Without --key, run from inside the git repo whose session you want to follow.
@@ -49,6 +60,8 @@ EOF
 
 # Set by --key; empty means "derive from the current GitHub repo".
 KEY=""
+# Set by --lang; empty means "store the item as plain text".
+LANG_HINT=""
 
 # Session identity: the explicit --key when given, else owner/repo from gh.
 get_repo() {
@@ -91,6 +104,73 @@ cmd_path() {
   view_file "$ns" "$repo"
 }
 
+# Print a syntax name bat accepts for $2: the value as given (ruby, rb,
+# Dockerfile), else its base name, else its extension (lib/foo.rb -> rb).
+# Prints nothing when bat knows none of them.
+bat_syntax() {
+  local bat="$1" want="$2" base="${2##*/}" c
+  local cands=("$want" "$base")
+  [[ "$base" == *.* ]] && cands+=("${base##*.}")
+  for c in "${cands[@]}"; do
+    [[ -n "$c" ]] || continue
+    if "$bat" --color=never --paging=never --style=plain "--language=$c" </dev/null >/dev/null 2>&1; then
+      printf '%s\n' "$c"
+      return
+    fi
+  done
+}
+
+# Print $1 with the unified diff in it (from the first '@@' line on) rendered
+# for a terminal: bat highlights the code with syntax $3, and each line gets a
+# coloured marker column back (green '+', red '-', blank for context). Lines
+# before the first '@@' stay plain. Returns 1, printing nothing, when there is
+# no diff or bat's output doesn't line up, so the caller can fall back.
+render_diff() {
+  local content="$1" bat="$2" syntax="$3"
+  local lines=() code=() hl=() line i start=-1 n=0
+  while IFS= read -r line || [[ -n "$line" ]]; do lines+=("$line"); done <<<"$content"
+  for i in "${!lines[@]}"; do
+    if [[ "${lines[$i]}" == @@* ]]; then start=$i; break; fi
+  done
+  (( start >= 0 )) || return 1
+  # The code of every diff line, marker stripped, highlighted in one bat run
+  # so multi-line constructs keep their state.
+  for (( i = start; i < ${#lines[@]}; i++ )); do
+    line="${lines[$i]}"
+    case "$line" in
+      @@*|\\*) ;;
+      [-+\ ]*) code+=("${line:1}") ;;
+      *) code+=("$line") ;;
+    esac
+  done
+  (( ${#code[@]} > 0 )) || return 1
+  # Drop ESC bytes from the code: bat re-applies a colour escape found in its
+  # input before every later token, so one "\033[31m" in a source line would
+  # turn the rest of the hunk red. The escape's text stays visible.
+  code=("${code[@]//$'\033'/}")
+  local out
+  # The trailing 'x' keeps blank last lines, which $(...) would strip.
+  out=$(printf '%s\n' "${code[@]}" | "$bat" --color=always --paging=never --style=plain "--language=$syntax" 2>/dev/null && printf x) || return 1
+  out="${out%x}"
+  while IFS= read -r line || [[ -n "$line" ]]; do hl+=("$line"); done < <(printf '%s' "$out")
+  (( ${#hl[@]} == ${#code[@]} )) || return 1
+
+  local esc=$'\033' mark
+  for (( i = 0; i < start; i++ )); do printf '%s\n' "${lines[$i]}"; done
+  for (( i = start; i < ${#lines[@]}; i++ )); do
+    line="${lines[$i]}"
+    case "$line" in
+      @@*) printf '%s\n' "${esc}[36m${line}${esc}[0m"; continue ;;
+      \\*) printf '%s\n' "$line"; continue ;;
+      +*) mark="${esc}[32m+${esc}[0m" ;;
+      -*) mark="${esc}[31m-${esc}[0m" ;;
+      *) mark=" " ;;
+    esac
+    printf '%s\n' "${mark}${hl[$n]}"
+    n=$((n + 1))
+  done
+}
+
 # Write stdin to the watch-file in place, with a standard header. Skills pipe
 # their already-rendered item in, so the on-disk format is identical across
 # every namespace.
@@ -102,6 +182,17 @@ cmd_write() {
   file=$(view_file "$ns" "$repo")
   stamp=$(date '+%Y-%m-%d %H:%M:%S')
   content=$(cat)
+  # Opt-in highlighting (--lang). Any miss leaves $content plain, as before.
+  if [[ -n "$LANG_HINT" ]]; then
+    local bat syntax rendered
+    bat=$(command -v bat 2>/dev/null || command -v batcat 2>/dev/null || true)
+    if [[ -n "$bat" ]]; then
+      syntax=$(bat_syntax "$bat" "$LANG_HINT")
+      if [[ -n "$syntax" ]] && rendered=$(render_diff "$content" "$bat" "$syntax"); then
+        content="$rendered"
+      fi
+    fi
+  fi
   {
     echo "${ns} — ${label}  (view updated ${stamp})"
     if [[ -n "$KEY" ]]; then echo "Key: ${repo}"; else echo "Repo: ${repo}"; fi
@@ -141,7 +232,7 @@ Start the ${ns} session to load one."
   fi
 }
 
-# Pull --key out of the arguments wherever it appears, keeping the rest in
+# Pull --key and --lang out of the arguments wherever it appears, keeping the rest in
 # order, so every existing call form stays valid with or without it.
 args=()
 while [[ $# -gt 0 ]]; do
@@ -155,6 +246,11 @@ while [[ $# -gt 0 ]]; do
       KEY="${1#--key=}"
       [[ -n "$KEY" ]] || { echo "session-view: --key needs a non-empty value" >&2; exit 1; }
       shift ;;
+    --lang)
+      [[ $# -ge 2 ]] || { echo "session-view: --lang needs a value" >&2; exit 1; }
+      LANG_HINT="$2"; shift 2 ;;
+    --lang=*)
+      LANG_HINT="${1#--lang=}"; shift ;;
     *) args+=("$1"); shift ;;
   esac
 done

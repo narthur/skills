@@ -1,0 +1,12 @@
+target: internal/push/push.go
+verify: go test ./internal/push/ -count=1 -run 'TestDecide$'
+expect: does not contain "nothing to disclose"
+why:    a blocked gate pushes only on the strength of its disclosure, which is rendered from the finish row. `-gate-state blocked` with no gate recorded as blocked has nothing to disclose, so it must refuse rather than push untested work silently.
+--- old
+	if s.GateState == "blocked" && !s.GateDisclosed {
+		return false, "gate-state blocked, but no evidence_gate or measurement_gate is recorded " +
+			"as blocked, so there is nothing to disclose — a defect or measurement gap left at the " +
+			"restart cap is --outcome blocked; a gate that could not run needs a fresh run that records it as " +
+			"{\"status\":\"blocked\",\"reason\":\"<tried; missing>\"}"
+	}
+--- new

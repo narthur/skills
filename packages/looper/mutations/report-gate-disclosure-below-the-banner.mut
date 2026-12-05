@@ -1,0 +1,24 @@
+target: internal/report/report.go
+verify: go test ./internal/report/ -count=1 -run 'TestABlockedGateRendersAboveTheConvergenceLine'
+expect: the blocked gate's line renders below
+why:    a blocked gate's line under "Review **converged**" reaches a reader who has already taken the run as clean. The line is the condition the push was made on, so it leads.
+--- old
+	for _, l := range r.GateDisclosures() {
+		add("> **"+l+"**", "")
+	}
+	// Then the convergence disclosure, unabbreviated. A capped run is allowed to push BECAUSE
+	// it says so, and burying that under a table would make the push silent in practice.
+	if disclose != "" {
+		add("> **"+disclose+"**", "")
+	} else {
+		add("Review **converged** — the final cycle found nothing left to apply.", "")
+	}
+--- new
+	if disclose != "" {
+		add("> **"+disclose+"**", "")
+	} else {
+		add("Review **converged** — the final cycle found nothing left to apply.", "")
+	}
+	for _, l := range r.GateDisclosures() {
+		add("> **"+l+"**", "")
+	}
