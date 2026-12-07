@@ -188,6 +188,13 @@ def selftest():
     # sanity: templates survive .format()
     assert "intent-x" in SPEC_TMPL.format(intent="intent-x", files="a.ts")
     assert '"kind"' in RECON_TMPL.format(spec="[]", code="code")
+    # A real run must still fail loudly without fixtures; --selftest now returns before that check.
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            main(["--fixtures", os.path.join(d, "fixtures.jsonl"), "--repo", d])
+            assert False, "a run with no fixtures file should exit"
+        except SystemExit as e:
+            assert "eval fixtures not found" in str(e.code), e.code
     print("ok")
 
 

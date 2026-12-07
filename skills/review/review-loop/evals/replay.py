@@ -401,6 +401,13 @@ def selftest():
     for want, got in zip(lines, copy):
         assert want == got, f"6-tests focus is out of sync with agent-roster.md: {want[:60]}"
     assert len(lines) == len(copy), "6-tests focus and agent-roster.md differ in line count"
+    # A real run must still fail loudly without fixtures; --selftest now returns before that check.
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            main(["--fixtures", os.path.join(d, "fixtures.jsonl"), "--repo", d])
+            assert False, "a run with no fixtures file should exit"
+        except SystemExit as e:
+            assert "eval fixtures not found" in str(e.code), e.code
     print("ok")
 
 
