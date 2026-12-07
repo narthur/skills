@@ -215,8 +215,8 @@ or its description was not reconciled.
    ```
 
    The output's first element is the plan's entry (`.gates`) and the second is the finish's
-   (`.executed`). A gate the plan skipped (the diff changes no runtime functionality, say) did not
-   need to run; stop there for it. Otherwise it never ran when the finish entry is `null` or its
+   (`.executed`). A gate the plan skipped because the diff changes no runtime functionality (its
+   reason says so, not a missing PR or a deferral) did not need to run; stop there for it. Otherwise it never ran when the finish entry is `null` or its
    status is none of `done`, `blocked` or `waived`, and one of these holds:
    - the plan's or the finish's reason gives a missing PR or a deferral to Step 0c as the cause
      (`no PR to attach evidence to — deferred, not dropped (Step 0c)`, say);
