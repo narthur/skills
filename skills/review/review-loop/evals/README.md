@@ -60,7 +60,7 @@ python3 replay.py --repo ~/code/yourrepo --include-optional
 # one fixture, focused iteration
 python3 replay.py --repo ~/code/yourrepo --only <fixture-id> --agent-model opus
 
-python3 replay.py --selftest      # parsing self-check, no API calls
+python3 replay.py --selftest      # parsing self-check, and 6-tests matches references/agent-roster.md; no API calls
 ```
 
 Requires the `claude` CLI on PATH and a local checkout of the source repo. Runs

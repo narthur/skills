@@ -489,7 +489,7 @@ A 50-79 confidence score means *you* aren't sure, not necessarily that the *user
 Before asking, classify each 50-79 finding on three dimensions. A finding goes to **auto-fix** when ALL of the following are low-risk; otherwise it goes to **ask-user**.
 
 The three dimensions — **reversibility**, **blast radius**, **forward-binding** — and the hard rules that override the matrix are in **`references/scoring-and-routing.md`**. Read it before classifying.
-**Bucket deterministically once each finding is classified.** After scoring (Step 6) and the risk classification above, assemble one JSON object per finding — `{id, agent, score, risk: "low"|"high", always_ask: bool, cost_recurrence, category, behavioral, observed_failure}`, with `agent` set to the exact ids the script matches (`7-structural`, `9-intent`, `5-security`, `5-security-authz`; anything else routes as an ordinary finding) — and route them with:
+**Bucket deterministically once each finding is classified.** After scoring (Step 6) and the risk classification above, assemble one JSON object per finding — `{id, agent, score, risk: "low"|"high", always_ask: bool, cost_recurrence, category, behavioral, observed_failure}`, with `agent` set to the exact ids the script matches (`7-structural`, `9-intent`, `5-security`, `5-security-authz`; anything else routes as an ordinary finding), and `always_ask: true` on an Agent #6 `Known-wrong expectation:` finding — and route them with:
 
 ```bash
 echo '<findings-json>' | python3 ~/.claude/skills/review-loop/bucket.py

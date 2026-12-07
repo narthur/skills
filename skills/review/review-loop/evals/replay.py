@@ -388,14 +388,17 @@ def selftest():
     kw = dict(focus="f", style="s", diff="d", file="x.ts", numbered="1  a")
     assert '"file"' in AGENT_TMPL.format(**kw)
     assert '"file"' in AGENT_TMPL_FILE.format(**kw)
-    # 6-tests duplicates agent-roster.md's checklist; fail when the two drift.
+    # 6-tests copies agent-roster.md's Agent #6 section; fail when any line of it drifts.
+    # Roster-only text (the checklist's header aside, item 1's routing note) is left out of the copy.
     roster = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
                                "references", "agent-roster.md"), encoding="utf-8").read()
-    items = re.findall(r"^\d\. \*\*.*$", roster.split("Test-quality checklist")[1], re.M)
-    assert len(items) == 8, f"expected 8 checklist items in agent-roster.md, got {len(items)}"
-    for item in items:
-        core = item.replace(" It is always asked (`scoring-and-routing.md`).", "")
-        assert core in AGENTS["6-tests"], f"6-tests focus is out of sync with agent-roster.md: {item[:60]}"
+    section = roster.split("### Agent #6")[1].split("\n### ")[0]
+    lines = [l.replace(" It is always asked (`scoring-and-routing.md`).", "")
+             for l in section.splitlines()[1:]
+             if l.strip() and not l.startswith("**Test-quality checklist**")]
+    assert len([l for l in lines if re.match(r"\d+\. \*\*", l)]) == 8, "expected 8 checklist items in agent-roster.md"
+    for line in lines:
+        assert line in AGENTS["6-tests"], f"6-tests focus is out of sync with agent-roster.md: {line[:60]}"
     print("ok")
 
 

@@ -76,6 +76,8 @@ Structural proposals (Agent #7 — not applied, your call; any Step 8b settled a
 - Nits: <smaller tidy-ups, listed briefly — including every proposal below the always-ask floor (<40), which was never asked>
 (Omit this section entirely if Agent #7 didn't run or found nothing.)
 
+Known-wrong expectations below the always-ask floor (Agent #6, <40, not asked): <file:line — description> (Omit when none.)
+
 Intent questions (Agent #9 — reconciled against PR intent, not applied, your call; any Step 8b settled are listed above instead):
 - <each as a question: "intent says X; the code does Y / doesn't do Z — intended?" — ordered by plausibility × impact; mark the ones below the always-ask floor (<40) as "not asked">
 (Omit entirely if Agent #9 didn't run — skipped when the change had no reviewable intent (Step 4b) — or found nothing.)

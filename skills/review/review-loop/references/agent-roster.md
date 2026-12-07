@@ -60,7 +60,7 @@ scoring; its own Stage-2 filter scores them.
 
 **Quality.** Review every test the diff adds or changes, including tests an earlier cycle's fixers wrote. Read the code under test where a finding depends on it. The rule: **a test asserts only what the consumer of the test's scope could observe.** The scope can be a function, a class, a module or the whole program; for an end-to-end test the consumer is the user. Where that leaves it open, the test's name, the code's stated intent or a spec decides.
 
-**Test-quality checklist** (`mutation-testing.md` passes this block to the mutation fixer too):
+**Test-quality checklist** (`mutation-testing.md` passes the rule above, this block and the **Don't flag** line to the mutation fixer too):
 
 1. **Expects output its author would call wrong.** Allowed only as `it.fails` (or a skip) that asserts the *desired* behaviour and links an issue. A characterization test, which records today's behaviour on purpose, is allowed only in a refactor PR. *Example:* a test named "still redacts a very long email" expects the first few characters of the address to survive, so part of it leaks and the test calls that correct. Start the description of this kind of finding with `Known-wrong expectation:`. It is always asked (`scoring-and-routing.md`).
 2. **A wall-clock limit without margin.** The limit must be at least 10× the normal run and well below the broken timing. *Example:* a 500 ms limit on a check whose broken run takes 8 s or more. A slow CI machine can approach 500 ms, while 2–3 s still catches the bug.

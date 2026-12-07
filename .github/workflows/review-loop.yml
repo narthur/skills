@@ -62,7 +62,7 @@ jobs:
       - name: module selftests
         run: |
           failed=""
-          for f in *.py; do
+          for f in *.py evals/*.py; do
             grep -q selftest "$f" || continue
             python3 "$f" --selftest >/dev/null 2>&1 || failed="$failed $f"
           done
