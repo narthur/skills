@@ -147,8 +147,8 @@ or its description was not reconciled.
 
 1. Post the file's contents as a PR comment, attaching every file in the same run dir's
    `evidence/` (the Step 13 screenshots and recordings; skip the flags when there is none). The
-   body references them as `./evidence/<file>`, which gh resolves against the body file's
-   directory and rewrites to the uploaded asset:
+   body references each by the same absolute path the `--attach` gives (13c), so gh matches it
+   whatever directory the command runs from, and rewrites it to the uploaded asset:
 
    ```bash
    gh pr comment <n> --body-file <run dir>/pending-report.md --attach '<run dir>/evidence/after.png#Rows rendered after the fix'
@@ -214,8 +214,11 @@ or its description was not reconciled.
 
    The output's first element is the plan's entry (`.gates`) and the second is the finish's
    (`.executed`). A gate never ran when the finish entry's status is none of `done`, `blocked` or
-   `waived`, and the plan's or the finish's reason gives a missing PR or a deferral to Step 0c as the cause
-   (`no PR to attach evidence to — deferred, not dropped (Step 0c)`, say). A gate the plan
+   `waived`, and either the plan's or the finish's reason gives a missing PR or a deferral to Step 0c as the cause
+   (`no PR to attach evidence to — deferred, not dropped (Step 0c)`, say), or the finish reason is
+   `unaccounted at finish`. That last is what `--allow-unaccounted` writes, and an older no-PR run
+   that left a deferred gate out of its finish carries it beside a plan reason about the change
+   itself. A gate the plan
    skipped because the diff changes no runtime functionality did not need to run. For one that
    never ran, run it now against the pushed branch, with the PR existing, and post its result.
 3. Delete the pending file, but only once the post (or, for a file whose marker had already landed, nothing) and every label command in step 1 succeeded. If any failed, keep it: the next Step 0c retries, and the landed marker then skips the repost.

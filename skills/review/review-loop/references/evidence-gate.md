@@ -28,9 +28,9 @@ No PR, or no sufficient evidence on it → produce it:
 
 **Everything works** → publish the evidence, to the PR if one exists, otherwise into the pending report.
 
-Write one `## Manual testing evidence` section either way: what was tested and how, transcripts in fenced blocks, the environment (local dev, commit SHA tested), and each screenshot or recording referenced by its path relative to the run dir, as `![alt](./evidence/after.png)`.
+Write one `## Manual testing evidence` section either way: what was tested and how, transcripts in fenced blocks, the environment (local dev, commit SHA tested), and each screenshot or recording referenced by its absolute path, `~` expanded, as `![alt](/Users/<you>/.claude/review-loop/run/<run_id>/evidence/after.png)`.
 
-**No PR yet** → put that section in the findings narrative (`<run dir>/narrative.md`). Step 14's `looper pr-report --post` writes the narrative into `pending-report.md` in the same run dir, so the references resolve against the files in `evidence/`. Step 0c later posts the file with `--attach` for each one, and gh rewrites the references to the uploaded assets. The gate has passed; report it as `passed — evidence captured, posts with the pending report`.
+**No PR yet** → put that section in the findings narrative (`<run dir>/narrative.md`). Step 14's `looper pr-report --post` writes the narrative into `pending-report.md` in the same run dir. Step 0c later posts the file with an `--attach` of the same absolute path for each one, and gh rewrites the references to the uploaded assets. A relative `./evidence/…` would match only when gh resolves it against the body file's directory, and older gh resolves it against wherever the command runs. The gate has passed; report it as `passed — evidence captured, posts with the pending report`.
 
 **A PR exists** → post the section now:
 

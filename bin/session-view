@@ -113,7 +113,10 @@ bat_syntax() {
   [[ "$base" == *.* ]] && cands+=("${base##*.}")
   for c in "${cands[@]}"; do
     [[ -n "$c" ]] || continue
-    if "$bat" --color=never --paging=never --style=plain "--language=$c" </dev/null >/dev/null 2>&1; then
+    # --color=always as in render_diff: some bat versions (0.25) pass input
+    # through unchecked under --color=never, so the probe would accept a token
+    # the real render then rejects.
+    if "$bat" --color=always --paging=never --style=plain "--language=$c" </dev/null >/dev/null 2>&1; then
       printf '%s\n' "$c"
       return
     fi

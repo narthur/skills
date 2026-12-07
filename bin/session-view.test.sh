@@ -104,11 +104,12 @@ grep -q 'real item' "$TMP/data/session-view/walk-pr/fol.md" && ok "follow leaves
 
 # --lang (walk-pr's opt-in highlighting). A fake bat that knows only ruby/rb
 # and wraps each line in magenta keeps these checks the same with or without a
-# real bat installed (CI has none).
+# real bat installed (CI has none). Like bat 0.25, it checks --language only
+# when colouring: under --color=never it passes input through and exits 0.
 mkdir -p "$TMP/batbin"
 cat >"$TMP/batbin/bat" <<'EOF'
 #!/bin/sh
-for a in "$@"; do case "$a" in --language=*) lang="${a#--language=}" ;; esac; done
+for a in "$@"; do case "$a" in --language=*) lang="${a#--language=}" ;; --color=never) exec cat ;; esac; done
 case "$lang" in ruby|rb) ;; *) echo "unknown syntax: '$lang'" >&2; exit 1 ;; esac
 esc=$(printf '\033')
 while IFS= read -r l; do printf '%s[35m%s%s[0m\n' "$esc" "$l" "$esc"; done

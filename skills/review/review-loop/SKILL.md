@@ -742,7 +742,10 @@ honesty rule, and the full "when NOT to auto-push" spec.
 
    Publish it **from the record, not from memory**:
 
-   Always write the narrative to `<run dir>/narrative.md` (the Write tool is simplest) and pass the file.
+   Always write the narrative to `<run dir>/narrative.md` and pass the file. With no PR, Steps 13 and
+   13.5 may already have put their `## Manual testing evidence` and `## Impact measurement` sections
+   there: add the findings around them and keep them, since a fresh Write that drops them loses the
+   only copy of that evidence and plan. With no file yet, the Write tool is simplest.
    Without `--findings-file`, `pr-report` reads that same `<run dir>/narrative.md`, so a narrative
    written anywhere else is dropped; `--findings-file -` reads it from stdin
    instead, and stdin is read only when asked for, so an idle inherited pipe cannot hang the call.

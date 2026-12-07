@@ -46,7 +46,7 @@ Anything failing is a **gap**, and a gap blocks the push until it is instrumente
      git commit --allow-empty -m "docs(impact): measurement plan" -m "$PLAN"
      ```
 
-   - ⚠️ **If the repo is set to `PR_BODY` instead, the description already reaches the commit — skip the extra commit rather than duplicating it.** Check with `gh api repos/{owner}/{repo} --jq .squash_merge_commit_message`.
+   - ⚠️ **If the repo is set to `PR_BODY` instead, the description already reaches the commit — skip the extra commit rather than duplicating it.** Check with `gh api repos/{owner}/{repo} --jq .squash_merge_commit_message`. This holds only when step 1 put the plan in the description. With no PR yet, the plan goes out as a comment, which a `PR_BODY` squash drops, so make the commit anyway.
 
 3. ⭐⭐ **SCHEDULE THE READ, OR THE WINDOW IS DECORATION.** A threshold nobody returns to is worth nothing: the numbers exist during the window and are gone afterwards, which is the single most common way impact evidence is lost. **Before passing the gate, file the follow-up:**
 
