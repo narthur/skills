@@ -397,8 +397,10 @@ def selftest():
              for l in section.splitlines()[1:]
              if l.strip() and not l.startswith("**Test-quality checklist**")]
     assert len([l for l in lines if re.match(r"\d+\. \*\*", l)]) == 8, "expected 8 checklist items in agent-roster.md"
-    for line in lines:
-        assert line in AGENTS["6-tests"], f"6-tests focus is out of sync with agent-roster.md: {line[:60]}"
+    copy = [l for l in AGENTS["6-tests"].splitlines()[1:] if l.strip() and l != "Test-quality checklist:"]
+    for want, got in zip(lines, copy):
+        assert want == got, f"6-tests focus is out of sync with agent-roster.md: {want[:60]}"
+    assert len(lines) == len(copy), "6-tests focus and agent-roster.md differ in line count"
     print("ok")
 
 

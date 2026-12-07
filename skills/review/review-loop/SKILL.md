@@ -883,6 +883,6 @@ honesty rule, and the full "when NOT to auto-push" spec.
 | Ask user | ≥80 | authorization finding (`5-security-authz`) | Never auto-apply — a wrong authz fix locks out real users |
 | Auto-fix / Ask | ≥80 | security, non-authz | Stage-2 filter confidence ×10; normal risk profile |
 | Skip | <80 | security (any) | **Listed line-by-line** in the report — no 50-79 band for security |
-| Auto-fix | 80 (unscored) | mutation finding (Step 4c) | A fixer writes the test; counts as applied only once `verify` shows the mutant killed; the rest are listed in the report |
+| Auto-fix | 80 (unscored) | mutation finding (Step 4c) | A fixer writes the test; counts as applied only once `verify` shows the mutant killed; the rest are listed in the report. A `known-wrong` verdict is asked instead |
 | Ask user | ≥40 | known-wrong expectation from Agent #6 (`always_ask`) | Never auto-applied; Step 8b asks it even with a recommendation. Other Agent #6 findings route by score |
 | Ask user | (unscored) | spec-conformance finding from Agent #11 | Bypasses Step 6; never auto-apply; own report section, each with its spec quote |
