@@ -65,8 +65,8 @@ exit=0
       "reason": "no written spec artifact \u2014 never synthesise one from the diff"
     },
     "evidence_gate": {
-      "planned": "skip",
-      "reason": "no PR to attach evidence to \u2014 deferred, not dropped (Step 0c)"
+      "planned": "run",
+      "reason": "runtime behavior changes \u2014 test before the push; the evidence posts to the PR, or waits in the pending report until one exists"
     },
     "measurement_gate": {
       "planned": "run",
@@ -82,7 +82,7 @@ agent_cap=40
 base="main"
 branch="feature"
 changed_lines=40
-gates={"agent_10_prior_feedback":{"planned":"run","reason":"gh authenticated, github remote present, PR history confirmed"},"agent_11_spec":{"planned":"skip","reason":"no written spec artifact — never synthesise one from the diff"},"agent_7_structural":{"planned":"run","reason":"40 lines of review surface, largest changed file 900 lines"},"agent_8_observability":{"planned":"run","reason":"substantial diff — skip the observability half if the project logs nothing"},"agent_9_intent":{"planned":"run","reason":"reviewable intent established at Step 4b"},"evidence_gate":{"planned":"skip","reason":"no PR to attach evidence to — deferred, not dropped (Step 0c)"},"learnings_capture":{"planned":"run","reason":"always"},"measurement_gate":{"planned":"run","reason":"user-facing behavior may change — waive in the report if the repo cannot measure"},"pr_report":{"planned":"skip","reason":"no PR for this branch — defer to the pending-report file, or report in-session on a repo that does not use PRs"},"record_reviewed":{"planned":"run","reason":"on clean exit"},"security_review":{"planned":"run","reason":"runs every cycle"},"staleness_sweep":{"planned":"skip","reason":"10 learnings entries — under the 40 threshold"},"threat_model":{"planned":"run","reason":"no threat model yet — bounded bootstrap"},"upstream_drift_check":{"planned":"run","reason":"cheap, no LLM"}}
+gates={"agent_10_prior_feedback":{"planned":"run","reason":"gh authenticated, github remote present, PR history confirmed"},"agent_11_spec":{"planned":"skip","reason":"no written spec artifact — never synthesise one from the diff"},"agent_7_structural":{"planned":"run","reason":"40 lines of review surface, largest changed file 900 lines"},"agent_8_observability":{"planned":"run","reason":"substantial diff — skip the observability half if the project logs nothing"},"agent_9_intent":{"planned":"run","reason":"reviewable intent established at Step 4b"},"evidence_gate":{"planned":"run","reason":"runtime behavior changes — test before the push; the evidence posts to the PR, or waits in the pending report until one exists"},"learnings_capture":{"planned":"run","reason":"always"},"measurement_gate":{"planned":"run","reason":"user-facing behavior may change — waive in the report if the repo cannot measure"},"pr_report":{"planned":"skip","reason":"no PR for this branch — defer to the pending-report file, or report in-session on a repo that does not use PRs"},"record_reviewed":{"planned":"run","reason":"on clean exit"},"security_review":{"planned":"run","reason":"runs every cycle"},"staleness_sweep":{"planned":"skip","reason":"10 learnings entries — under the 40 threshold"},"threat_model":{"planned":"run","reason":"no threat model yet — bounded bootstrap"},"upstream_drift_check":{"planned":"run","reason":"cheap, no LLM"}}
 head="aa34016ccf7141b5acfd90d9981931fcaa62ab85"
 inputs={"attacker_reachable":false,"behavioral_goal":true,"logic":true,"runtime_behavior_change":true,"spec_artifact":false}
 orchestrator_model="m"

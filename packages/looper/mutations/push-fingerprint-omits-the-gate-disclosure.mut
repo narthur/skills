@@ -1,0 +1,11 @@
+target: internal/push/push.go
+verify: go test ./internal/push/ -count=1 -run 'TestABlockedGatePushesWithItsDisclosure'
+expect: a report without the blocked-gate line was accepted
+why:    the blocked-gate line is the whole consideration for pushing untested work. A report rendered without it (before the finish, or by hand) must not count as landed.
+--- old
+	return append([]string{"## review-loop",
+		fmt.Sprintf("%d cycle(s) · %d agent(s)", len(r.Cycles), r.AgentsSpent())},
+		r.GateDisclosures()...)
+--- new
+	return []string{"## review-loop",
+		fmt.Sprintf("%d cycle(s) · %d agent(s)", len(r.Cycles), r.AgentsSpent())}

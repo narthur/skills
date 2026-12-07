@@ -524,7 +524,10 @@ func TestThePushGateFindsWhatThisPackageWrites(t *testing.T) {
 		`{"run_id":"` + id + `","phase":"plan","planned_at":"2026-01-01T00:00:00","repo":"x","agent_cap":8}`,
 		`{"run_id":"` + id + `","phase":"cycle","n":1,"applied":3,"agents":9}`,
 		`{"run_id":"` + id + `","phase":"cycle","n":2,"applied":1,"agents":4}`,
-		`{"run_id":"` + id + `","phase":"finish","outcome":"cycle-limit"}`,
+		// A blocked gate, whose disclosure is part of the fingerprint: its reason carries a
+		// pipe and a newline, so a render that escaped or split it differently from
+		// record.GateDisclosures would fail here rather than refuse every such push.
+		`{"run_id":"` + id + `","phase":"finish","outcome":"cycle-limit","executed":{"evidence_gate":{"status":"blocked","reason":"tried a | b;\n no key"}}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(store, []byte(rows), 0o644); err != nil {
 		t.Fatal(err)
@@ -541,6 +544,9 @@ func TestThePushGateFindsWhatThisPackageWrites(t *testing.T) {
 	body, err := Render(r, id, conv, "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(body, "> **Manual-testing evidence gate BLOCKED — not run before the push: tried a | b; no key**") {
+		t.Errorf("the blocked gate's disclosure is not in the body:\n%s", body)
 	}
 	if _, err := WritePending(dir, id, conv, "", body); err != nil {
 		t.Fatal(err)

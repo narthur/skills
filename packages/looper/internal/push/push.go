@@ -3,9 +3,10 @@
 //
 // The decision is split in two on purpose. "We stopped looking" is a DISCLOSURE: a capped or
 // halted run pushes and owes the line record.Disclosure derives, because a cap that strands
-// commits just moves the decision back to a human every time. "It is broken" is a BLOCK: a
-// recorded broken outcome, a blocked evidence gate, an unresolved finding, the default
-// branch. So is "there is no evidence": no readable record, or a record never finished.
+// commits just moves the decision back to a human every time. So does an evidence or
+// measurement gate that could not run (record.GateDisclosures). "It is broken" is a BLOCK: a
+// recorded broken outcome, an unresolved finding, the default branch. "There is no evidence"
+// is a BLOCK too: no readable record, or a record never finished.
 // Conflating the two is what made the old `--clean-exit` flag the whole gate.
 package push
 
@@ -37,8 +38,12 @@ var BrokenOutcomes = []string{"test-failure", "blocked", "abandoned"}
 type State struct {
 	// Convergence is derived from the record, never asserted — see record.Convergence.
 	Convergence string
-	// GateState is "passed", "skipped" or "blocked".
-	GateState      string
+	// GateState is "passed", "skipped" or "blocked"; see GateDisclosed for what "blocked" needs.
+	GateState string
+	// GateDisclosed is true when the finish row records an evidence or measurement gate as
+	// blocked (record.GateDisclosures). Derived, never asserted: a blocked gate pushes with
+	// its disclosure, and the flag alone cannot stand in for the record of what was tried.
+	GateDisclosed  bool
 	UnresolvedSkip bool
 	Branch         string
 	DefaultBranch  string
@@ -104,8 +109,14 @@ func Decide(s State) (bool, string) {
 	if s.Unreported != "" {
 		return false, s.Unreported
 	}
-	if s.GateState == "blocked" {
-		return false, "evidence gate blocked or hit its restart cap"
+	// A gate that could not run discloses and pushes. The flag
+	// refuses when the record does not say which gate and why, because the disclosure is the
+	// whole consideration for pushing untested work, and it is rendered from the finish row.
+	if s.GateState == "blocked" && !s.GateDisclosed {
+		return false, "gate-state blocked, but no evidence_gate or measurement_gate is recorded " +
+			"as blocked, so there is nothing to disclose — a defect or measurement gap left at the " +
+			"restart cap is --outcome blocked; a gate that could not run needs a fresh run that records it as " +
+			"{\"status\":\"blocked\",\"reason\":\"<tried; missing>\"}"
 	}
 	if s.UnresolvedSkip {
 		return false, "a 50-79 finding was skipped without 'remember as dismissal' — unresolved"
@@ -123,14 +134,18 @@ func Decide(s State) (bool, string) {
 	if !s.UpstreamExists {
 		where = "feature branch has no upstream yet — push with -u"
 	}
+	gate := "evidence gate ok"
+	if s.GateDisclosed {
+		gate = "a post-loop gate blocked (disclosed)"
+	}
 	if s.Convergence == record.Converged {
-		return true, fmt.Sprintf("converged, evidence gate ok, %s", where)
+		return true, fmt.Sprintf("converged, %s, %s", gate, where)
 	}
 	conv := s.Convergence
 	if conv == "" {
 		conv = record.Unknown
 	}
-	return true, fmt.Sprintf("%s (review not finished), evidence gate ok, %s", conv, where)
+	return true, fmt.Sprintf("%s (review not finished), %s, %s", conv, gate, where)
 }
 
 // Fingerprint is the set of strings a real rendered report must contain for THIS run.
@@ -153,8 +168,12 @@ func Fingerprint(r *record.Run) []string {
 	// REPRODUCED IN A FIXTURE and never seen on a real PR. An earlier version of this comment
 	// called it "a real incident", which is the blurring that docstring exists to warn about;
 	// record.AgentsSpent carries the corrected framing and the argument that needs no incident.
-	return []string{"## review-loop",
-		fmt.Sprintf("%d cycle(s) · %d agent(s)", len(r.Cycles), r.AgentsSpent())}
+	//
+	// Each blocked-gate disclosure too: that line is the whole consideration for pushing
+	// untested work, so a report that lacks it has not delivered what the push owes.
+	return append([]string{"## review-loop",
+		fmt.Sprintf("%d cycle(s) · %d agent(s)", len(r.Cycles), r.AgentsSpent())},
+		r.GateDisclosures()...)
 }
 
 // ReportLanded reports whether this run's rendered report has reached somewhere a reader
@@ -373,7 +392,8 @@ func shTimeout(repo string, budget time.Duration, prog string, args ...string) (
 }
 
 // Result is what the subcommand prints, field for field as push-check.py's JSON. Disclose is
-// a pointer so a converged run emits `null` rather than `""` or no key at all; SKILL.md
+// a pointer so a run that owes no disclosure (converged, and no gate recorded blocked) emits
+// `null` rather than `""` or no key at all; SKILL.md
 // Step 14 reads this, and the two are not the same answer to "what must the PR say".
 type Result struct {
 	Push        bool    `json:"push"`
@@ -391,7 +411,8 @@ type CheckParams struct {
 	// Store is the run record's path; see record.StorePath for the default.
 	Store string
 	RunID string
-	// GateState is "passed", "skipped" or "blocked".
+	// GateState is "passed", "skipped" or "blocked". "blocked" pushes only when the finish
+	// row records an evidence or measurement gate as blocked; otherwise it refuses.
 	GateState      string
 	UnresolvedSkip bool
 	// Branch and DefaultBranch are read from git in Repo when "" — the current branch, and
@@ -551,9 +572,11 @@ func Check(p CheckParams) (Result, error) {
 				"finish was recorded, its line may be torn\n", p.RunID, p.Store)
 		}
 	}
+	gateLines := r.GateDisclosures()
 	push, reason := Decide(State{
 		Convergence:    conv,
 		GateState:      p.GateState,
+		GateDisclosed:  len(gateLines) > 0,
 		UnresolvedSkip: p.UnresolvedSkip,
 		Branch:         branch,
 		DefaultBranch:  defBranch,
@@ -564,10 +587,28 @@ func Check(p CheckParams) (Result, error) {
 		Unfinished:     unfinished,
 	})
 	res := Result{Push: push, Reason: reason, Convergence: conv}
-	if disclose != "" {
-		res.Disclose = &disclose
+	// One line: each blocked gate's disclosure first, then the convergence one. The same order
+	// the report renders them in, and for the same reason: a gate line is the condition the push
+	// was made on, and the PR summary repeats this string verbatim.
+	parts := make([]string, 0, len(gateLines)+1)
+	for _, l := range gateLines {
+		parts = append(parts, sentence(l))
+	}
+	if joined := strings.TrimSpace(strings.Join(append(parts, disclose), " ")); joined != "" {
+		res.Disclose = &joined
 	}
 	return res, nil
+}
+
+// sentence ends a gate line with a full stop unless its recorded reason already ends a
+// sentence. A gate line ends in free text, and in the one-line disclose the next line
+// follows it after a space: unterminated, "no analytics key in this sandbox Review CAPPED
+// at …" reads as one sentence. The report renders each line on its own and needs no stop.
+func sentence(l string) string {
+	if strings.HasSuffix(l, ".") || strings.HasSuffix(l, "!") || strings.HasSuffix(l, "?") {
+		return l
+	}
+	return l + "."
 }
 
 // Encode renders the result as the subcommand prints it. HTML escaping off, because

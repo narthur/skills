@@ -1,0 +1,10 @@
+target: internal/plan/plan.go
+verify: go test ./internal/plan/ -count=1 -run 'TestANoPRRunPlansBothGates'
+expect: evidence_gate planned "skip"
+why:    2026-12-04: the push gate forces loop → push → PR, so a fresh branch never has a PR when the plan is made. Skipping the evidence gate there, "deferred to Step 0c", meant it never ran in the planner/builder setup: TaskRatchet #1515 merged untested.
+--- old
+	if a.runtimeChange {
+		set("evidence_gate", gate("run", "runtime behavior changes — test before the push; "+
+--- new
+	if a.runtimeChange && hasPR {
+		set("evidence_gate", gate("run", "runtime behavior changes — test before the push; "+

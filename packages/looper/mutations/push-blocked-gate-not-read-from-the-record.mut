@@ -1,0 +1,8 @@
+target: internal/push/push.go
+verify: go test ./internal/push/ -count=1 -run 'TestABlockedGatePushesWithItsDisclosure'
+expect: a recorded blocked gate refused the push
+why:    the blocked-gate disclosure is derived from the finish row, never asserted by the caller. Without reading it, a recorded blocked gate is refused as if nothing had been recorded, and the push owes no line saying what went untested.
+--- old
+	gateLines := r.GateDisclosures()
+--- new
+	var gateLines []string

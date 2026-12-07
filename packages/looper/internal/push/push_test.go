@@ -28,7 +28,8 @@ func TestDecide(t *testing.T) {
 		push   bool
 		reason string // substring; "" asserts nothing about the text
 	}{
-		// Converged pushes with no disclosure owed, whatever the gate did.
+		// Converged with a passed or skipped gate pushes with no disclosure owed; a gate recorded
+		// blocked is covered below.
 		{"converged with a passed gate", with(ok, func(s *State) {
 			s.Convergence, s.GateState = record.Converged, "passed"
 		}), true, "converged, evidence gate ok"},
@@ -55,15 +56,30 @@ func TestDecide(t *testing.T) {
 			s.GateState = "passed"
 		}), true, "unknown (review not finished)"},
 
-		// What genuinely blocks is a different question: broken, not unfinished.
-		{"a blocked gate blocks", with(ok, func(s *State) {
+		// A gate that could not run DISCLOSES and pushes (2026-12-04): once the evidence and
+		// measurement gates run before the push, a hard block would stall every branch whose
+		// local testing needs credentials the agent lacks.
+		{"a recorded blocked gate pushes", with(ok, func(s *State) {
+			s.Convergence, s.GateState, s.GateDisclosed = record.Converged, "blocked", true
+		}), true, "converged, a post-loop gate blocked (disclosed)"},
+		{"a recorded blocked gate pushes whatever the flag said", with(ok, func(s *State) {
+			s.Convergence, s.GateState, s.GateDisclosed = record.Converged, "passed", true
+		}), true, "a post-loop gate blocked (disclosed)"},
+		{"a recorded blocked gate on an unfinished review pushes", with(ok, func(s *State) {
+			s.Convergence, s.GateState, s.GateDisclosed = record.Capped, "blocked", true
+		}), true, "capped (review not finished), a post-loop gate blocked (disclosed)"},
+		// The flag with nothing recorded behind it still refuses: the disclosure is rendered
+		// from the finish row, so without one there is nothing for the push to owe.
+		{"a blocked flag with no recorded gate refuses", with(ok, func(s *State) {
 			s.Convergence, s.GateState = record.Converged, "blocked"
-		}), false, "evidence gate blocked"},
-		// And it outranks convergence either way, so an unconverged run cannot push past a
-		// real blocker by virtue of being merely unfinished.
-		{"a blocked gate outranks an unfinished review", with(ok, func(s *State) {
+		}), false, "nothing to disclose"},
+		{"a blocked flag with no recorded gate outranks an unfinished review", with(ok, func(s *State) {
 			s.Convergence, s.GateState = record.Capped, "blocked"
-		}), false, "evidence gate blocked"},
+		}), false, "nothing to disclose"},
+		// A recorded broken outcome still outranks a disclosed gate.
+		{"a broken outcome outranks a disclosed gate", with(ok, func(s *State) {
+			s.Convergence, s.GateState, s.GateDisclosed, s.Outcome = record.Converged, "blocked", true, "blocked"
+		}), false, "blocked — broken"},
 		{"an unresolved skip blocks", with(ok, func(s *State) {
 			s.Convergence, s.GateState, s.UnresolvedSkip = record.Converged, "passed", true
 		}), false, "skipped without 'remember as dismissal'"},
@@ -1358,4 +1374,145 @@ func noStore(t *testing.T) {
 	t.Helper()
 	t.Setenv("REVIEW_LOOP_HOME", "")
 	t.Setenv("HOME", "")
+}
+
+// A gate that could not run pushes with a disclosure carrying the recorded reason, and the
+// report must carry that line to count as landed.
+func TestABlockedGatePushesWithItsDisclosure(t *testing.T) {
+	shimGh(t, "exit 1")
+	dir, _ := repo(t)
+	const why = "tried pnpm dev; STRIPE_SECRET_KEY is not set, so checkout cannot be exercised"
+	store := writeStore(t,
+		`{"run_id":"blk1","phase":"plan","planned_at":"2026-01-01T00:00:00","repo":"x","agent_cap":40,"gates":{"evidence_gate":{"planned":"run"},"measurement_gate":{"planned":"run"}}}`,
+		`{"run_id":"blk1","phase":"cycle","n":1,"applied":0,"asked":0,"agents":3}`,
+		`{"run_id":"blk1","phase":"finish","outcome":"clean","executed":{"evidence_gate":{"status":"blocked","reason":"`+why+`"},"measurement_gate":{"status":"done"}}}`)
+	runs, err := record.Load(store, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runs["blk1"]
+	lines := r.GateDisclosures()
+	if len(lines) != 1 || !strings.Contains(lines[0], why) || !strings.Contains(lines[0], "BLOCKED") {
+		t.Fatalf("GateDisclosures = %q, want one BLOCKED line carrying the reason", lines)
+	}
+	check := func() Result {
+		t.Helper()
+		res, err := Check(CheckParams{Store: store, RunID: "blk1", GateState: "blocked",
+			Branch: "feat/x", DefaultBranch: "main", Repo: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	// A report rendered before the gate's line existed does not satisfy the gate: the line is
+	// the whole consideration for pushing untested work.
+	landReport(t, "blk1", []string{"## review-loop", "1 cycle(s) · 3 agent(s)"})
+	if res := check(); res.Push {
+		t.Errorf("a report without the blocked-gate line was accepted: %+v", res)
+	}
+
+	landReport(t, "blk1", Fingerprint(r))
+	res := check()
+	if !res.Push {
+		t.Fatalf("a recorded blocked gate refused the push: %q", res.Reason)
+	}
+	if res.Disclose == nil || *res.Disclose != lines[0]+"." {
+		t.Errorf("disclose = %v, want the gate's line %q, full-stopped", deref(res.Disclose), lines[0])
+	}
+	if !strings.Contains(res.Reason, "a post-loop gate blocked (disclosed)") {
+		t.Errorf("reason %q does not say the gate was disclosed", res.Reason)
+	}
+}
+
+// Both gates blocked: one line each, evidence first, joined into the one disclose string, and
+// the report must carry both. The record decides, so a `passed` flag still owes the lines.
+func TestTwoBlockedGatesDiscloseBothInOrder(t *testing.T) {
+	shimGh(t, "exit 1")
+	dir, _ := repo(t)
+	store := writeStore(t,
+		`{"run_id":"blk2","phase":"plan","planned_at":"2026-01-01T00:00:00","repo":"x","agent_cap":40,"gates":{"evidence_gate":{"planned":"run"},"measurement_gate":{"planned":"run"}}}`,
+		`{"run_id":"blk2","phase":"cycle","n":1,"applied":0,"asked":0,"agents":3}`,
+		`{"run_id":"blk2","phase":"finish","outcome":"clean","executed":{"measurement_gate":{"status":"blocked","reason":"no analytics access"},"evidence_gate":{"status":"blocked","reason":"no dev env"}}}`)
+	runs, err := record.Load(store, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runs["blk2"]
+	lines := r.GateDisclosures()
+	if len(lines) != 2 || !strings.Contains(lines[0], "no dev env") || !strings.Contains(lines[1], "no analytics access") {
+		t.Fatalf("GateDisclosures = %q, want the evidence line then the measurement line", lines)
+	}
+	fp := Fingerprint(r)
+	landReport(t, "blk2", fp[:len(fp)-1])
+	for _, gs := range []string{"blocked", "passed"} {
+		if res, _ := Check(CheckParams{Store: store, RunID: "blk2", GateState: gs, Branch: "feat/x", DefaultBranch: "main", Repo: dir}); res.Push {
+			t.Errorf("gate-state %s: a report missing the second gate's line was accepted", gs)
+		}
+	}
+	landReport(t, "blk2", fp)
+	for _, gs := range []string{"blocked", "passed"} {
+		res, err := Check(CheckParams{Store: store, RunID: "blk2", GateState: gs, Branch: "feat/x", DefaultBranch: "main", Repo: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.Push {
+			t.Fatalf("gate-state %s: refused: %q", gs, res.Reason)
+		}
+		if want := lines[0] + ". " + lines[1] + "."; res.Disclose == nil || *res.Disclose != want {
+			t.Errorf("gate-state %s: disclose = %v, want %q", gs, deref(res.Disclose), want)
+		}
+	}
+}
+
+// On an unconverged run every gate line leads, each ended as a sentence, and the convergence
+// disclosure follows. A reason that already ends a sentence gets no second stop. Without the
+// stop "no dev env" runs into the next gate line, as a last unterminated reason would run into
+// "Review CAPPED", and the PR summary repeats that verbatim.
+func TestGateLinesLeadTheConvergenceLineAsSentences(t *testing.T) {
+	shimGh(t, "exit 1")
+	dir, _ := repo(t)
+	store := writeStore(t,
+		`{"run_id":"blk3","phase":"plan","planned_at":"2026-01-01T00:00:00","repo":"x","agent_cap":8,"gates":{"evidence_gate":{"planned":"run"},"measurement_gate":{"planned":"run"}}}`,
+		`{"run_id":"blk3","phase":"cycle","n":1,"applied":3,"agents":9}`,
+		`{"run_id":"blk3","phase":"finish","outcome":"cycle-limit","executed":{"evidence_gate":{"status":"blocked","reason":"no dev env"},"measurement_gate":{"status":"blocked","reason":"no analytics access."}}}`)
+	runs, err := record.Load(store, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runs["blk3"]
+	lines := r.GateDisclosures()
+	conv, err := r.Disclosure()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 2 || !strings.HasPrefix(conv, "Review CAPPED") {
+		t.Fatalf("fixture: GateDisclosures = %q, Disclosure = %q", lines, conv)
+	}
+	landReport(t, "blk3", Fingerprint(r))
+	res, err := Check(CheckParams{Store: store, RunID: "blk3", GateState: "blocked", Branch: "feat/x", DefaultBranch: "main", Repo: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Push {
+		t.Fatalf("refused: %q", res.Reason)
+	}
+	if want := lines[0] + ". " + lines[1] + " " + conv; res.Disclose == nil || *res.Disclose != want {
+		t.Errorf("disclose not gate sentences then the convergence line:\n got %q\nwant %q", deref(res.Disclose), want)
+	}
+}
+
+// A reason already ending in any sentence terminator keeps it; only an unterminated one gains a
+// stop. The capped-run test above covers "." and the bare case; this one pins "!" and "?".
+func TestSentenceKeepsAnExistingTerminator(t *testing.T) {
+	for in, want := range map[string]string{
+		"no dev env":         "no dev env.",
+		"no dev env.":        "no dev env.",
+		"Stripe is down!":    "Stripe is down!",
+		"is the key needed?": "is the key needed?",
+	} {
+		if got := sentence(in); got != want {
+			t.Errorf("sentence(%q) = %q, want %q", in, got, want)
+		}
+	}
 }

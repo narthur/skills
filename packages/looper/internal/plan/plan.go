@@ -96,7 +96,8 @@ func threatModel() (map[string]any, string) {
 	return tm, ""
 }
 
-// prExists: is there a PR for this branch? Gates the report, evidence and measurement.
+// prExists: is there a PR for this branch? Gates only where the report goes. The evidence and
+// measurement gates run before the push whether or not a PR exists; only their publishing waits.
 func prExists() bool {
 	rc, out, _ := run(ghTimeout, "gh", "pr", "view", "--json", "number", "-q", ".number")
 	if rc != 0 || out == "" {
@@ -504,17 +505,15 @@ func build(c contextJSON, a answers) obj {
 	}
 
 	// --- post-loop gates
-	switch {
-	case a.runtimeChange && hasPR:
-		set("evidence_gate", gate("run", "runtime behavior changes and a PR exists to attach evidence to"))
-	case !a.runtimeChange:
-		set("evidence_gate", gate("skip", "diff changes no runtime functionality"))
-	default:
-		set("evidence_gate", gate("skip", "no PR to attach evidence to — deferred, not dropped (Step 0c)"))
-	}
+	// No PR is not a reason to skip: the push gate forces loop → push → PR, so a fresh branch
+	// never has one here, and a gate deferred to "when the PR appears" never runs. Testing needs no PR; only the evidence's
+	// publishing does, and it waits in the pending report until one exists.
 	if a.runtimeChange {
+		set("evidence_gate", gate("run", "runtime behavior changes — test before the push; "+
+			"the evidence posts to the PR, or waits in the pending report until one exists"))
 		set("measurement_gate", gate("run", "user-facing behavior may change — waive in the report if the repo cannot measure"))
 	} else {
+		set("evidence_gate", gate("skip", "diff changes no runtime functionality"))
 		set("measurement_gate", gate("skip", "no user-facing behavior change"))
 	}
 

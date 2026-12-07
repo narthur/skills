@@ -65,8 +65,8 @@ exit=0
       "reason": "fast path runs no conditional agents"
     },
     "evidence_gate": {
-      "planned": "skip",
-      "reason": "no PR to attach evidence to \u2014 deferred, not dropped (Step 0c)"
+      "planned": "run",
+      "reason": "runtime behavior changes \u2014 test before the push; the evidence posts to the PR, or waits in the pending report until one exists"
     },
     "measurement_gate": {
       "planned": "run",
@@ -82,7 +82,7 @@ agent_cap=40
 base="main"
 branch="feature"
 changed_lines=40
-gates={"agent_10_prior_feedback":{"planned":"skip","reason":"fast path runs no conditional agents"},"agent_11_spec":{"planned":"skip","reason":"fast path runs no conditional agents"},"agent_7_structural":{"planned":"skip","reason":"fast path runs no conditional agents"},"agent_8_observability":{"planned":"skip","reason":"fast path runs no conditional agents"},"agent_9_intent":{"planned":"skip","reason":"fast path runs no conditional agents"},"evidence_gate":{"planned":"skip","reason":"no PR to attach evidence to — deferred, not dropped (Step 0c)"},"learnings_capture":{"planned":"run","reason":"always"},"measurement_gate":{"planned":"run","reason":"user-facing behavior may change — waive in the report if the repo cannot measure"},"pr_report":{"planned":"skip","reason":"no PR for this branch — defer to the pending-report file, or report in-session on a repo that does not use PRs"},"record_reviewed":{"planned":"run","reason":"on clean exit"},"security_review":{"planned":"skip","reason":"fast path folds the finder into the single reviewer"},"staleness_sweep":{"planned":"skip","reason":"10 learnings entries — under the 40 threshold"},"threat_model":{"planned":"run","reason":"no threat model yet — bounded bootstrap"},"upstream_drift_check":{"planned":"run","reason":"cheap, no LLM"}}
+gates={"agent_10_prior_feedback":{"planned":"skip","reason":"fast path runs no conditional agents"},"agent_11_spec":{"planned":"skip","reason":"fast path runs no conditional agents"},"agent_7_structural":{"planned":"skip","reason":"fast path runs no conditional agents"},"agent_8_observability":{"planned":"skip","reason":"fast path runs no conditional agents"},"agent_9_intent":{"planned":"skip","reason":"fast path runs no conditional agents"},"evidence_gate":{"planned":"run","reason":"runtime behavior changes — test before the push; the evidence posts to the PR, or waits in the pending report until one exists"},"learnings_capture":{"planned":"run","reason":"always"},"measurement_gate":{"planned":"run","reason":"user-facing behavior may change — waive in the report if the repo cannot measure"},"pr_report":{"planned":"skip","reason":"no PR for this branch — defer to the pending-report file, or report in-session on a repo that does not use PRs"},"record_reviewed":{"planned":"run","reason":"on clean exit"},"security_review":{"planned":"skip","reason":"fast path folds the finder into the single reviewer"},"staleness_sweep":{"planned":"skip","reason":"10 learnings entries — under the 40 threshold"},"threat_model":{"planned":"run","reason":"no threat model yet — bounded bootstrap"},"upstream_drift_check":{"planned":"run","reason":"cheap, no LLM"}}
 head="aa34016ccf7141b5acfd90d9981931fcaa62ab85"
 inputs={"attacker_reachable":false,"behavioral_goal":true,"logic":false,"runtime_behavior_change":true,"spec_artifact":false}
 orchestrator_model="m"

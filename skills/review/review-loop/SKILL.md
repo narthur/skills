@@ -38,14 +38,14 @@ cat <run dir>/context.json
 
 `<run dir>` is the absolute path `mktemp` printed; write it out in full in every later command, since shell state does not survive between calls. If `mktemp` failed or printed nothing, stop rather than improvise a path: a relative or empty one resolves against the working directory, which is the repo under review. Save the context rather than reading it straight off the terminal: Step 0b needs the same JSON as a file, and re-running `looper context` there would re-fetch and could resolve a different base. Once Step 0b prints the `run_id`, rename the dir to `~/.claude/review-loop/run/<run_id>` (`mv <run dir> ~/.claude/review-loop/run/<run_id>`) and use that path from then on, so the inputs on disk carry the id the record carries.
 
-**The run dir holds every per-run input** — the context JSON, the diffs, the briefs, the spec artifact, the prior PR comments, the findings narrative (always `narrative.md`, the file `pr-report` reads when `--findings-file` is not given), a deferred PR report (`pending-report.md`, Step 14), any script you run looper through. It is `~/.claude/review-loop/run/<run_id>/` because:
+**The run dir holds every per-run input** — the context JSON, the diffs, the briefs, the spec artifact, the prior PR comments, the findings narrative (always `narrative.md`, the file `pr-report` reads when `--findings-file` is not given), a deferred PR report (`pending-report.md`, Step 14), the evidence gate's screenshots and recordings (`evidence/`, Step 13), any script you run looper through. It is `~/.claude/review-loop/run/<run_id>/` because:
 
 - **It is the same path inside and outside the sandbox.** `$TMPDIR` is not: it resolves to a different directory with the sandbox on vs. off, so a file written by an unsandboxed `gh` fetch could silently miss the copy the agents read (that is how Agent #11 once got an empty spec).
 - **It is outside `.git`.** Claude Code's worktree isolation refuses any command naming a path under `.git/`, so the old locations, `$(git rev-parse --git-dir)/review-loop-context.json` and `<git-common-dir>/info/review-loop-run/`, could not be written by a worktree-isolated builder at all.
 - **It is per run.** `<git-common-dir>` is shared by every worktree of the repo, and a fixed dir there was clobbered mid-fan-out by concurrent sessions in other worktrees, which then reviewed another session's diff. A run id belongs to one run.
 - **`~/.claude/review-loop/` is already where looper writes `runs.jsonl`**, so any session that can run the loop can write there.
 
-Delete a run dir once its run is closed (a finish or abandon row, which `~/.local/bin/looper record show --run-id <run_id>` lists) **and** nothing in it is still owed: a run dir whose `pending-report.md` has not been flushed (Step 0c) stays, since that file is the only copy of the run's report. A `new.*` dir with no run id was a Step 0 that never reached a plan, and may go once its session has ended.
+Delete a run dir once its run is closed (a finish or abandon row, which `~/.local/bin/looper record show --run-id <run_id>` lists) **and** nothing in it is still owed: a run dir whose `pending-report.md` has not been flushed (Step 0c) stays, since that file is the only copy of the run's report, and its `evidence/` holds the files that report attaches. A `new.*` dir with no run id was a Step 0 that never reached a plan, and may go once its session has ended.
 
 **The ledgers live in the repo's store**, `<store>`: the directory `~/.local/bin/looper home` prints (`~/.claude/review-loop/repos/<name>-<hash>/`, under `$REVIEW_LOOP_HOME` when that is set). It holds `<store>/threat-model.md`, `<store>/deferred.md` and `<store>/learnings.md`. There is one store per repo, shared by every branch and worktree of it, and it is outside `.git` for the same reason the run dir is, so a worktree-isolated session writes the ledgers like any other. Ledgers left at the old place, `<git-common-dir>/info/review-loop-<name>.md`, are moved in the first time looper looks for them. Write the printed path out in full in every later command, as with the run dir.
 
@@ -113,7 +113,7 @@ If `looper plan` prints an alarm on stderr, a gate has failed to complete three 
 
 ## Step 0c: Backfill a deferred PR report (triggered)
 
-The push-gate forces the order `loop → push → create PR` for a fresh branch, so the loop almost always finishes **before** a PR exists. Step 14 defers the summary comment and evidence to `~/.claude/review-loop/run/<run_id>/pending-report.md` rather than dropping them; this step flushes that once a PR appears.
+The push-gate forces the order `loop → push → create PR` for a fresh branch, so the loop almost always finishes **before** a PR exists. The evidence and measurement gates (Steps 13 and 13.5) still run before the push; only *publishing* waits. Step 14 writes the summary comment, with the gates' evidence and measurement plan in its narrative, to `~/.claude/review-loop/run/<run_id>/pending-report.md` rather than dropping it, and keeps screenshots beside it in the run dir's `evidence/`. This step posts that once a PR appears, attaching the stored screenshots. It runs a gate only for a run that never ran it (`references/report-format.md` Step 0c step 2 says how to tell).
 
 ```bash
 ~/.local/bin/looper record pending --all
@@ -197,7 +197,8 @@ knows it was considered rather than forgotten.
 
 **To resolve a deferral** (a run fixed the deferred defect), do not delete the entry: the fix is
 on this branch only, and the store is shared with every other branch. Add a line under the entry
-naming the commit that fixed it, on its own line (a leading `- ` is allowed):
+naming the commit that fixed it, on its own line (a leading dash and one space, as in
+`- RESOLVED @ …`, is allowed):
 
 ```
   RESOLVED @ <sha> (run <run_id>)
@@ -320,7 +321,7 @@ If the loop exits with work still outstanding:
     decision back to the user.
 ```
 
-On a clean loop exit, run the manual-testing evidence gate (Step 13) before the final report/auto-push (Step 14). If the gate's testing uncovers a real issue, fix + commit + restart the loop from cycle 1 (see Step 13).
+On a clean loop exit, run the manual-testing evidence gate (Step 13) before the final report/auto-push (Step 14), whether or not a PR exists yet. If the gate's testing uncovers a real issue, fix + commit + restart the loop from cycle 1 (see Step 13).
 
 ## Step 4a: Code-analysis pass (deterministic tools)
 
@@ -625,26 +626,24 @@ If the user explicitly says "remember globally" or "remember for all repos", off
 
 ## Step 13: Manual-Testing Evidence Gate
 
-Runs **only after everything else passes** — a clean loop exit (auto-fix bucket empty, tests green, no unresolved high-risk findings). It is the last gate before Step 14's report/auto-push.
+Runs **only after everything else passes** — a clean loop exit (auto-fix bucket empty, tests green, no unresolved high-risk findings). It is the last gate before Step 14's report/auto-push, and it runs **before the push whether or not a PR exists**. Testing needs no PR; only publishing the evidence does. On a fresh branch there is never a PR yet, because the push gate forces loop → push → PR, so a gate that waited for one would run before the merge only if Step 0c's backfill happened to run first, which nothing guarantees.
 
-**Skip entirely** (say so in one line in the final report) when either:
+**Skip entirely** (say so in one line in the final report) only when **the diff changes no runtime functionality** — docs, comments, config, dependency bumps, CI-only changes, or pure refactors already pinned by tests. The gate is about *changed behavior*, and when in doubt, run it. A missing PR is not a reason to skip.
 
-- **No PR exists** for the branch (`gh pr view` fails) — there's nowhere to attach evidence *yet*. This is **deferred, not dropped**: Step 14 records the deferral (`~/.claude/review-loop/run/<run_id>/pending-report.md`) and Step 0c runs this gate once a PR appears. Only genuinely skip when the second condition also holds.
-- **The diff changes no runtime functionality** — docs, comments, config, dependency bumps, CI-only changes, or pure refactors already pinned by tests. The gate is about *changed behavior*, and when in doubt, run it.
-
-Otherwise the gate is active — **Read `references/evidence-gate.md`** and follow it: 13a (check the PR for sufficient existing evidence) → 13b (stand up the app and produce evidence yourself if missing — playwright for UI, real requests for API/CLI) → 13c (publish to the PR; or on a found issue, stop, fix, and restart the loop from cycle 1, capped at 2 restarts; or report "can't test" and don't push).
+Otherwise the gate is active — **Read `references/evidence-gate.md`** and follow it: 13a (only when a PR exists: check it for sufficient existing evidence) → 13b (stand up the app and produce evidence yourself — playwright for UI, real requests for API/CLI — saving files to the run dir) → 13c (publish to the PR, or with no PR put the evidence in the narrative so it travels in the pending report; or on a found issue, clear the run's `evidence/` and the narrative's evidence section, fix, and restart the loop from cycle 1, capped at 2 restarts; or, when it can't test, record the gate as blocked. What a blocked gate or a defect at the cap does to the push is in `references/finish.md` §3, *Blocked evidence and measurement gates*).
 
 ## Step 13.5: Impact Measurement Gate
 
-Runs **immediately after Step 13 passes**, on the same clean-exit precondition. Step 13 proves the change works; this gate proves you'll be able to tell whether it *helped*. It is the last point where that's still fixable, because the fix is code in this PR — instrumentation added after merge has no pre-ship baseline to compare against.
+Runs **immediately after Step 13 passes** (or is recorded blocked), on the same clean-exit precondition, and like it **before the push whether or not a PR exists**. Step 13 proves the change works; this gate proves you'll be able to tell whether it *helped*. It is the last point where that's still fixable, because the fix is code in this PR — instrumentation added after merge has no pre-ship baseline to compare against.
 
 **Skip entirely** (say so in one line in the final report) when any holds:
 
 - **The diff changes no user-facing behavior** — same condition as Step 13, plus internal-only changes whose effect no user could experience. When in doubt, run it.
 - **The repo has no measurement capability at all** — no product-analytics events, no metrics client, no telemetry, no queryable usage data. Don't invent a stack to satisfy the gate; that's a project decision, not a review finding. (Mirrors Agent #8's "skip if the project logs nothing".)
-- **No PR exists** for the branch — **deferred, not dropped**, exactly as Step 13: Step 14 records it in `~/.claude/review-loop/run/<run_id>/pending-report.md` and Step 0c runs it once a PR appears.
 
-Otherwise the gate is active — **Read `references/measurement-gate.md`** and follow it: 13.5a (turn the Step 4b hypothesis into a five-line plan: effect, metric, baseline, window+threshold, guardrail) → 13.5b (verify in the code that each metric is actually emitted on the changed path, segmentable, flag-symmetric, and baseline-readable now) → 13.5c (publish the plan to the PR, **put it in a commit message so it survives in git**, and **file a Taskwarrior follow-up due at the window's end carrying the exact query**; or on a gap, stop, instrument in this PR, and restart the loop from cycle 1 — sharing Step 13's 2-restart cap; or waive with a stated reason).
+A missing PR is not a reason to skip: only posting the plan to the PR waits, in the pending report.
+
+Otherwise the gate is active — **Read `references/measurement-gate.md`** and follow it: 13.5a (turn the Step 4b hypothesis into a five-line plan: effect, metric, baseline, window+threshold, guardrail) → 13.5b (verify in the code that each metric is actually emitted on the changed path, segmentable, flag-symmetric, and baseline-readable now) → 13.5c (publish the plan to the PR, or with no PR into the narrative for the pending report; **put it in a commit message so it survives in git**, and **file a Taskwarrior follow-up due at the window's end carrying the exact query**, both before the push; or on a gap, stop, instrument in this PR, and restart the loop from cycle 1 — sharing Step 13's 2-restart cap; or waive with a stated reason; or, when it can't verify, record the gate as blocked. What a blocked gate or a gap at the cap does to the push is in `references/finish.md` §3, *Blocked evidence and measurement gates*).
 
 **A waiver is a real outcome, not a failure** — some changes genuinely can't be measured. It just has to be said out loud, with its reason, in the report and on the PR. What the gate exists to prevent is the silent version.
 
@@ -671,8 +670,9 @@ honesty rule, and the full "when NOT to auto-push" spec.
    **Pick the outcome by what stopped the run, broken tree first.** A Step 9 failure is
    `test-failure`, and a tree you know is broken is `blocked`, even with asks still open: pass the
    open count as `--asks` anyway, and never let `asks-open` stand in for a broken tree, since
-   `asks-open` pushes and gets stamped. (A blocked evidence or measurement gate is not an outcome; it
-   goes to push-check as `--gate-state blocked`.) With the tree sound, any question still owed to the
+   `asks-open` pushes and gets stamped. (A gate that could not run is a gate status, not an outcome; a
+   defect or measurement gap still open at the restart cap is the outcome `blocked`. Both are set out
+   in `references/finish.md` §3, *Blocked evidence and measurement gates*.) With the tree sound, any question still owed to the
    user (interactive or not) is `asks-open`, even when the agent budget is also spent, and it derives
    `halted`, not `capped` (`unknown` if the run wrote no cycle rows); a spent budget with nothing owed is `cycle-limit`; nothing left at all is
    `clean`.
@@ -705,8 +705,10 @@ honesty rule, and the full "when NOT to auto-push" spec.
    one is missing**, so account for each gate or record an escalation. If a planned gate genuinely
    went unrun, add `--allow-unaccounted`: the run is recorded, the gate is named as unaccounted, and
    the tier becomes `partial`. Use `n/a` — which does *not* force `partial` — when the gate had
-   nothing to act on (no PR exists, the repo has no telemetry); use `skipped` when you chose not to
-   run one that could have run. Every status but `done` needs a reason. `partial` is the tier when any planned agent
+   nothing to act on (no PR exists to post the report to, the repo has no telemetry); use `skipped` when you chose not to
+   run one that could have run. A missing PR is not "nothing to act on" for the evidence or
+   measurement gate: both run before the push regardless (Steps 13 and 13.5). Use `blocked` for one of
+   those two that could not run, as `references/finish.md` §3, *Blocked evidence and measurement gates*, sets out. Every status but `done` needs a reason. `partial` is the tier when any planned agent
    failed or any planned gate went unexecuted. `looper record finish` derives that rather than accepting your
    claim, and it has to, because nothing downstream enforces it: the push gate never reads the tier
    and the PR label is keyed on `convergence`. The tier reaches the PR comment body and
@@ -734,12 +736,18 @@ honesty rule, and the full "when NOT to auto-push" spec.
    for a real reason: describing an unconverged tree as if it were final launders unfinished work
    into intent. *Posting* is the opposite — the less converged the run, the more the comment is
    load-bearing. With **no PR yet** both defer to `~/.claude/review-loop/run/<run_id>/pending-report.md`, and
-   Step 0c flushes them. The fast path and fast-path re-entry are included: a one-reviewer run
+   Step 0c flushes them. The evidence and measurement gates do not defer: they ran before this step,
+   and their evidence and plan ride in the narrative, so the pending report carries them. The fast path and fast-path re-entry are included: a one-reviewer run
    still posts (or defers) its summary, labelled as a fast-path cycle.
 
    Publish it **from the record, not from memory**:
 
-   Always write the narrative to `<run dir>/narrative.md` (the Write tool is simplest) and pass the file.
+   Always write the narrative to `<run dir>/narrative.md` and pass the file. With no PR, Steps 13 and
+   13.5 may already have put their `## Manual testing evidence` and `## Impact measurement` sections
+   there: Read the file first, then write it back with the findings added and those sections kept.
+   Dropping them loses the evidence write-up and the plan, which nothing else posts. On a retry,
+   replace the earlier findings rather than adding a second copy. With no file yet, the Write tool
+   is simplest.
    Without `--findings-file`, `pr-report` reads that same `<run dir>/narrative.md`, so a narrative
    written anywhere else is dropped; `--findings-file -` reads it from stdin
    instead, and stdin is read only when asked for, so an idle inherited pipe cannot hang the call.
@@ -805,6 +813,9 @@ honesty rule, and the full "when NOT to auto-push" spec.
    back to the user. A `capped` or `halted` run pushes and the output carries `disclose` — the line
    the PR summary must say, verbatim, about how far the review got. Omitting it turns a disclosed
    push into a silent one, which is worse than the stall it replaced.
+
+   **An evidence or measurement gate that could not run does not block the push either**; one
+   still failing at its restart cap does. The rule is in `references/finish.md` §3, *Blocked evidence and measurement gates*.
 
    **A recorded `test-failure`, `blocked` or `abandoned` outcome does block**, and outranks a
    converged review: that is "the tree is broken", not "we stopped looking". `asks-open` is not

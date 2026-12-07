@@ -65,8 +65,8 @@ exit=1
       "reason": "no written spec artifact \u2014 never synthesise one from the diff"
     },
     "evidence_gate": {
-      "planned": "skip",
-      "reason": "no PR to attach evidence to \u2014 deferred, not dropped (Step 0c)"
+      "planned": "run",
+      "reason": "runtime behavior changes \u2014 test before the push; the evidence posts to the PR, or waits in the pending report until one exists"
     },
     "measurement_gate": {
       "planned": "run",

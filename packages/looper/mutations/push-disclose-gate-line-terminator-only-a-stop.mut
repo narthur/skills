@@ -1,0 +1,8 @@
+target: internal/push/push.go
+verify: go test ./internal/push/ -count=1 -run 'TestSentenceKeepsAnExistingTerminator'
+expect: sentence("Stripe is down!")
+why:    a reason that already ends in "!" or "?" would gain a second terminator ("down!.") in the disclose line the PR summary repeats verbatim.
+--- old
+	if strings.HasSuffix(l, ".") || strings.HasSuffix(l, "!") || strings.HasSuffix(l, "?") {
+--- new
+	if strings.HasSuffix(l, ".") {

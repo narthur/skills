@@ -1,0 +1,9 @@
+target: internal/report/report.go
+verify: go test ./internal/report/ -count=1 -run 'TestThePushGateFindsWhatThisPackageWrites'
+expect: the blocked gate's disclosure is not in the body
+why:    a blocked evidence or measurement gate pushes on the strength of a disclosure at the top of the report. Left only in the gate table, it reads as one row among many, and the push gate's fingerprint would refuse every such report.
+--- old
+	for _, l := range r.GateDisclosures() {
+		add("> **"+l+"**", "")
+	}
+--- new
