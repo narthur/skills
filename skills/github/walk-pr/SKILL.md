@@ -162,16 +162,16 @@ Render the escape codes directly in your output so the terminal displays color.
 **Mirror to the side pane** (only when `session-view` is installed). Just before showing a hunk in chat, write the same header and diff lines to the side-pane view, as one Bash call:
 
 ```bash
-session-view write walk-pr --key <key> --lang '<filepath>' "File <F>/<total_files> · Hunk <H>/<hunks_in_file>" <<'EOF'
+session-view write walk-pr --key <key> --lang '<filepath>' "File <F>/<total_files> · Hunk <H>/<hunks_in_file>" <<'WALKPR_HUNK_END'
 <filepath>
 <one-sentence file description>
 Hunk <H>/<hunks_in_file> · +<added> -<removed> lines · <function context>
 
 <the hunk's @@ line, then its diff lines, plain: no ANSI escape codes>
-EOF
+WALKPR_HUNK_END
 ```
 
-Keep the `session-view write walk-pr --key <key> --lang '<filepath>' "<label>"` prefix exactly as shown. `--lang '<filepath>'` takes the hunk's file path in single quotes, as one literal argument (`--lang 'lib/foo.rb'`), so a path with spaces stays whole and a file named `$(id).rb` is never run. Write any `'` in the path as `'\''`. With bat installed the pane shows the code syntax-highlighted with a green `+` / red `-` column, otherwise plain text. Either way, write the diff lines plain, starting with the `@@` line: without it the pane falls back to plain text. Still show the full hunk in chat; the side pane is a copy, not a replacement. The question and the user's answers stay in chat only. If a write fails, say so in one line, stop mirroring for the rest of the walk, and carry on.
+Keep the `session-view write walk-pr --key <key> --lang '<filepath>' "<label>"` prefix exactly as shown. `--lang '<filepath>'` takes the hunk's file path in single quotes, as one literal argument (`--lang 'lib/foo.rb'`), so a path with spaces stays whole and a file named `$(id).rb` is never run. Write any `'` in the path as `'\''`. The body's first line is the bare path, so the delimiter is `WALKPR_HUNK_END`, not `EOF`: a PR file named `EOF` would otherwise end the heredoc early and run the hunk lines as shell. If the path is exactly `WALKPR_HUNK_END`, skip mirroring that file. With bat installed the pane shows the code syntax-highlighted with a green `+` / red `-` column, otherwise plain text. Either way, write the diff lines plain, starting with the `@@` line: without it the pane falls back to plain text. Still show the full hunk in chat; the side pane is a copy, not a replacement. The question and the user's answers stay in chat only. If a write fails, say so in one line, stop mirroring for the rest of the walk, and carry on.
 
 #### Understanding Check Loop
 

@@ -113,7 +113,7 @@ If `looper plan` prints an alarm on stderr, a gate has failed to complete three 
 
 ## Step 0c: Backfill a deferred PR report (triggered)
 
-The push-gate forces the order `loop → push → create PR` for a fresh branch, so the loop almost always finishes **before** a PR exists. The evidence and measurement gates (Steps 13 and 13.5) still run before the push; only *publishing* waits. Step 14 writes the summary comment, with the gates' evidence and measurement plan in its narrative, to `~/.claude/review-loop/run/<run_id>/pending-report.md` rather than dropping it, and keeps screenshots beside it in the run dir's `evidence/`. This step posts that once a PR appears, attaching the stored screenshots. It runs a gate only for a run that never ran it: a run from before 2026-12-04, when the gates themselves deferred.
+The push-gate forces the order `loop → push → create PR` for a fresh branch, so the loop almost always finishes **before** a PR exists. The evidence and measurement gates (Steps 13 and 13.5) still run before the push; only *publishing* waits. Step 14 writes the summary comment, with the gates' evidence and measurement plan in its narrative, to `~/.claude/review-loop/run/<run_id>/pending-report.md` rather than dropping it, and keeps screenshots beside it in the run dir's `evidence/`. This step posts that once a PR appears, attaching the stored screenshots. It runs a gate only for a run that never ran it (`references/report-format.md` Step 0c step 2 says how to tell).
 
 ```bash
 ~/.local/bin/looper record pending --all
@@ -744,8 +744,10 @@ honesty rule, and the full "when NOT to auto-push" spec.
 
    Always write the narrative to `<run dir>/narrative.md` and pass the file. With no PR, Steps 13 and
    13.5 may already have put their `## Manual testing evidence` and `## Impact measurement` sections
-   there: add the findings around them and keep them, since a fresh Write that drops them loses the
-   only copy of that evidence and plan. With no file yet, the Write tool is simplest.
+   there: Read the file first, then write it back with the findings added and those sections kept.
+   Dropping them loses the evidence write-up and the plan, which nothing else posts. On a retry,
+   replace the earlier findings rather than adding a second copy. With no file yet, the Write tool
+   is simplest.
    Without `--findings-file`, `pr-report` reads that same `<run dir>/narrative.md`, so a narrative
    written anywhere else is dropped; `--findings-file -` reads it from stdin
    instead, and stdin is read only when asked for, so an idle inherited pipe cannot hang the call.

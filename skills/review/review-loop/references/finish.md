@@ -58,9 +58,9 @@ On **any terminal exit** with **no PR yet** the comment is **deferred**, and so 
 when the exit was clean — the reconcile itself stays clean-exit-only. Write the
 report to `~/.claude/review-loop/run/<run_id>/pending-report.md` (shape in `references/report-format.md`) so
 Step 0c flushes them when the PR appears. The evidence and measurement gates are not deferred:
-they ran before this, and their evidence and plan are in the narrative the report carries. Adding the
-findings to `narrative.md` must keep those sections: replacing the file drops them before anything posts them. The comment posts directly on any terminal exit where a
-PR already exists.
+they ran before this, and their evidence and plan are in the narrative the report carries, so
+adding the findings must keep those sections (SKILL.md Step 14). The comment posts directly on any
+terminal exit where a PR already exists.
 
 ## 2. Record the reviewed commit
 

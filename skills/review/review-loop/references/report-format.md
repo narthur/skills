@@ -23,14 +23,13 @@ Then:
 **Use the script. Do not hand-render this.**
 
 ```bash
-printf '%s\n' "<your findings narrative>" \
-  | ~/.local/bin/looper pr-report --run-id <run_id> --findings-file - --post --label
+~/.local/bin/looper pr-report --run-id <run_id> --findings-file <run dir>/narrative.md --post --label </dev/null
 ```
 
 `looper pr-report` reads the run record and renders the factual half itself — convergence,
 the disclosure verbatim, every gate with planned-vs-actual and its reason, the cycle
 sequence, both sizing numbers with what was excluded, the agent roster, token spend —
-then appends the narrative from `--findings-file` (`-` is stdin, which looper reads only when named) unchanged. It also applies the
+then appends the narrative from `--findings-file` unchanged. Write it to `narrative.md` as SKILL.md Step 14 says, keeping any evidence and measurement sections the gates put there; `-` reads stdin instead, which skips those sections. It also applies the
 `review:converged|capped|halted|unknown` label.
 
 This exists because hand-rendering this block is the most-dropped step in the skill: it
@@ -147,11 +146,14 @@ or its description was not reconciled.
 
 1. Post the file's contents as a PR comment, attaching every file in the same run dir's
    `evidence/` (the Step 13 screenshots and recordings; skip the flags when there is none). The
-   body references each by the same absolute path the `--attach` gives (13c), so gh matches it
-   whatever directory the command runs from, and rewrites it to the uploaded asset:
+   body references each by the same absolute path the `--attach` gives (`references/evidence-gate.md`
+   13c), so gh matches it whatever directory the command runs from, and rewrites it to the uploaded
+   asset. Write `<run dir>` with `~` expanded: the single quotes stop the shell expanding it, and a
+   `~/…` attach never matches a `/Users/…` reference. A file from before this rule references
+   `./evidence/…`; rewrite those references to the absolute path before posting:
 
    ```bash
-   gh pr comment <n> --body-file <run dir>/pending-report.md --attach '<run dir>/evidence/after.png#Rows rendered after the fix'
+   gh pr comment <n> -R <owner>/<repo> --body-file <run dir>/pending-report.md --attach '/Users/<you>/.claude/review-loop/run/<run_id>/evidence/after.png#Rows rendered after the fix'
    ```
 
    Repeat `--attach` per file, up to 50. On GHES, or if the upload is rejected, follow the fallback
@@ -205,21 +207,25 @@ or its description was not reconciled.
 2. This branch's file only: reconcile the PR description (Step 14), which the no-PR exit couldn't
    do. Do **not** re-run the evidence or measurement gate: both ran before the push, and step 1
    posted what they produced. Run one now only if it **never ran** for that run, which is the case
-   for runs from before 2026-12-04, when the gates themselves deferred to this step. Read the run
-   record:
+   for runs from before 2026-12-04, when the gates themselves deferred to this step, and for a
+   later no-PR run that left a gate out of its finish. Read the run record:
 
    ```bash
    ~/.local/bin/looper record show --run-id <id> | jq -c '{evidence: [.gates.evidence_gate, .executed.evidence_gate], measurement: [.gates.measurement_gate, .executed.measurement_gate]}'
    ```
 
    The output's first element is the plan's entry (`.gates`) and the second is the finish's
-   (`.executed`). A gate never ran when the finish entry's status is none of `done`, `blocked` or
-   `waived`, and either the plan's or the finish's reason gives a missing PR or a deferral to Step 0c as the cause
-   (`no PR to attach evidence to — deferred, not dropped (Step 0c)`, say), or the finish reason is
-   `unaccounted at finish`. That last is what `--allow-unaccounted` writes, and an older no-PR run
-   that left a deferred gate out of its finish carries it beside a plan reason about the change
-   itself. A gate the plan
-   skipped because the diff changes no runtime functionality did not need to run. For one that
-   never ran, run it now against the pushed branch, with the PR existing, and post its result.
+   (`.executed`). A gate the plan skipped (the diff changes no runtime functionality, say) did not
+   need to run; stop there for it. Otherwise it never ran when the finish entry is `null` or its
+   status is none of `done`, `blocked` or `waived`, and one of these holds:
+   - the plan's or the finish's reason gives a missing PR or a deferral to Step 0c as the cause
+     (`no PR to attach evidence to — deferred, not dropped (Step 0c)`, say);
+   - the finish entry is status `failed` with reason exactly `unaccounted at finish`, which is what
+     `--allow-unaccounted` writes, and the file step 1 posted has no `## Manual testing evidence`
+     (or, for the measurement gate, `## Impact measurement`) section. With the section there, the
+     gate ran and only its record is missing.
+
+   For one that never ran, run it now against the pushed branch, with the PR existing, and post its
+   result.
 3. Delete the pending file, but only once the post (or, for a file whose marker had already landed, nothing) and every label command in step 1 succeeded. If any failed, keep it: the next Step 0c retries, and the landed marker then skips the repost.
 4. This branch's file only: if HEAD still equals the reviewed sha the deferral was recorded at (nothing changed since), this backfill **was** the reason to run — report what you posted and exit without re-reviewing. Otherwise continue into the loop normally to review the new commits.
