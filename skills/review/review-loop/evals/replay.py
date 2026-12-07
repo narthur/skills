@@ -421,6 +421,12 @@ def main(argv):
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
 
+    # The selftest reads no fixtures, so it runs before the lookup and passes in CI,
+    # which has none.
+    if args.selftest:
+        selftest()
+        return 0
+
     # PRIVATE_HINT: fixtures live outside this skill (see evals/README.md) because
     # they quote private code. Fail loudly rather than silently scoring nothing.
     if not os.path.exists(args.fixtures):
@@ -429,9 +435,6 @@ def main(argv):
             "They are private and are not published with this skill.\n"
             "Point --fixtures at your own file, or restore ~/.config/review-loop/evals/ from dotprivate."
         )
-    if args.selftest:
-        selftest()
-        return 0
     if not args.repo:
         ap.error("--repo is required (path to the source checkout)")
     run(args)
