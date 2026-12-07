@@ -80,7 +80,7 @@ run artifact and is gitignored.
 | `pr`, `url` | provenance — the PR and the exact review comment |
 | `file`, `line` | where the finding lives |
 | `base_sha`, `review_sha` | frozen replay range (merge-base … review commit) |
-| `agent` | which review-loop agent owns it: `2-bugs`, `5-security`, `7-structural` |
+| `agent` | which review-loop agent owns it: `2-bugs`, `5-security`, `6-tests`, `7-structural` |
 | `category` | correctness / security / data-integrity / performance / contract / maintainability |
 | `severity` | the reviewer's severity tag (major/minor/trivial) |
 | `resolution` | `accepted-fixed` or `dismissed` (from the author's reply) |

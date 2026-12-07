@@ -51,8 +51,25 @@ vendored `/security-review` prompt + the per-repo threat model). It is not spawn
 roster and takes none of the briefs here — not even the style default. Findings bypass Haiku
 scoring; its own Stage-2 filter scores them.
 
-### Agent #6 — Test coverage `[model: sonnet]`
+### Agent #6 — Test coverage and quality `[model: sonnet]`
+
+**Coverage.**
 - Identify substantive logic changes (not pure refactors, not formatting)
 - Check whether tests in the diff cover them
 - Flag uncovered logic only when the change is non-trivial and the project clearly has a test suite. Skip if the repo has no tests at all.
+
+**Quality.** Review every test the diff adds or changes, including tests an earlier cycle's fixers wrote. Read the code under test where a finding depends on it. The rule: **a test asserts only what the consumer of the test's scope could observe.** The scope can be a function, a class, a module or the whole program; for an end-to-end test the consumer is the user. Where that leaves it open, the test's name, the code's stated intent or a spec decides.
+
+**Test-quality checklist** (`mutation-testing.md` passes this block to the mutation fixer too):
+
+1. **Expects output its author would call wrong.** Allowed only as `it.fails` (or a skip) that asserts the *desired* behaviour and links an issue. A characterization test, which records today's behaviour on purpose, is allowed only in a refactor PR. *Example:* a test named "still redacts a very long email" expects the first few characters of the address to survive, so part of it leaks and the test calls that correct. Start the description of this kind of finding with `Known-wrong expectation:`. It is always asked (`scoring-and-routing.md`).
+2. **A wall-clock limit without margin.** The limit must be at least 10× the normal run and well below the broken timing. *Example:* a 500 ms limit on a check whose broken run takes 8 s or more. A slow CI machine can approach 500 ms, while 2–3 s still catches the bug.
+3. **Environment dependence**, only when the outcome could change on another machine, timezone, locale or day. Merely reading `Date.now()` is not enough. *Example:* a recurrence test that passes only in UTC, so a daylight-saving bug never shows in CI.
+4. **Assertions that don't match the test's stated purpose**, in either direction. *Too loose:* `toContain('token=[REDACTED]')` plus `not.toContain(secret)` still pass when part of the secret survives after the marker; assert the whole output. *Too tight:* `toBe(input)` pins object identity where an equal copy would be just as correct, or a test about removing a secret pins which redaction marker replaced it. Normalize incidental details with a helper.
+5. **A test that can't fail**: deleting the code it covers still passes. *Example:* a test puts a property on its input that a generic copy carries over anyway, so deleting the line that copies that property leaves the test green.
+6. **A test of its own setup.** *Example:* a test asserts the length of a fixture string the test file built, not anything the code did with it.
+7. **A name that says how the test was written, not what it checks.** *Example:* a block named after the review round that produced it, such as `describe('cycle 2 fixes')`. Name the behaviour.
+8. **Mocking the unit under test, or mocking so much that only the mocks are checked.** *Example:* a test of `sendReminder` stubs `sendReminder`'s own helper `buildEmail`, then asserts that the stub's return value was sent.
+
+**Don't flag** a test that pins a library's incidental behaviour (item 4 covers it when it is incidental to the test's purpose), or redundant assertions.
 

@@ -57,11 +57,14 @@ The learnings file's Dismissed list still applies. A mutant matching a dismissal
    >
    > - Never edit the source file under test, and never weaken, delete or skip an existing assertion.
    > - Assert the behaviour the original code exists for, not the mutated detail: a test that only re-states the implementation kills the mutant and checks nothing useful.
+   > - Don't write a test the checklist below would flag. If the only test that kills a mutant would expect output you'd call wrong (checklist item 1), don't write it; return verdict `known-wrong` and say what the right output would be.
    > - Run the test file you changed and confirm it passes on the unmutated code.
    > - If no test can tell the mutant apart from the original (an equivalent mutant), or the mutant sits in code tests should not assert on (log text, telemetry attributes), do not write a test. Return a verdict instead.
    > - If a mutant matches an entry in the learnings Dismissed list, return verdict `dismissed`.
    >
-   > Return a JSON list: `{id, verdict: "test" | "equivalent" | "noise" | "dismissed", test_file, test_name, reasoning}`.
+   > <the **Test-quality checklist** from Agent #6 in `references/agent-roster.md`, pasted verbatim>
+   >
+   > Return a JSON list: `{id, verdict: "test" | "equivalent" | "noise" | "dismissed" | "known-wrong", test_file, test_name, reasoning}`.
 
 2. **Verify every `test` verdict with one rerun**, after the fixers have finished and before Step 9:
 
@@ -78,7 +81,7 @@ The learnings file's Dismissed list still applies. A mutant matching a dismissal
 
 3. **Keep only test edits that killed something.** Revert a test edit whose every target mutant is unconfirmed. A test that was meant to kill a mutant and does not is not evidence of anything, and keeping it would inflate the suite with assertions nobody verified. If one edit targeted several mutants and killed some, keep it and report the rest as unconfirmed.
 
-4. **Count and report.** Only `killed` ids count as applied: in `--applied`, in `auto_fix` at finish, and in the commit message (`mutation: N survivor(s) killed`). Every other mutation finding goes in the report's mutation section, one line each: unconfirmed ones with the status the rerun showed, and `equivalent`, `noise` and `dismissed` ones with the fixer's one-line reasoning. None of them is dropped silently, because the fixer's judgment that a mutant is equivalent is exactly the kind of claim nobody else checks. They are not asked (no AskUserQuestion, nothing added to `--asks`). The user reverses a verdict by replying, and a reply that dismisses a pattern goes into learnings like any Step 8b answer.
+4. **Count and report.** Only `killed` ids count as applied: in `--applied`, in `auto_fix` at finish, and in the commit message (`mutation: N survivor(s) killed`). Every other mutation finding goes in the report's mutation section, one line each: unconfirmed ones with the status the rerun showed, and `equivalent`, `noise` and `dismissed` ones with the fixer's one-line reasoning. None of them is dropped silently, because the fixer's judgment that a mutant is equivalent is exactly the kind of claim nobody else checks. They are not asked (no AskUserQuestion, nothing added to `--asks`), except `known-wrong`: the fixer found that the code's current output is wrong, and whether it is, and the issue an `it.fails` test would link, are the user's call. Route each `known-wrong` verdict to Step 8b as an ask, like Agent #6's known-wrong expectations (`scoring-and-routing.md`). The user reverses a verdict by replying, and a reply that dismisses a pattern goes into learnings like any Step 8b answer.
 
 The fixer's tests then go through Step 9 like every other fix, and the next cycle's review agents read them as part of the fix delta.
 

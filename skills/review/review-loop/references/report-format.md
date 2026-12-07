@@ -103,7 +103,7 @@ Static-analysis (Step 4a): autofixed <count>; security/secret/SAST findings <res
 
 Mutation testing (Step 4c): <ran — cycle <N>: <M> mutants on changed lines, <S> survived/no coverage, <K> killed by new tests (verified by rerun) | NOT CHECKED in cycle <N> — <the verdict's reason, or `no verdict written`>>.
 - Fixes NOT VERIFIED in cycle <N>: <the `verify` verdict's reason, or `no verdict written` | omit when every needed verify returned `ran`>
-- Not fixed: <file:line — the finding's description — unconfirmed (rerun status <status> | not found in rerun | rerun failed) | equivalent | noise | dismissed — <fixer's one-line reasoning>>
+- Not fixed: <file:line — the finding's description — unconfirmed (rerun status <status> | not found in rerun | rerun failed) | equivalent | noise | dismissed | known-wrong (asked at Step 8b) — <fixer's one-line reasoning>>
 - Not mutated, NOT CHECKED: <each path in the verdict's `unmutated` | omit when empty>
 (Omit the line entirely only when every cycle's `run` returned `absent`; a `failed` run, or one that left no verdict of its own (no `<out>.json` without printing `absent`, or a non-zero exit that printed none), always gets its NOT CHECKED line, an unreadable package.json included. List every unfixed mutant, never a bare count: the fixer's "equivalent" or "noise" is a judgment nobody else checks, and this is where the user can reverse it. A NOT CHECKED cycle is never summarised as ran.)
 

@@ -406,7 +406,7 @@ Each agent must also receive:
 
 **Model tier (pass to the Agent tool's `model` param):** pin **every** review agent to `sonnet`. Rationale and the decision record: `references/model-choice.md` (short version — Sonnet 5 lands near Opus 4.8 on review-defect-finding, so the top tier no longer buys enough to justify its cost, and a single review fan-out was burning a whole Opus session).
 
-- **All review agents — pin to `sonnet`**: **#1 standards**, **#2 bugs**, **#3 git history**, **#4 comments**, **#6 test coverage**, **#7 structural**, **#8 observability & cost**, **#9 intent-recon**, **#10 prior review feedback**, and both stages of the **security review**.
+- **All review agents — pin to `sonnet`**: **#1 standards**, **#2 bugs**, **#3 git history**, **#4 comments**, **#6 test coverage and quality**, **#7 structural**, **#8 observability & cost**, **#9 intent-recon**, **#10 prior review feedback**, and both stages of the **security review**.
 
 **Read `references/agent-roster.md` before spawning.** It carries the style-default paragraph every agent receives verbatim, plus the focus brief for each of #1–#6:
 
@@ -417,7 +417,7 @@ Each agent must also receive:
 | 3 | Git history | changed regions, via `git log -p -L` / `git blame` |
 | 4 | Code comments compliance | file-scoped, whole-file, batched |
 | — | **Security review** (replaces #5) | diff + threat model — **`references/security-review.md`** |
-| 6 | Test coverage | diff |
+| 6 | Test coverage and quality (incl. the test-smell checklist) | diff |
 
 ### Security review (replaces Agent #5) — **Read `references/security-review.md`**
 
@@ -488,7 +488,7 @@ A 50-79 confidence score means *you* aren't sure, not necessarily that the *user
 
 Before asking, classify each 50-79 finding on three dimensions. A finding goes to **auto-fix** when ALL of the following are low-risk; otherwise it goes to **ask-user**.
 
-The three dimensions — **reversibility**, **blast radius**, **forward-binding** — and the three hard rules that override the matrix are in **`references/scoring-and-routing.md`**. Read it before classifying.
+The three dimensions — **reversibility**, **blast radius**, **forward-binding** — and the hard rules that override the matrix are in **`references/scoring-and-routing.md`**. Read it before classifying.
 **Bucket deterministically once each finding is classified.** After scoring (Step 6) and the risk classification above, assemble one JSON object per finding — `{id, agent, score, risk: "low"|"high", always_ask: bool, cost_recurrence, category, behavioral, observed_failure}`, with `agent` set to the exact ids the script matches (`7-structural`, `9-intent`, `5-security`, `5-security-authz`; anything else routes as an ordinary finding) — and route them with:
 
 ```bash
@@ -524,6 +524,7 @@ For each ask-bucket finding, form your recommendation first: apply the fix, skip
 - **A `CLAUDE.md` file or learnings entry says "always ask the user about X"** and the finding is about X. The user's own instruction outranks the acceptance rate above.
 - **An authorization finding (`5-security-authz`).** A wrong authz fix looks exactly like a right one until real users are locked out.
 - **A spec-conformance finding (Agent #11).** The spec is the user's; whether the code or the spec moves is theirs to say.
+- **A known-wrong expectation** (Agent #6's `Known-wrong expectation:` findings, and a mutation fixer's `known-wrong` verdicts). Whether today's output is wrong is the user's call, and so is the issue an `it.fails` test would link.
 - **Skipping any security, secret or SAST finding.** Applying one on recommendation is fine; dropping one is the user's call, and their skip is what writes the threat model's `Not an issue here` entry (Step 11).
 - **Deferring a finding** (Step 2a's deferred list), or anything that would skip or clear a gate the run plan marked `run`.
 
@@ -883,4 +884,5 @@ honesty rule, and the full "when NOT to auto-push" spec.
 | Auto-fix / Ask | ≥80 | security, non-authz | Stage-2 filter confidence ×10; normal risk profile |
 | Skip | <80 | security (any) | **Listed line-by-line** in the report — no 50-79 band for security |
 | Auto-fix | 80 (unscored) | mutation finding (Step 4c) | A fixer writes the test; counts as applied only once `verify` shows the mutant killed; the rest are listed in the report |
+| Ask user | ≥40 | known-wrong expectation from Agent #6 (`always_ask`) | Never auto-applied; Step 8b asks it even with a recommendation. Other Agent #6 findings route by score |
 | Ask user | (unscored) | spec-conformance finding from Agent #11 | Bypasses Step 6; never auto-apply; own report section, each with its spec quote |

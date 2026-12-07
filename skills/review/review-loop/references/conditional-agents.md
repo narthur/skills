@@ -24,7 +24,7 @@ For each finding, the `suggested_fix` should describe the restructuring in plain
 
 **Gating — only spawn this agent when the diff is substantial/risky (same threshold as Agent #7) AND at least one of:** the repo already has an observability convention — a logger, metrics client, or error reporter visible in the surrounding files — **or** the diff touches a *metered* resource (paid API, LLM call, CI workflow, cron schedule, queue/worker invocation, cache, storage, egress). **Skip the observability half** if the project logs nothing; don't invent a convention where none exists. As with #7, when in doubt on a borderline diff, spawn it.
 
-This is the mirror of Agent #6 (test coverage): #6 asks "does changed logic have tests?"; #8 asks two questions about the same paths — "if changed logic fails in prod, will we find out?" and "what does it cost when it runs a lot?" One agent, two lenses: they look at the same external-I/O and background-work surface, so splitting them would ship the diff twice for no gain.
+This is the mirror of Agent #6 (test coverage and quality): #6 asks "does changed logic have tests, and do they check it?"; #8 asks two questions about the same paths — "if changed logic fails in prod, will we find out?" and "what does it cost when it runs a lot?" One agent, two lenses: they look at the same external-I/O and background-work surface, so splitting them would ship the diff twice for no gain.
 
 Like #7, this agent is **allowed and expected to read beyond the diff** — observability is often satisfied upstream or downstream of the changed line. Confirm a failure path is *actually* unsurfaced, not merely out of frame, before flagging.
 
