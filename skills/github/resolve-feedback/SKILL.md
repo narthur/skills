@@ -2,7 +2,7 @@
 name: resolve-feedback
 description: >-
   Retrieve, classify, and resolve PR review feedback from humans and bots — inline threads,
-  review summaries, and PR comments — and mark each one resolved or dismissed on GitHub. Use
+  review summaries, and PR comments — and mark each one resolved or dismissed on GitHub (a fixed one once its fix is pushed). Use
   when asked to resolve PR feedback, address review comments, or handle reviewer threads.
   drive-pr and pr-triage delegate the feedback dimension here.
 ---
@@ -19,7 +19,8 @@ Whenever you finish with a feedback item — whether you **fixed** it, **justifi
 
 **Timing: a fixed item is resolved only once its fix is on the PR.** Resolving tells the reviewer "this is done in the PR". For a fix that's still a local commit, that's false, and a PR whose threads are all resolved looks ready to merge. On narthur/skills#28 the threads were resolved while the fix commit was local, and the PR was merged without it. So:
 
-- **Fixed** → commit locally, then **snooze** the item (`snooze-feedback.sh <id> 1d`) so retrieval stops re-listing it, and record it as **awaiting push** with the commit sha. Whoever pushes resolves it afterwards (drive-pr Step 8; standalone, see Completion): reply `Fixed in <sha>` and resolve/dismiss.
+- **Fixed** → commit locally with a `Feedback: <id>` line in the commit body, then **snooze** the item (`snooze-feedback.sh <id> 1w`) so retrieval stops re-listing it, and add it to the **awaiting-push list**: one `<id> <kind> <sha>` line per fixed item (kind: thread, review or comment), returned in your completion report. Whoever pushes resolves it afterwards (drive-pr Step 8; standalone, see Completion): reply `Fixed in <sha>` to a thread and resolve it, or dismiss a review or comment.
+- **The commit trailer is the durable record.** The list lives only in the conversation, and a snooze can end early: it expires, and a thread un-snoozes when someone else comments on it. So an item that reappears while a commit with its `Feedback: <id>` line is already on the branch is awaiting push, not new: don't fix it again. After a new session or a context reset, rebuild the list with `git log --grep='^Feedback: ' --format='%h %b'` over the unpushed commits.
 - **Justified (no change)** or **filed as a follow-up** → resolve/dismiss right away. Nothing is pending, so the resolved state is already true.
 
 Posting a comment that says "fixed in <sha>" or "this is intentional" and then walking away is the single most common failure mode here. The thread stays open, the PR still shows unresolved feedback, and the reviewer has to clean up after you. **Every item you touch ends resolved/dismissed, or awaiting push with its sha recorded.** The only other items you may leave open are human threads in non-interactive (batch) mode, which you hand back to the caller (see below).
@@ -103,7 +104,7 @@ Otherwise classify by author:
 Handle without prompting:
 
 1. Read the referenced code and understand the concern.
-2. **Clearly valid & actionable** → fix, resolve/dismiss, commit (Option 1).
+2. **Clearly valid & actionable** → fix, commit, snooze, and add to the awaiting-push list (Option 1). Not resolved yet.
 3. **Clearly invalid or already addressed** → resolve/dismiss without changes (Option 3); post a brief justification reply first if it's a review thread.
 4. **Valid but out of scope** → file a follow-up issue (Option 4, incl. duplicate check), reply with the reference, then resolve/dismiss.
 5. **Ambiguous or risky** (architectural, unclear intent, could break things) → fall through to the Interactive Path and ask.
@@ -151,9 +152,9 @@ All script paths are under `~/.claude/skills/resolve-feedback/`.
 **Option 1 — Fix and commit (resolved after the push):**
 
 1. Implement the code fix.
-2. Stage and commit **locally** (conventional commits — see below): `git add` + `git commit -m "..."`
+2. Stage and commit **locally** (conventional commits — see below), with `Feedback: <id>` as a line of the body: `git add` + `git commit -m "<subject>" -m "Feedback: <id>"`
 3. **Do NOT push** — commits accumulate locally for the caller.
-4. **Snooze, don't resolve** (the cardinal rule's timing): `snooze-feedback.sh <id> 1d`, and add `<id> <kind> <sha>` to your **awaiting-push** list (kind: thread, review or comment).
+4. **Snooze, don't resolve** (the cardinal rule's timing): `snooze-feedback.sh <id> 1w`, and add `<id> <kind> <sha>` to your **awaiting-push** list (kind: thread, review or comment).
 5. Return to Step 1.
 
 **Option 3 — Resolve/dismiss without fix:**
@@ -201,12 +202,12 @@ When the queue is empty (or the user stops):
 - **Standalone / interactive:** report the items resolved, any follow-up issues filed, anything snoozed/skipped, and the **awaiting-push** list (ID, kind, fix sha). If you committed fixes, state that they are **local and unpushed** and their threads still open, and recommend `/drive-pr` to run the review loop, push, and resolve them.
 - **Non-interactive (batch):** return the structured summary — bot/procedural items resolved, the **awaiting-push** list (ID, kind, fix sha), and the list of unresolved **human** threads (PR #, ID, author, one-line summary) — and do not push or block.
 
-**Resolving the awaiting-push list after a push** (drive-pr Step 8, or by hand after a standalone run). For each entry, first confirm the fix is on the remote: `git fetch` and then `git merge-base --is-ancestor <sha> origin/<head-branch>`. A rebase changes shas, so match on the commit subject when the sha is gone. Then:
+**Resolving the awaiting-push list after a push** (drive-pr Step 8, or by hand after a standalone run). For each entry, first find the fix on the remote: `git fetch`, then `git log origin/<head-branch> --grep='^Feedback: <id>$' --format=%h`. The trailer travels with the commit, so this still finds it after a rebase changed the sha; use the sha it prints. Then:
 
 - Thread: `pr-comment.sh <id> "Fixed in <sha>"`, then `resolve-feedback.sh <id>`.
 - Review summary or comment: `dismiss-comment.sh <id>`.
 
-An entry whose fix is not on the remote stays open.
+An entry whose fix is not on the remote (no match) stays open and stays on the list.
 
 ## Conventional Commit Format
 
@@ -225,11 +226,11 @@ All under `~/.claude/skills/resolve-feedback/`.
 | `pr-feedback.sh [--limit N] [--all]` | Retrieve standard PR feedback |
 | `resolve-feedback.sh <thread-id>` | Mark a review thread resolved (`resolveReviewThread`) |
 | `resolve-feedback.sh <thread-id> --unresolve` | Re-open a resolved thread |
-| `dismiss-comment.sh <comment-id>` | Mark a review summary / generic comment addressed (local) |
+| `dismiss-comment.sh <comment-id>` | Mark a review summary / generic comment addressed (collapses it on GitHub, local fallback) |
 | `dismiss-comment.sh <comment-id> --undismiss` | Undo a dismissal |
 | `pr-comment.sh <thread-id> "<text>"` | Reply to a review thread (does NOT resolve it) |
 | `pr-comment.sh <thread-id>` | Reply, prompting for the body in `$EDITOR` |
-| `snooze-feedback.sh <id> <duration>` | Snooze any item (e.g. 1h, 1d, 1w) |
+| `snooze-feedback.sh <id> <duration>` | Snooze any item (e.g. 1h, 1d, 1w); awaiting-push items use 1w |
 | `gh issue list --search "<kw>" --state open` | Find an existing follow-up before creating one |
 | `gh issue create --title "..." --body "..."` | File a follow-up issue |
 

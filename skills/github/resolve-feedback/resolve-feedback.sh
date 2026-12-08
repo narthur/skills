@@ -69,7 +69,7 @@ if [[ "$USE_CURRENT_PR" == true ]]; then
     echo "Debug: Could not get PR info (not required)" >&2
   fi
   
-  if [[ -n "${PR_INFO:-}" ]] && [[ "$PR_INFO" != *"Error"* ]]; then
+  if [[ -n "${PR_INFO:-}" ]]; then
     PR_NUMBER=$(echo "$PR_INFO" | jq -r '.number // empty' 2>/dev/null || echo "")
     PR_TITLE=$(echo "$PR_INFO" | jq -r '.title // ""' 2>/dev/null || echo "")
   fi
