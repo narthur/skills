@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# claude-tasks: a short emoji task list per Claude Code session.
+#
+# Usage:
+#   claude-tasks update   Stop hook (async): Haiku summarises the transcript tail into
+#                         1-4 "EMOJI REPO · PHRASE" lines and stores them for the session.
+#   claude-tasks busy     UserPromptSubmit hook: flips the session's 🙋 lines to 🔨.
+#   claude-tasks end      SessionEnd hook: deletes the session's list.
+#   claude-tasks show     Status line: prints this session's list.
+#   claude-tasks board    Side pane: every live session's list, newest first, every 2s.
+#
+# update/busy/end read hook JSON on stdin, show reads status-line JSON, board reads none.
+# Lists live in $XDG_DATA_HOME/session-view/tasks/<session_id> (default ~/.local/share);
+# failed summaries are logged to claude-tasks.log beside that folder.
+# CLAUDE_TASKS_INNER=1 (set for the inner `claude -p`) turns every subcommand into a no-op.
+set -euo pipefail
+umask 077
+
+ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/session-view"
+DIR="$ROOT/tasks"
+
+usage() { sed -n '/^# Usage:/,/^# CLAUDE_TASKS_INNER/p' "$0" | sed 's/^# \{0,1\}//'; }
+
+# The inner `claude -p` must not trigger these hooks again.
+[[ -n "${CLAUDE_TASKS_INNER:-}" ]] && exit 0
+
+# Drop C0/C1 controls (ESC, CSI, OSC...), DEL, bidi overrides and the emoji variation
+# selector (so Haiku's "⏸️" still matches the line format); keep newline.
+# Applied when a list is stored and again when it is printed.
+clean() {
+  perl -CSD -pe 's/[\x00-\x09\x0b-\x1f\x7f-\x9f\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}\x{fe0f}]//g' 2>/dev/null
+}
+
+# Reads stdin JSON into IN and sets ID and F (the list file), or exits quietly.
+read_session() {
+  [[ -t 0 ]] && { usage >&2; exit 2; }
+  IN=$(cat)
+  ID=$(jq -r '.session_id // empty' <<<"$IN" 2>/dev/null) || exit 0
+  [[ "$ID" =~ ^[A-Za-z0-9_-]+$ ]] || exit 0
+  F="$DIR/$ID"
+  mkdir -p "$DIR"
+}
+field() { jq -r ".$1 // empty" <<<"$IN"; }
+
+# shellcheck disable=SC2016  # backticks are prompt text, not expansions
+PROMPT='Below is the tail of a Claude Code session (started in %s, which is NOT evidence of the repo: one session may work across many). List the tasks this session is about, 1 to 4 lines, nothing else. Each line: EMOJI REPO · PHRASE
+- EMOJI: 🙋 waiting on the user (a question, a decision, something for them to run or review), 🔨 still running (background agent or job), ✅ done, ⏸ parked or dropped.
+- REPO: the repo or project short name (e.g. api, website, notes), lowercase. For a numbered PR or issue, use the repo the PR/issue list gives it. Otherwise take it from the repo counts, the paths, `git -C`/`--repo` arguments and PR URLs in the tool lines, never from the starting folder. If nothing names one, use "misc". Never "~".
+- PHRASE: a noun phrase of 2-5 words, lowercase, no verbs if avoidable. Good: "multi-account oauth". Bad: "adding support for multiple accounts via oauth".
+Merge subtasks into their parent. Most recent task first. Keep the wording of tasks from the previous list when they are still the same task.
+
+'
+
+case "${1:-}" in
+  update)
+    read_session
+    t=$(field transcript_path); cwd=$(field cwd)
+    [[ -f "$t" ]] || exit 0
+    # Empty stamp file: its mtime marks when this update started (see the checks before mv).
+    tmp=$(mktemp "$DIR/.$ID.XXXXXX")
+    trap '[[ -e "$tmp" ]] && rm -- "$tmp"' EXIT
+    # Only the last 400 raw lines are read; `fromjson?` skips a line still being written.
+    # From those: message text (each block cut to 600 chars) and each tool call's command or
+    # path (cut to 200), since tool lines name the repo actually worked in. Last 60 kept.
+    recent=$(tail -n 400 "$t")
+    tail_txt=$(jq -rR 'fromjson? | select(.type=="user" or .type=="assistant")
+      | .type as $r | (.message.content // empty)
+      | if type=="string" then "\($r): \(.[0:600])"
+        else .[]? | if .type=="text" then "\($r): \(.text[0:600])"
+          elif .type=="tool_use" then "tool: \((.input.command // .input.file_path // .input.path // .input.url // "") | tostring | .[0:200])"
+          else empty end
+        end
+      | select(test("^(user|assistant|tool): ."))' <<<"$recent" | tail -n 60) || true
+    [[ -n "$tail_txt" ]] || exit 0
+    # Repo names in the recent raw lines (code/<repo>, github.com/<org>/<repo>), by count.
+    repos=$(tail -n 300 <<<"$recent" | LC_ALL=C grep -oE '(/code/|github\.com/[A-Za-z0-9_.-]+/)[A-Za-z0-9_.-]+' \
+      | sed -E 's#.*/##; s#\.git$##' | grep -v '^\.' | sort | uniq -c | sort -rn | head -n 6 \
+      | awk '{printf "%s%s (%s)", (NR>1?", ":""), $2, $1}') || true
+    # PR/issue numbers with their repo, from GitHub URLs in a wider window, so "#1522" can't
+    # be pinned on the wrong repo. Twelve most recent.
+    prs=$(tail -n 3000 "$t" | LC_ALL=C grep -oE 'github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(pull|issues)/[0-9]+' \
+      | awk -F/ '{print $3 "#" $5}' | awk '!seen[$0]++' | tail -n 12 | tr '\n' ' ') || true
+    prev=$( [[ -f "$F" ]] && cat "$F" ) || true
+    ctx="Previous list: ${prev:-none}
+Repos mentioned recently, most first: ${repos:-none}
+PR/issue numbers and their repos: ${prs:-none}
+$tail_txt"
+    # The transcript is untrusted text: the summariser gets no tools, no MCP, no hooks, a
+    # 90 s alarm, and its output is cleaned and must match the line format to be kept.
+    rc=0
+    raw=$(printf "$PROMPT%s" "$cwd" "$ctx" \
+      | CLAUDE_TASKS_INNER=1 perl -e 'alarm 90; exec @ARGV' -- claude -p --model haiku --tools "" \
+          --strict-mcp-config --no-session-persistence --settings '{"disableAllHooks":true}' 2>&1) || rc=$?
+    out=$(clean <<<"$raw" | grep -E '^(🙋|🔨|✅|⏸) [^ ]+ · .+' | head -n 4) || true
+    if [[ -z "$out" ]]; then
+      # Keep the old list; leave a trace so a summariser that always fails is findable.
+      printf '%s %s exit=%s %s\n' "$(date '+%F %T')" "$ID" "$rc" "$(head -c 200 <<<"$raw" | tr '\n' ' ')" \
+        | clean >>"$ROOT/claude-tasks.log"
+      exit 0
+    fi
+    # Don't overwrite a newer state: busy ran after we started (the list is newer than the
+    # stamp), or the session ended while Haiku was thinking (tombstone).
+    [[ -e "$DIR/.$ID.ended" ]] && exit 0
+    [[ -e "$F" && "$F" -nt "$tmp" ]] && exit 0
+    printf '%s\n' "$out" >"$tmp" && mv -f -- "$tmp" "$F"
+    # Housekeeping: crashed sessions never send SessionEnd; drop lists, stamps and
+    # tombstones untouched for 2 days.
+    find "$DIR" -type f -mtime +2 -delete 2>/dev/null || true
+    ;;
+  busy)
+    read_session
+    # A prompt means the session is alive (e.g. resumed): lift any end tombstone.
+    [[ -e "$DIR/.$ID.ended" ]] && rm -- "$DIR/.$ID.ended"
+    [[ -f "$F" ]] || exit 0
+    tmp=$(mktemp "$DIR/.$ID.XXXXXX")
+    sed 's/^🙋/🔨/' "$F" >"$tmp" && mv -f -- "$tmp" "$F"
+    ;;
+  end)
+    read_session
+    : >"$DIR/.$ID.ended"
+    [[ -e "$F" ]] && rm -- "$F"
+    ;;
+  show)
+    read_session
+    [[ -f "$F" ]] && clean <"$F"
+    ;;
+  board)
+    mkdir -p "$DIR"
+    while :; do
+      # Newest first; sessions untouched for 24h drop off. ls skips the dot-named stamps.
+      # Names are validated session ids (no spaces), so splitting ls output is safe.
+      # shellcheck disable=SC2045
+      out=$(cd "$DIR" && for f in $(ls -t); do
+        [[ -n $(find "$f" -mtime -1 2>/dev/null) ]] && cat -- "$f" 2>/dev/null; done | clean) || true
+      printf '\033[H\033[2J%s\n' "${out:-no active sessions}"
+      sleep 2
+    done
+    ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac
+exit 0
