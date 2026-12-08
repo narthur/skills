@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# claude-tasks: a short emoji task list per Claude Code session.
+#
+#   claude-tasks update   Stop hook (async): Haiku summarises the transcript into
+#                         1-4 noun-phrase lines and writes them to the session file.
+#   claude-tasks busy     UserPromptSubmit hook: flips the session's 🙋 lines to 🔨.
+#   claude-tasks end      SessionEnd hook: deletes the session file.
+#   claude-tasks show     Status line: prints this session's lines (JSON on stdin).
+#   claude-tasks board    Side pane: every session's lines, refreshed every 2s.
+#
+# Hooks get the hook JSON on stdin. Files: ~/.local/share/session-view/tasks/<session_id>
+set -euo pipefail
+
+DIR="${XDG_DATA_HOME:-$HOME/.local/share}/session-view/tasks"
+mkdir -p "$DIR"
+
+# The inner `claude -p` must not trigger these hooks again.
+[[ -n "${CLAUDE_TASKS_INNER:-}" ]] && exit 0
+
+field() { jq -r ".$1 // empty" <<<"$IN"; }
+session_file() {
+  local id; id=$(field session_id)
+  [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || exit 0
+  printf '%s/%s' "$DIR" "$id"
+}
+
+PROMPT='Below is the tail of a Claude Code session (cwd: %s). List the tasks this session is about, 1 to 4 lines, nothing else. Each line: EMOJI REPO · PHRASE
+- EMOJI: 🙋 waiting on the user (a question, a decision, something for them to run or review), 🔨 still running (background agent or job), ✅ done, ⏸ parked or dropped.
+- REPO: the repo or project short name (e.g. api, website, notes), lowercase.
+- PHRASE: a noun phrase of 2-5 words, lowercase, no verbs if avoidable. Good: "multi-account oauth". Bad: "adding support for multiple accounts via oauth".
+Merge subtasks into their parent. Most recent task first.
+
+'
+
+case "${1:-}" in
+  update)
+    IN=$(cat); f=$(session_file); t=$(field transcript_path); cwd=$(field cwd)
+    [[ -f "$t" ]] || exit 0
+    # Last 40 user/assistant text messages, each cut to 600 chars.
+    tail_txt=$(jq -r 'select(.type=="user" or .type=="assistant")
+      | .type as $r | .message.content
+      | (if type=="string" then . else (map(select(.type=="text") | .text) | join("\n")) end)
+      | select(length > 0) | "\($r): \(.[0:600])"' "$t" 2>/dev/null | tail -n 40)
+    [[ -n "$tail_txt" ]] || exit 0
+    out=$(printf "$PROMPT%s" "$cwd" "$tail_txt" \
+      | CLAUDE_TASKS_INNER=1 command claude -p --model haiku --no-session-persistence --strict-mcp-config \
+          --settings '{"disableAllHooks":true}' 2>/dev/null \
+      | grep -E '^(🙋|🔨|✅|⏸)' | head -n 4) || true
+    # ponytail: keep the old list if Haiku returned nothing usable.
+    [[ -n "$out" ]] && printf '%s\n' "$out" > "$f.tmp" && mv "$f.tmp" "$f"
+    ;;
+  busy)
+    IN=$(cat); f=$(session_file)
+    [[ -f "$f" ]] && sed 's/^🙋/🔨/' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+    ;;
+  end)
+    IN=$(cat); f=$(session_file)
+    [[ -f "$f" ]] && rm "$f"
+    ;;
+  show)
+    IN=$(cat); f=$(session_file)
+    [[ -f "$f" ]] && cat "$f"
+    ;;
+  board)
+    while :; do
+      # Newest first; sessions untouched for 24h drop off.
+      # ponytail: ls -t over a glob; fine for the handful of live sessions.
+      out=$(cd "$DIR" && for f in $(ls -t); do
+        [[ "$f" == *.tmp || -z $(find "$f" -mtime -1) ]] || cat "$f"; done)
+      printf '\033[H\033[2J%s\n' "${out:-no active sessions}"
+      sleep 2
+    done
+    ;;
+  *) sed -n '2,10p' "$0"; exit 1 ;;
+esac
+exit 0
