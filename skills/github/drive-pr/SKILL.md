@@ -118,7 +118,7 @@ If integration produced commits, they flow through review-loop (Step 7) and push
 Invoke the **`resolve-feedback`** skill via the Skill tool. It owns the entire feedback dimension: retrieving the queue, classifying items (procedural noise / bot / human), fixing valid feedback and committing those fixes **locally**, posting justifications for invalid feedback, filing follow-ups for out-of-scope items, and **marking every handled item resolved/dismissed on GitHub**.
 
 - **Pass through your mode.** If you were invoked in non-interactive (batch) mode, tell `resolve-feedback` to run in non-interactive mode; capture the list of unresolved **human** threads it returns and carry it into your final summary. Otherwise it runs interactively (prompting the user on human feedback).
-- **It does not push.** Any fixes land as local commits; you push them in Step 8 (after review-loop).
+- **It does not push, and does not resolve what it fixed.** Fixes land as local commits, and their threads stay open (snoozed) on an **awaiting-push** list it returns. Keep that list: you push in Step 8 (after review-loop), then resolve it there.
 - **When it reports the queue empty, that is normal — not "done."** Continue the loop.
 
 After feedback is resolved (or the queue is empty), proceed to **Step 7** (review-loop) → **Step 8** (push) → **Step 9b** (CI). The one early exit: if the PR is **already fully mergeable** — no feedback, no conflicts/behind-base, no local/unpushed commits to review, CI green — report the mergeable state and stop.
@@ -138,7 +138,9 @@ If this pass produced new commits (from feedback fixes or `review-loop`), or the
 
 `git push`
 
-If there was nothing new to push and the head commit is already pushed, skip and proceed to Step 9b.
+Then resolve `resolve-feedback`'s **awaiting-push** list, now that the fixes are on the PR: follow that skill's *Resolving the awaiting-push list after a push* (confirm each fix sha is on `origin/<head-branch>`, reply `Fixed in <sha>`, resolve or dismiss). Never resolve them before this push: a PR with every thread resolved looks ready to merge, and narthur/skills#28 was merged without its fix commit that way.
+
+If there was nothing new to push and the head commit is already pushed, skip and proceed to Step 9b (an awaiting-push list from an earlier pass whose fixes are already on the remote is resolved the same way).
 
 ## Step 9b: Fix Failing CI
 

@@ -48,7 +48,8 @@ EOF
 done
 
 # Get current PR number
-PR_INFO=$(gh pr view --json number,title,url,headRefName 2>&1) || {
+# stderr kept out: gh prints hints there (e.g. "gh event listen"), which would break the JSON.
+PR_INFO=$(gh pr view --json number,title,url,headRefName 2>/dev/null) || {
   echo "Error: No pull request found for current branch." >&2
   echo "Make sure you're on a branch with an associated PR." >&2
   exit 1
