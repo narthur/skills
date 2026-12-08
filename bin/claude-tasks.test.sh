@@ -114,6 +114,12 @@ sleep 0.3; printf '🙋 s8 · newer\n' >"$DIR/s8"; wait "$up"
 printf '🙋 s9 · x\n' >"$DIR/s9"; mkdir "$DIR/.s9.lock"
 hook s9 | ct busy
 [ "$(cat "$DIR/s9")" = "🔨 s9 · x" ] && [ ! -d "$DIR/.s9.lock" ] && ok "stale lock is broken" || bad "stale lock is broken"
+# The lock vanishing while held (another hook broke it) must not fail the hook.
+# A fake rmdir that always fails stands in for the lock dir already being gone.
+mkdir -p "$TMP/failbin"; printf '#!/bin/sh\nexit 1\n' >"$TMP/failbin/rmdir"; chmod +x "$TMP/failbin/rmdir"
+printf '🙋 s10 · x\n' >"$DIR/s10"
+hook s10 | XDG_DATA_HOME="$TMP/data" PATH="$TMP/failbin:$PATH" "$SCRIPT" end; rc=$?
+[ "$rc" -eq 0 ] && ok "end survives a vanished lock" || bad "end survives a vanished lock (rc=$rc)"
 cat >"$TMP/fakebin/claude" <<EOF2
 #!/bin/sh
 cat >"$TMP/prompt"

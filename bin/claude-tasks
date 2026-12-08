@@ -52,7 +52,7 @@ lock() {
   rmdir "$L" 2>/dev/null || true; mkdir "$L" 2>/dev/null || true
   # ponytail: no owner check, so a hook slower than 2 s inside the lock can lose it.
 }
-unlock() { [[ -n "${L:-}" ]] && rmdir "$L" 2>/dev/null; L=; return 0; }
+unlock() { [[ -n "${L:-}" ]] && { rmdir "$L" 2>/dev/null || true; }; L=; return 0; }
 # On any exit (set -e included) release a held lock and drop a leftover temp file.
 # shellcheck disable=SC2329  # invoked by the EXIT trap
 cleanup() { unlock; [[ -n "${tmp:-}" && -e "$tmp" ]] && rm -- "$tmp"; return 0; }
