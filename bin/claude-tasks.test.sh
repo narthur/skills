@@ -79,6 +79,11 @@ grep -q '^Sure' "$DIR/s3" && bad "preamble line dropped" || ok "preamble line dr
 # Unusable reply keeps the old list.
 hook s3 "$T" | FAKE_REPLY='sorry, no\n' ct update
 grep -q '^🙋 a · one' "$DIR/s3" && ok "unusable reply keeps the previous list" || bad "unusable reply keeps the previous list"
+grep -q ' s3 exit=0 sorry' "$TMP/data/session-view/claude-tasks.log" 2>/dev/null && ok "unusable reply is logged" || bad "unusable reply is logged"
+
+# Emoji variation selector (⏸️) is stripped so the line still matches.
+hook s6 "$T" | FAKE_REPLY='⏸\xef\xb8\x8f web · parked thing\n' ct update
+[ "$(cat "$DIR/s6" 2>/dev/null)" = "⏸ web · parked thing" ] && ok "⏸️ line is kept" || bad "⏸️ line is kept"
 
 # A late update after end must not recreate the list.
 hook s1 "$T" | FAKE_REPLY='✅ late · reply\n' ct update

@@ -24,10 +24,11 @@ usage() { sed -n '/^# Usage:/,/^# CLAUDE_TASKS_INNER/p' "$0" | sed 's/^# \{0,1\}
 # The inner `claude -p` must not trigger these hooks again.
 [[ -n "${CLAUDE_TASKS_INNER:-}" ]] && exit 0
 
-# Drop C0/C1 controls (ESC, CSI, OSC...), DEL and bidi overrides; keep newline.
+# Drop C0/C1 controls (ESC, CSI, OSC...), DEL, bidi overrides and the emoji variation
+# selector (so Haiku's "⏸️" still matches the line format); keep newline.
 # Applied when a list is stored and again when it is printed.
 clean() {
-  perl -CSD -pe 's/[\x00-\x09\x0b-\x1f\x7f-\x9f\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]//g' 2>/dev/null
+  perl -CSD -pe 's/[\x00-\x09\x0b-\x1f\x7f-\x9f\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}\x{fe0f}]//g' 2>/dev/null
 }
 
 # Reads stdin JSON into IN and sets ID and F (the list file), or exits quietly.
