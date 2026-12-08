@@ -29,7 +29,7 @@ You are an expert at driving a pull request all the way to a **mergeable** state
 - **No conflicts** with the base branch, and the branch is current enough to merge cleanly (`mergeable` / `mergeStateStatus` is healthy).
 - **CI is green** — all required checks pass (genuinely-transient failures may be re-run; real failures must be fixed).
 - **Accurate description** — the PR body still matches what the branch actually does after all feedback/review edits, and any **breaking changes** (public API contract or CLI behavior) in the diff are listed (see Step 9c). A body that describes a superseded approach, or omits a breaking change, is not "done."
-- **Clean review** — no unresolved review threads/summaries/actionable comments (the `resolve-feedback` skill reports the queue empty), and the local `review-loop` has nothing left to fix (or only Info-level findings). `review-loop` is the reviewer; there is no external review to wait on. If a bot does post something on a push, you pick it up through the next `resolve-feedback` pass — but you never *wait* for one.
+- **Clean review** — no unresolved review threads/summaries/actionable comments (the `resolve-feedback` skill reports the queue empty **and** the awaiting-push list is empty), and the local `review-loop` has nothing left to fix (or only Info-level findings). `review-loop` is the reviewer; there is no external review to wait on. If a bot does post something on a push, you pick it up through the next `resolve-feedback` pass — but you never *wait* for one.
 
 If the branch has conflicts or CI is red, that is **not** "done" — address it. An empty feedback queue at the start of a run is a valid, common starting state, **not** a reason to stop. Reaching all three does **not** trigger a merge — report mergeable and stop.
 
@@ -52,7 +52,7 @@ This skill runs an **outer loop** that ends only when the PR is mergeable on all
 6. **Sync PR description** (Step 9c): once the diff has settled (no more pending changes this pass), reconcile the PR body with what the branch actually does now.
 7. **Loop or finish** (Step 10): if this pass changed anything — resolved a conflict, committed a fix, got new feedback, or fixed CI — go around again (a new push invalidates the prior CI results). When all three dimensions are clean and a full pass produced no changes, you're done — report **mergeable** (do not merge).
 
-The loop naturally handles a PR that starts with **no feedback at all**: `resolve-feedback` reports an empty queue, you fall through to review-loop / push / CI, and you only stop once the branch is conflict-free, CI is green, and all feedback is resolved.
+The loop naturally handles a PR that starts with **no feedback at all**: `resolve-feedback` reports an empty queue, you fall through to review-loop / push / CI, and you only stop once the branch is conflict-free, CI is green, and all feedback is resolved, fixed items included once their push lands.
 
 ### Non-interactive (batch) mode
 
@@ -121,7 +121,7 @@ Invoke the **`resolve-feedback`** skill via the Skill tool. It owns the entire f
 - **It does not push, and does not resolve what it fixed.** Fixes land as local commits, and their threads stay open (snoozed) on an **awaiting-push** list it returns. Keep that list: you push in Step 8 (after review-loop), then resolve it there.
 - **When it reports the queue empty, that is normal — not "done."** Continue the loop.
 
-After feedback is resolved (or the queue is empty), proceed to **Step 7** (review-loop) → **Step 8** (push) → **Step 9b** (CI). The one early exit: if the PR is **already fully mergeable** — no feedback, no conflicts/behind-base, no local/unpushed commits to review, CI green — report the mergeable state and stop.
+After feedback is resolved (or the queue is empty), proceed to **Step 7** (review-loop) → **Step 8** (push) → **Step 9b** (CI). Before judging the queue empty on a fresh run, rebuild the awaiting-push list from the branch's `Feedback:` commit lines (`resolve-feedback`'s cardinal rule shows the command): snoozed items don't show in the queue. The one early exit: if the PR is **already fully mergeable** — no feedback, an empty awaiting-push list, no conflicts/behind-base, no local/unpushed commits to review, CI green — report the mergeable state and stop.
 
 ## Step 7: Run the `review-loop` Skill
 

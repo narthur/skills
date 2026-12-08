@@ -20,7 +20,7 @@ Whenever you finish with a feedback item — whether you **fixed** it, **justifi
 **Timing: a fixed item is resolved only once its fix is on the PR.** Resolving tells the reviewer "this is done in the PR". For a fix that's still a local commit, that's false, and a PR whose threads are all resolved looks ready to merge. On narthur/skills#28 the threads were resolved while the fix commit was local, and the PR was merged without it. So:
 
 - **Fixed** → commit locally with a `Feedback: <id>` line in the commit body, then **snooze** the item (`snooze-feedback.sh <id> 1w`) so retrieval stops re-listing it, and add it to the **awaiting-push list**: one `<id> <kind> <sha>` line per fixed item (kind: thread, review or comment), returned in your completion report. Whoever pushes resolves it afterwards (drive-pr Step 8; standalone, see Completion): reply `Fixed in <sha>` to a thread and resolve it, or dismiss a review or comment.
-- **The commit trailer is the durable record.** The list lives only in the conversation, and a snooze can end early: it expires, and a thread un-snoozes when someone else comments on it. So an item that reappears while a commit with its `Feedback: <id>` line is already on the branch is awaiting push, not new: don't fix it again. After a new session or a context reset, rebuild the list with `git log --grep='^Feedback: ' --format='%h %b'` over the unpushed commits.
+- **The commit trailer is the durable record.** The list lives only in the conversation, and a snooze can end early: it expires, and a thread un-snoozes when someone else comments on it. So an item that reappears while a commit with its `Feedback: <id>` line is already on the branch is awaiting push, not new: don't fix it again. After a new session or a context reset, rebuild the list from the PR's commits, pushed or not: `git log origin/<base-branch>..HEAD --format='%h %(trailers:key=Feedback,valueonly,separator=%x20)'` prints each fix sha with its ids. Every id there whose item is still open on GitHub is on the list. The kind follows from the id prefix: `PRRT_` thread, `PRR_` review, `IC_` comment.
 - **Justified (no change)** or **filed as a follow-up** → resolve/dismiss right away. Nothing is pending, so the resolved state is already true.
 
 Posting a comment that says "fixed in <sha>" or "this is intentional" and then walking away is the single most common failure mode here. The thread stays open, the PR still shows unresolved feedback, and the reviewer has to clean up after you. **Every item you touch ends resolved/dismissed, or awaiting push with its sha recorded.** The only other items you may leave open are human threads in non-interactive (batch) mode, which you hand back to the caller (see below).
@@ -56,7 +56,7 @@ When a batch caller drives you — signaled by a `--non-interactive` / `--bot-on
 
 - Handle all **bot** feedback (Automated Path) and all **procedural noise** (auto-dismiss) exactly as normal.
 - For **human** feedback, do NOT prompt and do NOT act. Leave the thread unresolved and collect it.
-- When the queue is exhausted, **return** (don't block) a structured summary: bot/procedural items resolved (with commit SHAs), and the list of unresolved **human** threads — PR #, thread/comment ID, author, one-line summary each — so the caller can surface them later.
+- When the queue is exhausted, **return** (don't block) a structured summary: bot/procedural items resolved, the **awaiting-push** list (ID, kind, fix sha) of bot items fixed but not yet resolved, and the list of unresolved **human** threads — PR #, thread/comment ID, author, one-line summary each — so the caller can surface them later.
 
 This is the only circumstance in which human feedback may be left without an interactive prompt.
 
@@ -152,7 +152,7 @@ All script paths are under `~/.claude/skills/resolve-feedback/`.
 **Option 1 — Fix and commit (resolved after the push):**
 
 1. Implement the code fix.
-2. Stage and commit **locally** (conventional commits — see below), with `Feedback: <id>` as a line of the body: `git add` + `git commit -m "<subject>" -m "Feedback: <id>"`
+2. Stage and commit **locally** (conventional commits — see below), with a `Feedback: <id>` line as the body's last paragraph, one line per item the commit fixes: `git add` + `git commit -m "<subject>" -m "Feedback: <id>"`
 3. **Do NOT push** — commits accumulate locally for the caller.
 4. **Snooze, don't resolve** (the cardinal rule's timing): `snooze-feedback.sh <id> 1w`, and add `<id> <kind> <sha>` to your **awaiting-push** list (kind: thread, review or comment).
 5. Return to Step 1.
