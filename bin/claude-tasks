@@ -42,6 +42,18 @@ read_session() {
 }
 field() { jq -r ".$1 // empty" <<<"$IN"; }
 
+# Per-session lock (mkdir is atomic) around every read-modify-write of the list, so
+# update's final check+rename, busy's flip and end's delete can't interleave. A lock held
+# over 2 s is taken to be left by a killed hook and is broken.
+lock() {
+  L="$DIR/.$ID.lock"
+  local _
+  for _ in {1..20}; do mkdir "$L" 2>/dev/null && return 0; sleep 0.1; done
+  rmdir "$L" 2>/dev/null; mkdir "$L" 2>/dev/null || true
+  # ponytail: no owner check, so a hook slower than 2 s inside the lock can lose it.
+}
+unlock() { rmdir "$L" 2>/dev/null || true; }
+
 # shellcheck disable=SC2016  # backticks are prompt text, not expansions
 PROMPT='Below is the tail of a Claude Code session (started in %s, which is NOT evidence of the repo: one session may work across many). List the tasks this session is about, 1 to 4 lines, nothing else. Each line: EMOJI REPO · PHRASE
 - EMOJI: 🙋 waiting on the user (a question, a decision, something for them to run or review), 🔨 still running (background agent or job), ✅ done, ⏸ parked or dropped.
@@ -72,8 +84,10 @@ case "${1:-}" in
         end
       | select(test("^(user|assistant|tool): ."))' <<<"$recent" | tail -n 60) || true
     [[ -n "$tail_txt" ]] || exit 0
-    # Repo names in the recent raw lines (code/<repo>, github.com/<org>/<repo>), by count.
-    repos=$(tail -n 300 <<<"$recent" | LC_ALL=C grep -oE '(/code/|github\.com/[A-Za-z0-9_.-]+/)[A-Za-z0-9_.-]+' \
+    # Repo names (code/<repo>, github.com/<org>/<repo>) by count, from the extracted text and
+    # tool lines, not raw records: every raw record carries a "cwd" naming the starting
+    # folder, which would win the count.
+    repos=$(LC_ALL=C grep -oE '(/code/|github\.com/[A-Za-z0-9_.-]+/)[A-Za-z0-9_.-]+' <<<"$tail_txt" \
       | sed -E 's#.*/##; s#\.git$##' | grep -v '^\.' | sort | uniq -c | sort -rn | head -n 6 \
       | awk '{printf "%s%s (%s)", (NR>1?", ":""), $2, $1}') || true
     # PR/issue numbers with their repo, from GitHub URLs in a wider window, so "#1522" can't
@@ -98,11 +112,13 @@ $tail_txt"
         | clean >>"$ROOT/claude-tasks.log"
       exit 0
     fi
-    # Don't overwrite a newer state: busy ran after we started (the list is newer than the
-    # stamp), or the session ended while Haiku was thinking (tombstone).
-    [[ -e "$DIR/.$ID.ended" ]] && exit 0
-    [[ -e "$F" && "$F" -nt "$tmp" ]] && exit 0
-    printf '%s\n' "$out" >"$tmp" && mv -f -- "$tmp" "$F"
+    # Don't overwrite a newer state: a prompt arrived after we started (busy marker newer
+    # than the stamp), or the session ended while Haiku was thinking (tombstone).
+    lock
+    if [[ ! -e "$DIR/.$ID.ended" && ! "$DIR/.$ID.busy" -nt "$tmp" ]]; then
+      printf '%s\n' "$out" >"$tmp" && mv -f -- "$tmp" "$F"
+    fi
+    unlock
     # Housekeeping: crashed sessions never send SessionEnd; drop lists, stamps and
     # tombstones untouched for 2 days.
     find "$DIR" -type f -mtime +2 -delete 2>/dev/null || true
@@ -110,15 +126,23 @@ $tail_txt"
   busy)
     read_session
     # A prompt means the session is alive (e.g. resumed): lift any end tombstone.
+    # The busy marker is touched even with no list yet, so a first-turn update still
+    # running now sees it and drops its stale result.
+    lock
+    : >"$DIR/.$ID.busy"
     [[ -e "$DIR/.$ID.ended" ]] && rm -- "$DIR/.$ID.ended"
-    [[ -f "$F" ]] || exit 0
-    tmp=$(mktemp "$DIR/.$ID.XXXXXX")
-    sed 's/^🙋/🔨/' "$F" >"$tmp" && mv -f -- "$tmp" "$F"
+    if [[ -f "$F" ]]; then
+      tmp=$(mktemp "$DIR/.$ID.XXXXXX")
+      sed 's/^🙋/🔨/' "$F" >"$tmp" && mv -f -- "$tmp" "$F"
+    fi
+    unlock
     ;;
   end)
     read_session
+    lock
     : >"$DIR/.$ID.ended"
     [[ -e "$F" ]] && rm -- "$F"
+    unlock
     ;;
   show)
     read_session
