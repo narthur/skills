@@ -24,9 +24,10 @@ session_file() {
   printf '%s/%s' "$DIR" "$id"
 }
 
-PROMPT='Below is the tail of a Claude Code session (cwd: %s). List the tasks this session is about, 1 to 4 lines, nothing else. Each line: EMOJI REPO · PHRASE
+# shellcheck disable=SC2016  # backticks are prompt text, not expansions
+PROMPT='Below is the tail of a Claude Code session (started in %s, which is NOT evidence of the repo: one session may work across many). List the tasks this session is about, 1 to 4 lines, nothing else. Each line: EMOJI REPO · PHRASE
 - EMOJI: 🙋 waiting on the user (a question, a decision, something for them to run or review), 🔨 still running (background agent or job), ✅ done, ⏸ parked or dropped.
-- REPO: the repo or project short name (e.g. api, website, notes), lowercase.
+- REPO: the repo or project short name (e.g. api, website, notes), lowercase. For a numbered PR or issue, use the repo the PR/issue list gives it. Otherwise take it from the repo counts, the paths, `git -C`/`--repo` arguments and PR URLs in the tool lines, never from the starting folder. If nothing names one, use "misc". Never "~".
 - PHRASE: a noun phrase of 2-5 words, lowercase, no verbs if avoidable. Good: "multi-account oauth". Bad: "adding support for multiple accounts via oauth".
 Merge subtasks into their parent. Most recent task first.
 
@@ -36,15 +37,33 @@ case "${1:-}" in
   update)
     IN=$(cat); f=$(session_file); t=$(field transcript_path); cwd=$(field cwd)
     [[ -f "$t" ]] || exit 0
-    # Last 40 user/assistant text messages, each cut to 600 chars.
+    # Last 60 entries: message text cut to 600 chars, plus each tool call's command or
+    # path (cut to 200), since those name the repo actually worked in; cwd often doesn't.
     tail_txt=$(jq -r 'select(.type=="user" or .type=="assistant")
       | .type as $r | .message.content
-      | (if type=="string" then . else (map(select(.type=="text") | .text) | join("\n")) end)
-      | select(length > 0) | "\($r): \(.[0:600])"' "$t" 2>/dev/null | tail -n 40)
+      | if type=="string" then "\($r): \(.[0:600])"
+        else .[] | if .type=="text" then "\($r): \(.text[0:600])"
+          elif .type=="tool_use" then "tool: \((.input.command // .input.file_path // .input.path // .input.url // "") | tostring | .[0:200])"
+          else empty end
+        end
+      | select(test("^(user|assistant|tool): .")) ' "$t" 2>/dev/null | tail -n 60)
     [[ -n "$tail_txt" ]] || exit 0
+    # Repo names in the recent raw transcript (code/<repo>, github.com/<org>/<repo>), by count.
+    repos=$(tail -n 300 "$t" | LC_ALL=C grep -oE '(/code/|github\.com/[A-Za-z0-9_.-]+/)[A-Za-z0-9_.-]+' \
+      | sed -E 's#.*/##; s#\.git$##' | grep -v '^\.' | sort | uniq -c | sort -rn | head -n 6 \
+      | awk '{printf "%s%s (%s)", (NR>1?", ":""), $2, $1}') || true
+    # PR/issue numbers with their repo, from GitHub URLs, so "#1522" can't be pinned on the wrong repo.
+    prs=$(LC_ALL=C grep -oE 'github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(pull|issues)/[0-9]+' "$t" \
+      | awk -F/ '{print $3 "#" $5}' | sort -u | tr '\n' ' ') || true
+    tail_txt="Repos mentioned recently, most first: ${repos:-none}
+PR/issue numbers and their repos: ${prs:-none}
+$tail_txt"
+    # The transcript is untrusted text: the summariser gets no tools, no MCP, no hooks,
+    # and its output loses every control character (ESC included) before it is stored.
     out=$(printf "$PROMPT%s" "$cwd" "$tail_txt" \
-      | CLAUDE_TASKS_INNER=1 command claude -p --model haiku --no-session-persistence --strict-mcp-config \
-          --settings '{"disableAllHooks":true}' 2>/dev/null \
+      | CLAUDE_TASKS_INNER=1 command claude -p --model haiku --tools "" --strict-mcp-config \
+          --no-session-persistence --settings '{"disableAllHooks":true}' 2>/dev/null \
+      | LC_ALL=C tr -d '\000-\011\013-\037\177' \
       | grep -E '^(🙋|🔨|✅|⏸)' | head -n 4) || true
     # ponytail: keep the old list if Haiku returned nothing usable.
     [[ -n "$out" ]] && printf '%s\n' "$out" > "$f.tmp" && mv "$f.tmp" "$f"
@@ -64,7 +83,8 @@ case "${1:-}" in
   board)
     while :; do
       # Newest first; sessions untouched for 24h drop off.
-      # ponytail: ls -t over a glob; fine for the handful of live sessions.
+      # ls -t sorts by mtime; names are validated session ids (no spaces), so splitting is safe.
+      # shellcheck disable=SC2045
       out=$(cd "$DIR" && for f in $(ls -t); do
         [[ "$f" == *.tmp || -z $(find "$f" -mtime -1) ]] || cat "$f"; done)
       printf '\033[H\033[2J%s\n' "${out:-no active sessions}"
