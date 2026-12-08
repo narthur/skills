@@ -29,7 +29,7 @@ You are an expert at driving a pull request all the way to a **mergeable** state
 - **No conflicts** with the base branch, and the branch is current enough to merge cleanly (`mergeable` / `mergeStateStatus` is healthy).
 - **CI is green** — all required checks pass (genuinely-transient failures may be re-run; real failures must be fixed).
 - **Accurate description** — the PR body still matches what the branch actually does after all feedback/review edits, and any **breaking changes** (public API contract or CLI behavior) in the diff are listed (see Step 9c). A body that describes a superseded approach, or omits a breaking change, is not "done."
-- **Clean review** — no unresolved review threads/summaries/actionable comments (the `resolve-feedback` skill reports the queue empty), and the local `review-loop` has nothing left to fix (or only Info-level findings). `review-loop` is the reviewer; there is no external review to wait on. If a bot does post something on a push, you pick it up through the next `resolve-feedback` pass — but you never *wait* for one.
+- **Clean review** — no unresolved review threads/summaries/actionable comments (the `resolve-feedback` skill reports the queue empty **and** the awaiting-push list is empty), and the local `review-loop` has nothing left to fix (or only Info-level findings). `review-loop` is the reviewer; there is no external review to wait on. If a bot does post something on a push, you pick it up through the next `resolve-feedback` pass — but you never *wait* for one.
 
 If the branch has conflicts or CI is red, that is **not** "done" — address it. An empty feedback queue at the start of a run is a valid, common starting state, **not** a reason to stop. Reaching all three does **not** trigger a merge — report mergeable and stop.
 
@@ -45,14 +45,14 @@ If the branch has conflicts or CI is red, that is **not** "done" — address it.
 This skill runs an **outer loop** that ends only when the PR is mergeable on all three dimensions — no conflicts, green CI, clean review (see "The Goal" above). Each pass:
 
 1. **Integrate base & resolve conflicts** (Step 0.7): bring in the base branch and resolve any conflicts so the PR merges cleanly, before doing other work on a stale branch.
-2. **Resolve feedback** (Step 1): invoke the **`resolve-feedback`** skill. It retrieves the feedback queue, classifies each item, fixes valid items (committing locally), justifies/dismisses invalid ones, and — critically — marks every handled item resolved/dismissed on GitHub. It does **not** push.
+2. **Resolve feedback** (Step 1): invoke the **`resolve-feedback`** skill. It retrieves the feedback queue, classifies each item, fixes valid items (committing locally), justifies/dismisses invalid ones, and — critically — marks every handled item resolved/dismissed on GitHub, except fixed items: those stay open on an awaiting-push list until you push (Step 8). It does **not** push.
 3. **Local review loop** (Step 7): hand accumulated/unpushed commits to the **`review-loop`** skill, which reviews, auto-fixes high-confidence findings, asks about ambiguous ones, runs tests/linters, and commits per cycle.
 4. **Push** (Step 8).
 5. **Fix CI** (Step 9b): once checks run on the pushed commit, fix any real failures by delegating to the **`fix-ci`** skill; re-run only genuinely-transient ones.
 6. **Sync PR description** (Step 9c): once the diff has settled (no more pending changes this pass), reconcile the PR body with what the branch actually does now.
 7. **Loop or finish** (Step 10): if this pass changed anything — resolved a conflict, committed a fix, got new feedback, or fixed CI — go around again (a new push invalidates the prior CI results). When all three dimensions are clean and a full pass produced no changes, you're done — report **mergeable** (do not merge).
 
-The loop naturally handles a PR that starts with **no feedback at all**: `resolve-feedback` reports an empty queue, you fall through to review-loop / push / CI, and you only stop once the branch is conflict-free, CI is green, and all feedback is resolved.
+The loop naturally handles a PR that starts with **no feedback at all**: `resolve-feedback` reports an empty queue, you fall through to review-loop / push / CI, and you only stop once the branch is conflict-free, CI is green, and all feedback is resolved, fixed items included once their push lands.
 
 ### Non-interactive (batch) mode
 
@@ -61,7 +61,7 @@ When invoked by an automated/batch caller rather than directly by the user — s
 - apply all **bot** and **procedural** feedback automatically, and
 - **not pause on human feedback** — instead returning the list of unresolved human threads (PR #, ID, author, one-line summary each).
 
-In batch mode you also: do **not** take over base-integration or CI duties unless the caller asked for them, and **return** the current status (including the human-thread list from `resolve-feedback`) rather than looping. The caller owns its own scheduling.
+In batch mode you also: do **not** take over base-integration or CI duties unless the caller asked for them, and **return** the current status (including the human-thread list and the awaiting-push list from `resolve-feedback`) rather than looping. If you push in batch mode, resolve the awaiting-push list after the push as in Step 8; if you don't push, the caller resolves it after its own push. The caller owns its own scheduling.
 
 ## CRITICAL: Always Follow the Workflow
 
@@ -115,13 +115,13 @@ If integration produced commits, they flow through review-loop (Step 7) and push
 
 ## Step 1: Resolve Feedback (delegate to the `resolve-feedback` skill)
 
-Invoke the **`resolve-feedback`** skill via the Skill tool. It owns the entire feedback dimension: retrieving the queue, classifying items (procedural noise / bot / human), fixing valid feedback and committing those fixes **locally**, posting justifications for invalid feedback, filing follow-ups for out-of-scope items, and **marking every handled item resolved/dismissed on GitHub**.
+Invoke the **`resolve-feedback`** skill via the Skill tool. It owns the entire feedback dimension: retrieving the queue, classifying items (procedural noise / bot / human), fixing valid feedback and committing those fixes **locally**, posting justifications for invalid feedback, filing follow-ups for out-of-scope items, and **marking every handled item resolved/dismissed on GitHub** (fixed items only after the push, Step 8).
 
 - **Pass through your mode.** If you were invoked in non-interactive (batch) mode, tell `resolve-feedback` to run in non-interactive mode; capture the list of unresolved **human** threads it returns and carry it into your final summary. Otherwise it runs interactively (prompting the user on human feedback).
-- **It does not push.** Any fixes land as local commits; you push them in Step 8 (after review-loop).
+- **It does not push, and does not resolve what it fixed.** Fixes land as local commits, and their threads stay open (snoozed) on an **awaiting-push** list it returns. Keep that list: you push in Step 8 (after review-loop), then resolve it there.
 - **When it reports the queue empty, that is normal — not "done."** Continue the loop.
 
-After feedback is resolved (or the queue is empty), proceed to **Step 7** (review-loop) → **Step 8** (push) → **Step 9b** (CI). The one early exit: if the PR is **already fully mergeable** — no feedback, no conflicts/behind-base, no local/unpushed commits to review, CI green — report the mergeable state and stop.
+After feedback is resolved (or the queue is empty), proceed to **Step 7** (review-loop) → **Step 8** (push) → **Step 9b** (CI). Before judging the queue empty on a fresh run, rebuild the awaiting-push list from the branch's `Feedback:` commit lines (`resolve-feedback`'s cardinal rule shows the command): snoozed items don't show in the queue. The one early exit: if the PR is **already fully mergeable** — no feedback, an empty awaiting-push list, no conflicts/behind-base, no local/unpushed commits to review, CI green — report the mergeable state and stop.
 
 ## Step 7: Run the `review-loop` Skill
 
@@ -138,7 +138,9 @@ If this pass produced new commits (from feedback fixes or `review-loop`), or the
 
 `git push`
 
-If there was nothing new to push and the head commit is already pushed, skip and proceed to Step 9b.
+If the push fails or is rejected, resolve nothing and keep the list. Otherwise resolve `resolve-feedback`'s **awaiting-push** list, now that the fixes are on the PR: follow that skill's *Resolving the awaiting-push list after a push* (find each fix on `origin/<head-branch>` by its `Feedback: <id>` commit line, reply `Fixed in <sha>`, resolve or dismiss). Never resolve them before this push: a PR with every thread resolved looks ready to merge, and narthur/skills#28 was merged without its fix commit that way.
+
+If there was nothing new to push and the head commit is already pushed, skip and proceed to Step 9b (an awaiting-push list from an earlier pass whose fixes are already on the remote is resolved the same way).
 
 ## Step 9b: Fix Failing CI
 
@@ -169,7 +171,7 @@ Bring the PR description in line with what the branch now actually does, and mak
 A push during this pass invalidates the prior CI results, so re-evaluate conflicts, CI, and feedback. Return to **Step 0.7 / Step 1** and reassess:
 
 - **Anything changed or is still not green** — a conflict was integrated, a fix committed, new feedback arrived, or CI was fixed → go around again. This is the drive loop: integrate → resolve-feedback → review-loop → push → fix CI → repeat.
-- **All dimensions clean and the pass produced no changes** — no conflicts/behind-base, CI green, no unresolved feedback, and the description reconciled with the final diff (Step 9c) → the PR is **mergeable**. Stop and report. **Do not merge.**
+- **All dimensions clean and the pass produced no changes** — no conflicts/behind-base, CI green, no unresolved feedback, an empty awaiting-push list (snoozed threads are hidden from retrieval, so an empty queue alone doesn't prove it), and the description reconciled with the final diff (Step 9c) → the PR is **mergeable**. Stop and report. **Do not merge.**
 
 Guard against infinite loops: if a full pass makes **no** code changes and produces **no** new feedback while all checks are green and the branch is current, you're done. If CI keeps failing the same way, or a conflict keeps re-appearing without converging, stop and surface it.
 
@@ -179,6 +181,7 @@ Final report:
 PR driven to a mergeable state (not merged).
 - Base: integrated <base>; conflicts resolved: C
 - Feedback resolved: N item(s)  (via resolve-feedback)
+- Awaiting push: N item(s) with their fix shas (must be 0 to report mergeable)
 - `review-loop`: M commit(s) across K cycle(s)
 - CI: green (X check(s))  [or: fixed via fix-ci — F commit(s)]
 - Description: synced to final diff  [or: already accurate — unchanged]

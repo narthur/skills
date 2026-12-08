@@ -16,7 +16,7 @@ carries its own authorization gate — read it before acting.
 **Option 2 - Resolve feedback:**
 
 1. Use the worktree printed by the summary — `view`/`next` already checked the PR out there.
-2. Invoke the `/drive-pr` skill to handle the rest. It drives the PR toward mergeable and delegates the feedback dimension to the `resolve-feedback` skill (retrieving feedback, presenting options, implementing fixes, and marking each item resolved).
+2. Invoke the `/drive-pr` skill to handle the rest. It drives the PR toward mergeable and delegates the feedback dimension to the `resolve-feedback` skill (retrieving feedback, presenting options, implementing fixes, and marking each item resolved, fixed items only after the push).
 3. After the skill completes, return to PR assessment.
 
 **Option 3 - Fix conflicts:**

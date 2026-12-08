@@ -62,14 +62,14 @@ done
 PR_TITLE=""
 PR_NUMBER=""
 if [[ "$USE_CURRENT_PR" == true ]]; then
-  PR_INFO=$(gh pr view --json number,title 2>&1) || PR_INFO=""
+  PR_INFO=$(gh pr view --json number,title 2>/dev/null) || PR_INFO=""
   
   # Not a fatal error - we can still resolve without PR info
   if [[ -z "${PR_INFO:-}" ]] && [[ "$DEBUG" == true ]]; then
     echo "Debug: Could not get PR info (not required)" >&2
   fi
   
-  if [[ -n "${PR_INFO:-}" ]] && [[ "$PR_INFO" != *"Error"* ]]; then
+  if [[ -n "${PR_INFO:-}" ]]; then
     PR_NUMBER=$(echo "$PR_INFO" | jq -r '.number // empty' 2>/dev/null || echo "")
     PR_TITLE=$(echo "$PR_INFO" | jq -r '.title // ""' 2>/dev/null || echo "")
   fi
