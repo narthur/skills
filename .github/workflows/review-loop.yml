@@ -55,14 +55,14 @@ jobs:
           [ "$n" -ge 7 ] || { echo "only $n suites, expected at least 7 — was one deleted or renamed?"; exit 1; }
           echo "$n suites present"
 
-      # Every module with a --selftest, run. Six have one now (nine before push-check.py,
+      # Every module with a --selftest, run, evals/*.py included. Six top-level ones plus two in evals/ now (nine top-level before push-check.py,
       # threat-model.py, deferred.py and learn.py were ported to looper). Before this step only the
       # modules with a wrapper *.test.sh were ever executed by CI; the rest included
       # bucket.py, which owns SECURITY_FLOOR and the always-ask security routing.
       - name: module selftests
         run: |
           failed=""
-          for f in *.py; do
+          for f in *.py evals/*.py; do
             grep -q selftest "$f" || continue
             python3 "$f" --selftest >/dev/null 2>&1 || failed="$failed $f"
           done

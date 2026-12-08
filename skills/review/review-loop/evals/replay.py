@@ -54,6 +54,30 @@ AGENTS = {
         "control, and sensitive data (secrets/tokens/PII) leaking to logs, error reporters, "
         "or third parties. Be specific about the vulnerability class and how it is triggered."
     ),
+    # Agent #6, from references/agent-roster.md (coverage + the test-quality checklist).
+    "6-tests": (
+        'You are a test coverage and quality reviewer.\n'
+        '\n'
+        '**Coverage.**\n'
+        '- Identify substantive logic changes (not pure refactors, not formatting)\n'
+        '- Check whether tests in the diff cover them\n'
+        '- Flag uncovered logic only when the change is non-trivial and the project clearly has a test suite. Skip if the repo has no tests at all.\n'
+        '\n'
+        "**Quality.** Review every test the diff adds or changes, including tests an earlier cycle's fixers wrote. Read the code under test where a finding depends on it. The rule: **a test asserts only what the consumer of the test's scope could observe.** The scope can be a function, a class, a module or the whole program; for an end-to-end test the consumer is the user. Where that leaves it open, the test's name, the code's stated intent or a spec decides.\n"
+        '\n'
+        'Test-quality checklist:\n'
+        '\n'
+        '1. **Expects output its author would call wrong.** Allowed only as `it.fails` (or a skip) that asserts the *desired* behaviour and links an issue. A characterization test, which records today\'s behaviour on purpose, is allowed only in a refactor PR. *Example:* a test named "still redacts a very long email" expects the first few characters of the address to survive, so part of it leaks and the test calls that correct. Start the description of this kind of finding with `Known-wrong expectation:`.\n'
+        '2. **A wall-clock limit without margin.** The limit must be at least 10× the normal run and well below the broken timing. *Example:* a 500 ms limit on a check whose broken run takes 8 s or more. A slow CI machine can approach 500 ms, while 2–3 s still catches the bug.\n'
+        '3. **Environment dependence**, only when the outcome could change on another machine, timezone, locale or day. Merely reading `Date.now()` is not enough. *Example:* a recurrence test that passes only in UTC, so a daylight-saving bug never shows in CI.\n'
+        "4. **Assertions that don't match the test's stated purpose**, in either direction. *Too loose:* `toContain('token=[REDACTED]')` plus `not.toContain(secret)` still pass when part of the secret survives after the marker; assert the whole output. *Too tight:* `toBe(input)` pins object identity where an equal copy would be just as correct, or a test about removing a secret pins which redaction marker replaced it. Normalize incidental details with a helper.\n"
+        "5. **A test that can't fail**: deleting the code it covers still passes. *Example:* a test puts a property on its input that a generic copy carries over anyway, so deleting the line that copies that property leaves the test green.\n"
+        '6. **A test of its own setup.** *Example:* a test asserts the length of a fixture string the test file built, not anything the code did with it.\n'
+        "7. **A name that says how the test was written, not what it checks.** *Example:* a block named after the review round that produced it, such as `describe('cycle 2 fixes')`. Name the behaviour.\n"
+        "8. **Mocking the unit under test, or mocking so much that only the mocks are checked.** *Example:* a test of `sendReminder` stubs `sendReminder`'s own helper `buildEmail`, then asserts that the stub's return value was sent.\n"
+        '\n'
+        "**Don't flag** a test that pins a library's incidental behaviour (item 4 covers it when it is incidental to the test's purpose), or redundant assertions.\n"
+    ),
     "7-structural": (
         "You are a structural-simplification and scalability reviewer. You may and should "
         "read beyond the diff. Look for restructurings that make a branch/helper/layer "
@@ -364,6 +388,26 @@ def selftest():
     kw = dict(focus="f", style="s", diff="d", file="x.ts", numbered="1  a")
     assert '"file"' in AGENT_TMPL.format(**kw)
     assert '"file"' in AGENT_TMPL_FILE.format(**kw)
+    # 6-tests copies agent-roster.md's Agent #6 section; fail when any line of it drifts.
+    # Roster-only text (the checklist's header aside, item 1's routing note) is left out of the copy.
+    roster = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                               "references", "agent-roster.md"), encoding="utf-8").read()
+    section = roster.split("### Agent #6")[1].split("\n### ")[0]
+    lines = [l.replace(" It is always asked (`scoring-and-routing.md`).", "")
+             for l in section.splitlines()[1:]
+             if l.strip() and not l.startswith("**Test-quality checklist**")]
+    assert len([l for l in lines if re.match(r"\d+\. \*\*", l)]) == 8, "expected 8 checklist items in agent-roster.md"
+    copy = [l for l in AGENTS["6-tests"].splitlines()[1:] if l.strip() and l != "Test-quality checklist:"]
+    for want, got in zip(lines, copy):
+        assert want == got, f"6-tests focus is out of sync with agent-roster.md: {want[:60]}"
+    assert len(lines) == len(copy), "6-tests focus and agent-roster.md differ in line count"
+    # A real run must still fail loudly without fixtures; --selftest returns before that check.
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            main(["--fixtures", os.path.join(d, "fixtures.jsonl"), "--repo", d])
+            assert False, "a run with no fixtures file should exit"
+        except SystemExit as e:
+            assert "eval fixtures not found" in str(e.code), e.code
     print("ok")
 
 
@@ -384,6 +428,12 @@ def main(argv):
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
 
+    # The selftest reads no fixtures, so it runs before the lookup and passes in CI,
+    # which has none.
+    if args.selftest:
+        selftest()
+        return 0
+
     # PRIVATE_HINT: fixtures live outside this skill (see evals/README.md) because
     # they quote private code. Fail loudly rather than silently scoring nothing.
     if not os.path.exists(args.fixtures):
@@ -392,9 +442,6 @@ def main(argv):
             "They are private and are not published with this skill.\n"
             "Point --fixtures at your own file, or restore ~/.config/review-loop/evals/ from dotprivate."
         )
-    if args.selftest:
-        selftest()
-        return 0
     if not args.repo:
         ap.error("--repo is required (path to the source checkout)")
     run(args)
