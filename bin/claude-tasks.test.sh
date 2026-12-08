@@ -31,7 +31,7 @@ printf '🙋 api · oauth flow\n✅ web · logo\n' >"$DIR/s1"
 hook s1 | ct busy
 [ "$(cat "$DIR/s1")" = $'🔨 api · oauth flow\n✅ web · logo' ] \
 	&& ok "busy flips 🙋 to 🔨 and leaves other lines" || bad "busy flips 🙋 to 🔨 and leaves other lines"
-! find "$DIR" -name '.*' -type f | grep -q . && ok "busy leaves no temp file behind" || bad "busy leaves no temp file behind"
+! find "$DIR" -name '.*' ! -name '*.busy' | grep -q . && ok "busy leaves no temp file or lock behind" || bad "busy leaves no temp file or lock behind"
 
 # show prints this session's file only; unknown session prints nothing.
 [ "$(hook s1 | ct show)" = $'🔨 api · oauth flow\n✅ web · logo' ] \
@@ -56,7 +56,7 @@ T="$TMP/t.jsonl"
 {
 	printf '%s\n' '{"type":"user","message":{"content":"fix the bug in /Users/x/code/skills"}}'
 	printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"Looking at https://github.com/acme/widgets/pull/42"},{"type":"tool_use","input":{"command":"git -C /Users/x/code/skills status"}},{"type":"thinking","thinking":"hidden"}]}}'
-	printf '%s\n' '{"type":"system","message":{"content":"ignored"}}'
+	printf '%s\n' '{"type":"system","cwd":"/Users/x/code/startdir","message":{"content":"ignored"}}'
 	printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","content":"noise"}]}}'
 } >"$T"
 FAKE_REPLY='🙋 skills · bug fix\n' hook s2 "$T" | FAKE_REPLY='🙋 skills · bug fix\n' ct update
@@ -64,8 +64,9 @@ p=$(cat "$TMP/prompt")
 case "$p" in *"user: fix the bug in /Users/x/code/skills"*) ok "user text reaches the prompt" ;; *) bad "user text reaches the prompt" ;; esac
 case "$p" in *"tool: git -C /Users/x/code/skills status"*) ok "tool_use command reaches the prompt" ;; *) bad "tool_use command reaches the prompt" ;; esac
 case "$p" in *hidden*|*noise*|*ignored*) bad "thinking, tool_result and system entries are excluded" ;; *) ok "thinking, tool_result and system entries are excluded" ;; esac
+case "$p" in *startdir*) bad "cwd field is not counted as a repo" ;; *) ok "cwd field is not counted as a repo" ;; esac
 case "$p" in *"skills (2)"*) ok "repo counts name skills with its count" ;; *) bad "repo counts name skills with its count (got: $(grep -m1 '^Repos' "$TMP/prompt"))" ;; esac
-case "$p" in *"acme#42"*|*"widgets#42"*) ok "PR ref is repo#number" ;; *) bad "PR ref is repo#number (got: $(grep -m1 '^PR/' "$TMP/prompt"))" ;; esac
+case "$p" in *"widgets#42"*) ok "PR ref is repo#number" ;; *) bad "PR ref is repo#number (got: $(grep -m1 '^PR/' "$TMP/prompt"))" ;; esac
 [ "$(cat "$DIR/s2")" = "🙋 skills · bug fix" ] && ok "update stores the reply" || bad "update stores the reply"
 
 # Output filtering: control chars stripped, non-emoji lines dropped, capped at 4 lines.
@@ -82,7 +83,7 @@ grep -q '^🙋 a · one' "$DIR/s3" && ok "unusable reply keeps the previous list
 grep -q ' s3 exit=0 sorry' "$TMP/data/session-view/claude-tasks.log" 2>/dev/null && ok "unusable reply is logged" || bad "unusable reply is logged"
 
 # Emoji variation selector (⏸️) is stripped so the line still matches.
-hook s6 "$T" | FAKE_REPLY='⏸\xef\xb8\x8f web · parked thing\n' ct update
+hook s6 "$T" | FAKE_REPLY='⏸\357\270\217 web · parked thing\n' ct update
 [ "$(cat "$DIR/s6" 2>/dev/null)" = "⏸ web · parked thing" ] && ok "⏸️ line is kept" || bad "⏸️ line is kept"
 
 # A late update after end must not recreate the list.
@@ -98,8 +99,27 @@ cat >/dev/null; sleep 1.2; printf '🙋 slow · reply\n'
 EOF3
 printf '🙋 s5 · old\n' >"$DIR/s5"; touch -t 202001010000 "$DIR/s5"
 hook s5 "$T" | ct update & up=$!
-sleep 0.5; printf '🔨 s5 · old\n' >"$DIR/s5"; wait "$up"
+sleep 0.5; hook s5 | ct busy; wait "$up"
 [ "$(cat "$DIR/s5")" = "🔨 s5 · old" ] && ok "update yields to a newer busy" || bad "update yields to a newer busy"
+# Same race on a first turn, when busy finds no list to flip.
+hook s7 "$T" | ct update & up=$!
+sleep 0.5; hook s7 | ct busy; wait "$up"
+[ ! -e "$DIR/s7" ] && ok "first-turn update yields to busy" || bad "first-turn update yields to busy"
+[ ! -d "$DIR/.s7.lock" ] && ok "lock released" || bad "lock released"
+# Two overlapping updates: the slower, older one must not overwrite the newer list.
+hook s8 "$T" | ct update & up=$!
+sleep 0.3; printf '🙋 s8 · newer\n' >"$DIR/s8"; wait "$up"
+[ "$(cat "$DIR/s8")" = "🙋 s8 · newer" ] && ok "older update yields to a newer list" || bad "older update yields to a newer list"
+# A stale lock (killed hook) is broken after the wait, and busy still runs.
+printf '🙋 s9 · x\n' >"$DIR/s9"; mkdir "$DIR/.s9.lock"
+hook s9 | ct busy
+[ "$(cat "$DIR/s9")" = "🔨 s9 · x" ] && [ ! -d "$DIR/.s9.lock" ] && ok "stale lock is broken" || bad "stale lock is broken"
+# The lock vanishing while held (another hook broke it) must not fail the hook.
+# A fake rmdir that always fails stands in for the lock dir already being gone.
+mkdir -p "$TMP/failbin"; printf '#!/bin/sh\nexit 1\n' >"$TMP/failbin/rmdir"; chmod +x "$TMP/failbin/rmdir"
+printf '🙋 s10 · x\n' >"$DIR/s10"
+hook s10 | XDG_DATA_HOME="$TMP/data" PATH="$TMP/failbin:$PATH" "$SCRIPT" end; rc=$?
+[ "$rc" -eq 0 ] && ok "end survives a vanished lock" || bad "end survives a vanished lock (rc=$rc)"
 cat >"$TMP/fakebin/claude" <<EOF2
 #!/bin/sh
 cat >"$TMP/prompt"
@@ -117,7 +137,7 @@ echo "✅ old · stale" >"$DIR/old"; touch -t 202001010000 "$DIR/old"
 echo "✅ half · written" >"$DIR/.x.AbC123"
 echo "✅ a · older" >"$DIR/a"; touch -t "$(date -v-1H +%Y%m%d%H%M 2>/dev/null || date -d '1 hour ago' +%Y%m%d%H%M)" "$DIR/a"
 echo "✅ b · newer" >"$DIR/b"
-ct board >"$TMP/board.out" 2>&1 & bp=$!
+XDG_DATA_HOME="$TMP/data" "$SCRIPT" board >"$TMP/board.out" 2>&1 & bp=$!
 sleep 1; kill "$bp" 2>/dev/null; wait "$bp" 2>/dev/null
 b=$(tr -d '\033' <"$TMP/board.out")
 case "$b" in *stale*|*written*) bad "board hides stale and dot-named files" ;; *) ok "board hides stale and dot-named files" ;; esac
