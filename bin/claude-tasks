@@ -49,10 +49,14 @@ lock() {
   L="$DIR/.$ID.lock"
   local _
   for _ in {1..20}; do mkdir "$L" 2>/dev/null && return 0; sleep 0.1; done
-  rmdir "$L" 2>/dev/null; mkdir "$L" 2>/dev/null || true
+  rmdir "$L" 2>/dev/null || true; mkdir "$L" 2>/dev/null || true
   # ponytail: no owner check, so a hook slower than 2 s inside the lock can lose it.
 }
-unlock() { rmdir "$L" 2>/dev/null || true; }
+unlock() { [[ -n "${L:-}" ]] && rmdir "$L" 2>/dev/null; L=; return 0; }
+# On any exit (set -e included) release a held lock and drop a leftover temp file.
+# shellcheck disable=SC2329  # invoked by the EXIT trap
+cleanup() { unlock; [[ -n "${tmp:-}" && -e "$tmp" ]] && rm -- "$tmp"; return 0; }
+trap cleanup EXIT
 
 # shellcheck disable=SC2016  # backticks are prompt text, not expansions
 PROMPT='Below is the tail of a Claude Code session (started in %s, which is NOT evidence of the repo: one session may work across many). List the tasks this session is about, 1 to 4 lines, nothing else. Each line: EMOJI REPO · PHRASE
@@ -70,7 +74,6 @@ case "${1:-}" in
     [[ -f "$t" ]] || exit 0
     # Empty stamp file: its mtime marks when this update started (see the checks before mv).
     tmp=$(mktemp "$DIR/.$ID.XXXXXX")
-    trap '[[ -e "$tmp" ]] && rm -- "$tmp"' EXIT
     # Only the last 400 raw lines are read; `fromjson?` skips a line still being written.
     # From those: message text (each block cut to 600 chars) and each tool call's command or
     # path (cut to 200), since tool lines name the repo actually worked in. Last 60 kept.
@@ -113,9 +116,11 @@ $tail_txt"
       exit 0
     fi
     # Don't overwrite a newer state: a prompt arrived after we started (busy marker newer
-    # than the stamp), or the session ended while Haiku was thinking (tombstone).
+    # than the stamp), a later update already wrote the list, or the session ended while
+    # Haiku was thinking (tombstone).
     lock
-    if [[ ! -e "$DIR/.$ID.ended" && ! "$DIR/.$ID.busy" -nt "$tmp" ]]; then
+    if [[ ! -e "$DIR/.$ID.ended" && ! "$DIR/.$ID.busy" -nt "$tmp" ]] \
+      && ! [[ -e "$F" && "$F" -nt "$tmp" ]]; then
       printf '%s\n' "$out" >"$tmp" && mv -f -- "$tmp" "$F"
     fi
     unlock

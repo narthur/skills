@@ -106,6 +106,14 @@ hook s7 "$T" | ct update & up=$!
 sleep 0.5; hook s7 | ct busy; wait "$up"
 [ ! -e "$DIR/s7" ] && ok "first-turn update yields to busy" || bad "first-turn update yields to busy"
 [ ! -d "$DIR/.s7.lock" ] && ok "lock released" || bad "lock released"
+# Two overlapping updates: the slower, older one must not overwrite the newer list.
+hook s8 "$T" | ct update & up=$!
+sleep 0.3; printf '🙋 s8 · newer\n' >"$DIR/s8"; wait "$up"
+[ "$(cat "$DIR/s8")" = "🙋 s8 · newer" ] && ok "older update yields to a newer list" || bad "older update yields to a newer list"
+# A stale lock (killed hook) is broken after the wait, and busy still runs.
+printf '🙋 s9 · x\n' >"$DIR/s9"; mkdir "$DIR/.s9.lock"
+hook s9 | ct busy
+[ "$(cat "$DIR/s9")" = "🔨 s9 · x" ] && [ ! -d "$DIR/.s9.lock" ] && ok "stale lock is broken" || bad "stale lock is broken"
 cat >"$TMP/fakebin/claude" <<EOF2
 #!/bin/sh
 cat >"$TMP/prompt"
