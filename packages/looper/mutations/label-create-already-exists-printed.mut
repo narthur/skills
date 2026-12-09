@@ -1,0 +1,8 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestLabelCreateIsSilentOnlyWhenTheLabelExists'
+expect: --- FAIL:
+why:    a label that already exists is the normal case on every run after the first; printing gh's already-exists answer for it put one line of noise per label on every pr-flush and pr-report.
+--- old
+	return r.Runnable && r.Code != 0 && strings.Contains(r.Err, "already exists")
+--- new
+	return false

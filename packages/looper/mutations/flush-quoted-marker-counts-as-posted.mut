@@ -1,0 +1,8 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushIgnoresAMarkerItDidNotPost'
+expect: --- FAIL:
+why:    every body looper posts opens with its marker; a comment that quotes the marker further down (a reply, a pasted report) is not the post, and counting it deletes the report unposted.
+--- old
+		if strings.HasPrefix(b, marker) {
+--- new
+		if strings.Contains(b, marker) {

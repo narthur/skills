@@ -369,6 +369,49 @@ renderings, and `TestThreeShapesCrashTheOracleAndAreRefusedHere` pins three reco
 on which the Python tracebacked — dropping the whole report — and this refuses at the
 typed boundary with the offending field named.
 
+## `looper pr-flush`
+
+Posts pending reports to a PR that was opened after their run finished: Step 0c's backfill
+as one command, for whoever opens the PR.
+
+```text
+looper pr-flush -pr <n|url> [-run-id <id>]... [-branch b] [-repo dir] [-store path]
+```
+
+Before it, Step 0c's flush ran only at the start of the next review-loop run, and by hand, so
+a PR opened after a run and never reviewed again got no summary and no labels
+(narthur/skills#31). It flushes the `-run-id` runs, or, without one, every pending report of
+this repo's runs planned on `-branch`, which defaults to the PR's head branch. Oldest run
+first, so the newest run's labels are the ones left standing. For each:
+
+- **It belongs to the PR**, or it is skipped and its file left: the planned head (the branch
+  tip `record plan` saw) must be in the PR's head, and so must one of the run's recorded
+  branch being the PR's head branch, or its `head_at_finish`. `head_at_finish` alone is not
+  enough, because until #31 it was read from whatever checkout the shell sat in. The PR's head
+  is fetched when it is not local; a check that cannot be made keeps the file.
+- **The marker decides the post.** A report whose `<!-- review-loop:run=<id> -->` already
+  opens a PR comment that gh's own user (`gh api user`) wrote landed and is not posted again.
+  Such a file can still be pending because `pr-report` keeps a local copy after its own
+  successful post. `pr-flush` keeps no copy: once its post and its label moves succeed, the
+  file is deleted, as the last point below says. Anyone who can comment can paste a marker, so another user's comment, or
+  one that only quotes the marker below its first line, does not count; with gh's user
+  unknown, nothing is posted.
+  Otherwise the file is posted as it is, with `--attach` for every image and video in the run
+  dir's `evidence/`. Text files there go in a second comment, each in a `<details>`, marked
+  `<!-- review-loop:run=<id> evidence -->` and posted once; anything else is named on stderr.
+- **The labels the file's notes owe** move as `pr-report -label` moves them: one `review:*`
+  label standing, and the risk label owed, or every `risk:*` removed for a `no risk label`
+  note. A file from before v0.2.9 has no risk note, and its risk labels are left alone.
+- **The file is deleted** only once the post succeeded and every label add and removal did.
+  A failed `gh label create` is only noted, since the add after it is what has to work.
+  Anything that failed keeps the file, and the next flush retries; the landed marker then
+  skips the repost.
+
+A `-pr` URL points every `gh` call at its repo through `GH_REPO`. One line per run on stdout,
+`<run id>`, a tab, then `posted`, `landed`, `skipped`, `kept` or `none`, a tab and why. Exit 1
+when any report was kept. It runs `gh` itself, so under the Claude Code sandbox run it with
+the sandbox off: a sandboxed `gh` fails on TLS.
+
 ## `looper record`
 
 The run record's writer: every `runlog.py` subcommand, with the same records, refusals and
@@ -415,6 +458,18 @@ on `.items()`. A store holding invalid UTF-8 inside a JSON string is read, the b
 `runlog.py` dies decoding it on every subcommand that reads the store (`cycle`, `convergence`,
 `finish`, `abandon`, `check`, `show`, `pending`) — one stray byte would brick the gate; a bad
 byte outside a string makes its row unparseable, and that row is skipped as a torn line is.
+
+`finish` and `abandon` record `head_at_finish` as the tip of the branch the run was planned on,
+read in the repo it was planned in, where `runlog.py` read `HEAD` in the working directory. A
+session's shell drifts: finished from a sibling worktree, a run recorded that worktree's tip,
+and from the main checkout, main's HEAD, so Step 0c's ownership check refused the run's own PR
+or accepted any PR off main (narthur/skills#31). A branch ref is shared by every worktree, so
+it answers the same from any of them (`TestFinishRecordsThePlannedBranchFromAnotherWorktree`).
+A plan on a detached HEAD has no branch to read, and its finish still reads the working
+directory's HEAD. A branch that no longer resolves, that no longer descends from the planned head
+(deleted after its merge, deleted and cut again from main, or rebased during the run), or a plan
+with no repo records the planned head instead, when the plan recorded one (`TestFinishOnAGoneOrRecutBranchRecordsThePlannedHead`). The parity scenarios finish in the checkout they planned in, where the two
+answers agree, so their goldens are unchanged.
 
 `finish` refuses four things `runlog.py` recorded, and writes nothing when it does:
 

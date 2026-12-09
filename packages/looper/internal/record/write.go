@@ -229,6 +229,41 @@ func git(args ...string) string {
 	return strings.TrimSpace(string(r.Out))
 }
 
+// finishHead is the commit a finish or an abandonment records as head_at_finish: the tip of
+// the branch the run was planned on, read in the repo the run was planned in. Not the working
+// directory's HEAD, which is what it used to be (narthur/skills#31): `record finish` runs at the
+// end of a long session, and a shell that has drifted into another worktree of the same repo, or
+// into the main checkout, recorded THAT checkout's HEAD — a sibling branch's tip, or main's —
+// and Step 0c then posted the report to a PR it did not review, or never posted it. A branch
+// ref is shared by every worktree of a repo, so it answers the same from any of them. A plan on
+// a detached HEAD (branch "HEAD") or with no branch recorded falls back to the working
+// directory's HEAD, which is all there is to go on. The branch tip counts only while it still
+// descends from the head the run was planned at: a branch deleted after its merge, or deleted
+// and cut again from main, records the planned head instead, as does a plan with no repo; a plan
+// that recorded no head has nothing better than the working directory. A branch rebased or
+// amended during the run no longer descends from its planned head either, so it too records the
+// planned head: ancestry cannot tell a rewrite from a recut, and only pr-flush's fallback reads it.
+func finishHead(plan map[string]any) string {
+	br, _ := plan["branch"].(string)
+	if br == "" || br == "HEAD" {
+		return git("rev-parse", "HEAD")
+	}
+	planned, _ := plan["head"].(string)
+	if dir, _ := plan["repo"].(string); dir != "" {
+		r := run.Run(dir, 10*time.Second, "git", "rev-parse", "--verify", "--quiet", "refs/heads/"+br+"^{commit}")
+		tip := strings.TrimSpace(string(r.Out))
+		if r.Error == nil && tip != "" {
+			if planned == "" || run.Run(dir, 10*time.Second, "git", "merge-base", "--is-ancestor", planned, tip).Code == 0 {
+				return tip
+			}
+		}
+	}
+	if planned != "" {
+		return planned
+	}
+	return git("rev-parse", "HEAD")
+}
+
 // repoID is a repo's identity across worktrees: its common dir's parent (home.RepoID).
 func repoID() string { return home.RepoID("") }
 
@@ -1194,7 +1229,7 @@ func cmdFinish(s *sub, out, errOut io.Writer) error {
 		"run_id": id, "phase": "finish", "finished_at": now(), "outcome": outcome,
 		"tier_executed": tier, "executed": executed.m, "escalations": escalations,
 		"agents": agents, "findings": findings, "unresolved_asks": intVal(s.ints["asks"]),
-		"head_at_finish": git("rev-parse", "HEAD"),
+		"head_at_finish": finishHead(plan),
 	}
 	if err := appendChecked(rec, reasonsIn(nil, executed, asList(escalations), rec), readableFinish(id)); err != nil {
 		return err
@@ -1304,7 +1339,7 @@ func cmdAbandon(s *sub, out io.Writer) error {
 	}
 	if err := appendPlain(map[string]any{
 		"run_id": id, "phase": "finish", "finished_at": now(), "outcome": "abandoned",
-		"abandoned_missing": missing, "head_at_finish": git("rev-parse", "HEAD"),
+		"abandoned_missing": missing, "head_at_finish": finishHead(store.get(id)),
 	}); err != nil {
 		return err
 	}
@@ -1501,3 +1536,12 @@ func RejectBanned(where, text string) error { return rejectBanned([]reason{{wher
 
 // PyRepr is repr() of a str.
 func PyRepr(s string) string { return pyRepr(s) }
+
+// Raw is every run in the store at path, keyed by run id, each merged field-wise the way
+// `record show` prints it. For readers that need the fields the typed Run does not carry —
+// the planned branch and repo, and head_at_finish — without its strictness: `looper pr-flush`
+// routes a pending report by them, and a malformed row elsewhere must not stop that.
+func Raw(path string) (map[string]map[string]any, error) {
+	s, err := loadRaw(path, 0)
+	return s.runs, err
+}

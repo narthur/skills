@@ -127,10 +127,20 @@ For each listed branch, ask GitHub for its newest PR in any state, as a **lone**
 gh pr list --head <branch> --state all --json number,state -q '.[0].number'
 ```
 
-A branch name can be reused, so confirm that PR is this run's before using it. Its head (a lone `gh api 'repos/{owner}/{repo}/pulls/<n>' --jq .head.sha`) must be the run's head or a descendant of it. The run's head is `head_at_finish` from `~/.local/bin/looper record show --run-id <id> | jq -r '.head_at_finish // .head'` (`head`, the planned head, when no finish row carries one). Test descent with `git merge-base --is-ancestor <run head> <PR head>` after a `git fetch`: exit 0 means it is this run's PR, exit 1 means it is not (treat the branch as having no PR for this file), and any other exit, or an empty run head, means it could not be checked: leave the file and list it in the report.
-
 - **No PR for that branch** → leave the file in place and continue. A file whose branch never gets a PR (a run planned on `main`, say) stays, and is listed in every report under *Pending reports with no PR*, with its branch, until the user decides what to do with it. It is never deleted unposted: it is the only copy of that run's narrative.
-- **A PR exists** (open, merged or closed) → first drop the file if it already landed: a successful post keeps a local copy, so a file whose `<!-- review-loop:run=<id> -->` marker already appears in a comment on that PR is not posted again. The marker proves only the post: run only the file's owed label steps (step 1 of the *Backfilling* section, without the post), then step 3; steps 2 and 4 belong to the first flush, which already happened. Check with a lone `gh api 'repos/{owner}/{repo}/issues/<n>/comments' --paginate --jq '[.[] | select(.body | contains("<!-- review-loop:run=<id> -->"))] | length'`; any non-zero line means it landed. For the rest, **Read `references/report-format.md`** and follow its *Backfilling a deferred report* section.
+- **A PR exists** (open, merged or closed) → flush that branch's files to it:
+
+  ```bash
+  ~/.local/bin/looper pr-flush -pr <n> -branch <branch>
+  ```
+
+  Run it with the sandbox off: it runs `gh` itself, and a sandboxed `gh` fails on TLS. For each of the branch's runs it checks the run belongs to the PR, skips the post when the run's `<!-- review-loop:run=<id> -->` marker already opens a PR comment gh's own user wrote (anyone can paste a marker, so another user's comment does not count), posts the file as it is with its `evidence/` (images and video attached, text files in a second comment), applies the `review:*` and `risk:*` labels the file's notes owe, and deletes the file once all of that succeeded. A run belongs to the PR when its planned head is in the PR's head, and either its recorded branch is the PR's head branch or its `head_at_finish` is in the PR's head too. A branch name can be reused, so a run that fails this is another PR's. It prints one line per run: `<run id>`, a tab, the outcome, a tab, and why.
+  - `posted` or `landed`: done. `landed` means an earlier flush had already posted it.
+  - `none`: the run has no pending file; nothing to do. With no `-run-id` and no file on the branch, it prints no line at all, says so on stderr, and exits 0.
+  - `skipped`: not this PR's run. Treat its branch as having no PR for that file.
+  - `kept`: something failed or could not be checked. Exit 1 says at least one was kept. The file stays, the next Step 0c retries it, and its marker then stops a repost. List it in the report with the line's reason.
+
+  Then, for this branch's file only, and only when its line reads `posted` or `landed`, **Read `references/report-format.md`** and follow steps 2 and 4 of its *Backfilling a deferred report* section.
 
 ## Step 2a: Cheap record checks (always), then the learnings sweep (triggered)
 
@@ -737,7 +747,8 @@ honesty rule, and the full "when NOT to auto-push" spec.
    for a real reason: describing an unconverged tree as if it were final launders unfinished work
    into intent. *Posting* is the opposite — the less converged the run, the more the comment is
    load-bearing. With **no PR yet** both defer to `~/.claude/review-loop/run/<run_id>/pending-report.md`, and
-   Step 0c flushes them. The evidence and measurement gates do not defer: they ran before this step,
+   whoever opens the PR flushes them with `looper pr-flush` (`references/finish.md` §1), or the next
+   run's Step 0c does. The evidence and measurement gates do not defer: they ran before this step,
    and their evidence and plan ride in the narrative, so the pending report carries them. The fast path and fast-path re-entry are included: a one-reviewer run
    still posts (or defers) its summary, labelled as a fast-path cycle.
 

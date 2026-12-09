@@ -1,0 +1,8 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushPostsNothingWhenItsUserIsUnknown'
+expect: --- FAIL:
+why:    with gh's user unknown no comment can be told to be looper's own post, so a landed report cannot be told from an unposted one; posting then risks a duplicate disclosure.
+--- old
+	if !me.Runnable || me.Code != 0 || login == "" {
+--- new
+	if false {

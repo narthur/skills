@@ -35,6 +35,7 @@ const usage = `usage: looper version
                          [-repo dir] [-store path]
        looper pr-report -run-id <id> [-post] [-label] [-findings-file f|-]
                         [-repo dir] [-branch b] [-store path]
+       looper pr-flush -pr <n|url> [-run-id <id>]... [-branch b] [-repo dir] [-store path]
        looper record {plan,cycle,finish,convergence,carried,skipped,nudge,abandon,
                       check,show,pending} [flags]
        looper stats [--alarm] [--repo <substring>]
@@ -60,6 +61,13 @@ body to stdout. With -post it comments on this branch's PR, and otherwise keeps 
 body in the run dir for Step 0c to flush. Without -findings-file the narrative is the run
 dir's narrative.md when there is one — stderr says which, and names the cause when
 gh could not answer rather than asserting there is no PR.
+
+pr-flush posts pending reports to a PR opened after their run: Step 0c's backfill as one
+command, for whoever opens the PR. It takes the -run-id runs, or every pending report of
+this repo's runs on -branch (default: the PR's head branch), checks each run belongs to the
+PR, skips a report whose marker is already there, posts the file with its evidence, applies
+the labels its notes owe, and deletes it. One line per run on stdout; exit 1 when any
+report was kept for a retry.
 
 stats reads the run record: the cadence report, or with --alarm the repeat-offender
 gates plan.py prints at Step 0 (silent when there are none). See README.md.
@@ -109,6 +117,8 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		err = runPushCheck(args[1:], out, errOut)
 	case "pr-report":
 		err = runPrReport(args[1:], in, out, errOut)
+	case "pr-flush":
+		err = runPrFlush(args[1:], out, errOut)
 	case "record":
 		// The run record's writer, and runlog.py's exit statuses with it: check's 1 means an
 		// open run, convergence's 1 means not converged. Returned as is, not mapped to 1/2.
@@ -555,6 +565,35 @@ func runPrReport(args []string, in io.Reader, out, errOut io.Writer) error {
 		Risk: report.Risk(r.Plan), Body: body, Label: *label, Diag: errOut,
 	})
 	return err
+}
+
+// runIDs is a repeatable -run-id.
+type runIDs []string
+
+func (r *runIDs) String() string     { return strings.Join(*r, ",") }
+func (r *runIDs) Set(v string) error { *r = append(*r, v); return nil }
+
+// runPrFlush posts pending reports to a PR that was opened after their run finished.
+func runPrFlush(args []string, out, errOut io.Writer) error {
+	fs := flag.NewFlagSet("pr-flush", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	pr := fs.String("pr", "", "the PR to post to: a number, or its https://github.com/<owner>/<repo>/pull/<n> URL (required)")
+	var ids runIDs
+	fs.Var(&ids, "run-id", "a run whose pending report to post; repeat for more (default: every pending report on -branch)")
+	branch := fs.String("branch", "", "the branch whose runs' pending reports to post (default: the PR's head branch)")
+	repo := fs.String("repo", ".", "the checkout to run git and gh in, any worktree of the runs' repo")
+	store := fs.String("store", "", "run record path (default: $REVIEW_LOOP_RUNS, else ~/.claude/review-loop/runs.jsonl)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if *pr == "" {
+		return errors.New("pr-flush: -pr is required — the PR the reports go to")
+	}
+	return report.Flush(report.FlushParams{Repo: *repo, PR: *pr, RunIDs: ids, Branch: *branch,
+		Store: *store, Out: out, Diag: errOut})
 }
 
 func fileExists(p string) bool {

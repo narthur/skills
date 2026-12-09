@@ -1,0 +1,9 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushPostsNothingWhenTheCommentsCannotBeRead'
+expect: --- FAIL:
+why:    with the PR's comments unread, a report that already landed cannot be told from one that did not, so posting then risks a duplicate disclosure; the file is kept for a flush that can read them.
+--- old
+	if !commentsRead {
+		return FlushKept, "the PR's comments could not be read"
+	}
+--- new

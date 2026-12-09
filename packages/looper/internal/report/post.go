@@ -310,8 +310,23 @@ type PostParams struct {
 	Risk  string
 	Body  string
 	Label bool
+	// KeepRisk leaves every risk:* label as it stands. Only Flush sets it, for a pending
+	// report written before looper v0.2.9, whose notes say nothing about risk: the run never
+	// decided one, so neither adding nor removing a level would be its answer.
+	KeepRisk bool
 	// Diag takes the operator-facing notes. Nothing here writes to stdout.
 	Diag io.Writer
+	// labelFailed, when set, is marked by every label call that failed in a way that may leave
+	// the PR wrong. Post ignores it, since a label there is best-effort; Flush keeps the pending
+	// file on it, so the next flush retries the labels.
+	labelFailed *bool
+}
+
+// failLabel marks a label call that failed, for a caller that asked to know.
+func (p PostParams) failLabel() {
+	if p.labelFailed != nil {
+		*p.labelFailed = true
+	}
 }
 
 // Post publishes the report, or keeps it. The invariant, which the Python states and this
@@ -397,6 +412,10 @@ func applyLabels(p PostParams, num string, diag func(string, ...any)) {
 		// mistypes it would otherwise take a nil-map read.
 		diag("no label for convergence %q — none applied", conv)
 	}
+	if p.KeepRisk {
+		diag("risk labels left as they stand: the report's notes name no risk level")
+		return
+	}
 	if want, ok := Risks[p.Risk]; ok {
 		moveLabel(p, num, want, Risks, onPR, diag)
 		return
@@ -451,16 +470,32 @@ func moveLabel(p PostParams, num string, want Label, family map[string]Label, on
 	// says why that matters for the removals.
 	if r := sh(p.Repo, "gh", "label", "create", want.Name, "--color", want.Colour,
 		"--description", want.Description); !r.Runnable || r.Code != 0 {
-		// Ordinary: the label already exists from a previous run. Noted, not treated as a
-		// failure, because the add below is what actually has to work.
-		diag("label %s not created (it may already exist): %s", want.Name, firstLine(r.Err))
+		// A label that already exists from a previous run is the normal case, so gh's
+		// `label with name "…" already exists` says nothing: pr-flush printed it once per
+		// label on every run. Any other failure is noted, not treated as one, because the
+		// add below is what actually has to work.
+		if !labelExists(r) {
+			diag("label %s not created: %s", want.Name, firstLine(r.Err))
+		}
 	}
 	removeFamily(p, num, want, family, onPR, "so two may now stand at once", diag)
 	if r := sh(p.Repo, "gh", "pr", "edit", num, "--add-label", want.Name); !r.Runnable || r.Code != 0 {
 		diag("label %s failed: %s", want.Name, firstLine(r.Err))
+		p.failLabel()
 		return
 	}
 	diag("label %s", want.Name)
+}
+
+// labelExists reports whether a failed `gh label create` failed only because the repo already
+// has the label. gh 2.106 answers that with exit 1 and this text:
+//
+//	label with name "<name>" already exists; use `--force` to update its color and description
+//
+// Matched on the phrase, so a gh that words it differently prints the note again rather than
+// hiding a real failure.
+func labelExists(r result) bool {
+	return r.Runnable && r.Code != 0 && strings.Contains(r.Err, "already exists")
 }
 
 // removeFamily removes every label of family but keep from the PR; harm says what a failed
@@ -492,6 +527,7 @@ func removeFamily(p PostParams, num string, keep Label, family map[string]Label,
 				continue
 			}
 			diag("label %s not removed, %s: %s", l.Name, harm, firstLine(r.Err))
+			p.failLabel()
 		}
 	}
 }

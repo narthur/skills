@@ -1,0 +1,8 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushKeepsTheFileWhenEvidenceCannotBeRead'
+expect: --- FAIL:
+why:    an evidence file that cannot be read was skipped, the report posted without it, and the pending file, the only copy, was deleted.
+--- old
+	if werr != nil {
+--- new
+	if false {

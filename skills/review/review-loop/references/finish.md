@@ -56,11 +56,26 @@ converged state and its description should not claim otherwise.
 
 On **any terminal exit** with **no PR yet** the comment is **deferred**, and so is the reconcile
 when the exit was clean — the reconcile itself stays clean-exit-only. Write the
-report to `~/.claude/review-loop/run/<run_id>/pending-report.md` (shape in `references/report-format.md`) so
-Step 0c flushes them when the PR appears. The evidence and measurement gates are not deferred:
+report to `~/.claude/review-loop/run/<run_id>/pending-report.md` (shape in `references/report-format.md`).
+Nothing posts it on its own when the PR appears. The evidence and measurement gates are not deferred:
 they ran before this, and their evidence and plan are in the narrative the report carries, so
 adding the findings must keep those sections (SKILL.md Step 14). The comment posts directly on any
 terminal exit where a PR already exists.
+
+**Whoever opens the PR after a run posts its pending report.** That is often not this session:
+a planner or a builder pushes and runs `gh pr create` after the loop has finished. Right after
+the PR exists, run, with the sandbox off since it runs `gh` itself:
+
+```bash
+~/.local/bin/looper pr-flush -pr <PR number or URL>
+```
+
+from any checkout of the repo. It posts every pending report of the runs planned on the PR's head
+branch that belong to the PR (SKILL.md Step 0c gives the check), with its evidence and owed labels, and deletes each file it flushed (SKILL.md Step 0c
+says what each output line means). Before it existed, a report waited for the next review-loop
+run's Step 0c, and a PR opened after the last run never got its summary or labels. When this
+session ends with no PR, say in the final report that the report is pending, with its run id and
+this command, so whoever opens the PR knows to run it.
 
 ## 2. Record the reviewed commit
 
