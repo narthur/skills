@@ -296,7 +296,8 @@ func TestLabelCreateIsSilentOnlyWhenTheLabelExists(t *testing.T) {
 		name, err string
 		says      bool
 	}{
-		{name: "already exists", err: `label with name \"review:capped\" already exists; use --force to update its color and description`},
+		// gh 2.106's own text; the backticks are escaped for the shim's double-quoted echo.
+		{name: "already exists", err: "label with name \\\"review:capped\\\" already exists; use \\`--force\\` to update its color and description"},
 		{name: "another failure", err: "HTTP 403: Resource not accessible by integration", says: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -316,6 +317,10 @@ func TestLabelCreateIsSilentOnlyWhenTheLabelExists(t *testing.T) {
 			}
 			if strings.Contains(diag.String(), "already exists") {
 				t.Errorf("gh's already-exists answer was printed: %q", diag.String())
+			}
+			// Going quiet must not skip the add that follows: it is what actually has to work.
+			if !strings.Contains(diag.String(), "pr-report: label review:capped\n") {
+				t.Errorf("the label was not added after the create: %q", diag.String())
 			}
 		})
 	}

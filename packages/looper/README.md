@@ -392,8 +392,8 @@ first, so the newest run's labels are the ones left standing. For each:
 - **The marker decides the post.** A report whose `<!-- review-loop:run=<id> -->` already
   opens a PR comment that gh's own user (`gh api user`) wrote landed and is not posted again.
   Such a file can still be pending because `pr-report` keeps a local copy after its own
-  successful post. `pr-flush` keeps no copy: after its post, the file is deleted as the last
-  point below says. Anyone who can comment can paste a marker, so another user's comment, or
+  successful post. `pr-flush` keeps no copy: once its post and its label calls all succeed, the
+  file is deleted, as the last point below says. Anyone who can comment can paste a marker, so another user's comment, or
   one that only quotes the marker below its first line, does not count; with gh's user
   unknown, nothing is posted.
   Otherwise the file is posted as it is, with `--attach` for every image and video in the run

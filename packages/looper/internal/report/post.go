@@ -488,9 +488,12 @@ func moveLabel(p PostParams, num string, want Label, family map[string]Label, on
 }
 
 // labelExists reports whether a failed `gh label create` failed only because the repo already
-// has the label. gh answers that with `label with name "<name>" already exists; use --force
-// to update its color and description` and exit 1. Matched on the phrase, so a gh that words
-// it differently prints the note again rather than hiding a real failure.
+// has the label. gh 2.106 answers that with exit 1 and this text:
+//
+//	label with name "<name>" already exists; use `--force` to update its color and description
+//
+// Matched on the phrase, so a gh that words it differently prints the note again rather than
+// hiding a real failure.
 func labelExists(r result) bool {
 	return r.Runnable && r.Code != 0 && strings.Contains(r.Err, "already exists")
 }
