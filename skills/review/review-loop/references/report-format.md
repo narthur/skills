@@ -147,7 +147,8 @@ reconciled.
    ```
 
    For each of the branch's runs that belongs to the PR (SKILL.md Step 0c gives the rule), it
-   posts the file unless its `<!-- review-loop:run=<id> -->` marker is already in a PR comment,
+   posts the file unless its `<!-- review-loop:run=<id> -->` marker already opens a PR comment
+   written by gh's own user (another user's comment carrying the marker does not count),
    attaching every image and video in the run dir's `evidence/`. The body references each by its
    absolute path (`references/evidence-gate.md` 13c), and gh rewrites the reference to the
    uploaded asset. Text files in `evidence/` go in a second comment, each in a `<details>`, under

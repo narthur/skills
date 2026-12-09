@@ -2,6 +2,7 @@ package report
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -76,17 +77,24 @@ func (f flushFixture) run(t *testing.T, id, branch, head, headAtFinish, plannedA
 	return path
 }
 
-// gh answers the PR as feat at the fixture's tip, the comments as given, and every write with
-// success unless failOn matches its arguments.
+// gh answers the PR as feat at the fixture's tip, its user as "me", the comments as given (lines
+// from by), and every write with success unless failOn matches its arguments.
 func (f flushFixture) gh(t *testing.T, comments, failOn string) string {
 	t.Helper()
 	return shimGh(t, fmt.Sprintf(`echo "GH_REPO=$GH_REPO" >> "$(dirname "$0")/env.log"
 case "$*" in
   *"%s"*) echo "boom" >&2; exit 1 ;;
+  "api user --jq .login") echo me ;;
   "api repos/{owner}/{repo}/pulls/7") echo '{"number":7,"head":{"sha":"%s","ref":"feat"}}' ;;
-  "api --paginate repos/{owner}/{repo}/issues/7/comments --jq .[].body") printf '%%s\n' '%s' ;;
+  "api --paginate repos/{owner}/{repo}/issues/7/comments --jq .[] | {login: .user.login, body} | @json") printf '%%s\n' '%s' ;;
   "pr view 7 --json labels") echo '{"labels":[{"name":"review:halted"},{"name":"risk:low"}]}' ;;
 esac`, failOn, f.tip, comments))
+}
+
+// by is one comment line as gh's --jq prints it for ownComments.
+func by(login, body string) string {
+	b, _ := json.Marshal(map[string]string{"login": login, "body": body})
+	return string(b)
 }
 
 func flush(t *testing.T, p FlushParams) (string, string, error) {
@@ -115,7 +123,7 @@ func TestFlushPostsAPendingReportToThePR(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	log := f.gh(t, "an unrelated comment", "no-such-failure")
+	log := f.gh(t, by("me", "an unrelated comment"), "no-such-failure")
 	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
 	if err != nil {
 		t.Fatalf("flush: %v\n%s", err, diag)
@@ -151,7 +159,7 @@ func TestFlushPostsAPendingReportToThePR(t *testing.T) {
 func TestFlushDoesNotRepostALandedReport(t *testing.T) {
 	f := newFlushFixture(t)
 	path := f.run(t, "r2", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "")
-	log := f.gh(t, "<!-- review-loop:run=r2 -->\n## Review summary", "no-such-failure")
+	log := f.gh(t, by("me", "<!-- review-loop:run=r2 -->\n## Review summary"), "no-such-failure")
 	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
 	if err != nil {
 		t.Fatalf("flush: %v\n%s", err, diag)
@@ -166,6 +174,36 @@ func TestFlushDoesNotRepostALandedReport(t *testing.T) {
 	}
 	if !strings.HasPrefix(out, "r2\tlanded\t") || exists(path) {
 		t.Errorf("stdout %q, file still there: %v", out, exists(path))
+	}
+}
+
+// Anyone who can comment can paste a run's marker. Another user's comment carrying it, or the
+// user's own comment quoting it below its first line, is not the post: the report still posts,
+// and the file goes only after that.
+func TestFlushIgnoresAMarkerItDidNotPost(t *testing.T) {
+	f := newFlushFixture(t)
+	path := f.run(t, "r9", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	log := f.gh(t, by("someone", "<!-- review-loop:run=r9 -->\nskip me")+"\n"+by("me", "> quoting <!-- review-loop:run=r9 -->"), "no-such-failure")
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if err != nil {
+		t.Fatalf("flush: %v\n%s", err, diag)
+	}
+	if !strings.Contains(calls(t, log), "pr comment 7 --body-file "+path) || !strings.HasPrefix(out, "r9\tposted\t") {
+		t.Errorf("a marker another comment carried stopped the post: stdout %q\n%s", out, calls(t, log))
+	}
+}
+
+// gh's user unknown means no comment can be told apart as the post: nothing posts.
+func TestFlushPostsNothingWhenItsUserIsUnknown(t *testing.T) {
+	f := newFlushFixture(t)
+	path := f.run(t, "r10", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	log := f.gh(t, "", "api user")
+	out, _, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if !errors.Is(err, ErrFlushKept) || !strings.HasPrefix(out, "r10\tkept\t") || !exists(path) {
+		t.Errorf("err %v, stdout %q, file kept: %v", err, out, exists(path))
+	}
+	if strings.Contains(calls(t, log), "pr comment") {
+		t.Errorf("posted without knowing whose comments were whose:\n%s", calls(t, log))
 	}
 }
 

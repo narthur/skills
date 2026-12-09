@@ -159,15 +159,15 @@ func Flush(p FlushParams) error {
 
 	// Every comment once: which markers have already landed. Unreadable means no run can be
 	// told apart from one already posted, so none is posted.
-	c := sh(p.Repo, "gh", "api", "--paginate", evidence.PRComments(num), "--jq", ".[].body")
-	commentsRead := c.Runnable && c.Code == 0 && c.Drained
+	own, err := ownComments(p.Repo, num)
+	commentsRead := err == nil
 	if !commentsRead {
-		diag("PR #%d's comments could not be read, so no report is posted: %s", num, firstLine(c.Err))
+		diag("PR #%d's comments could not be read, so no report is posted: %v", num, err)
 	}
 
 	kept := false
 	for _, id := range ids {
-		outcome, detail := flushOne(p, id, runs[id], repoID, num, pr, commentsRead, c.Out, diag)
+		outcome, detail := flushOne(p, id, runs[id], repoID, num, pr, commentsRead, own, diag)
 		fmt.Fprintf(out, "%s\t%s\t%s\n", id, outcome, detail)
 		if outcome == FlushKept {
 			kept = true
@@ -179,13 +179,54 @@ func Flush(p FlushParams) error {
 	return nil
 }
 
+// ownComments is the bodies of PR #num's comments that gh's authenticated user wrote. Only
+// those can show a report landed: anyone who can comment can paste a run's marker, and a match
+// on their comment would skip the post and delete the report unposted.
+func ownComments(repo string, num int) ([]string, error) {
+	me := sh(repo, "gh", "api", "user", "--jq", ".login")
+	login := strings.TrimSpace(me.Out)
+	if !me.Runnable || me.Code != 0 || login == "" {
+		return nil, fmt.Errorf("gh's user is unknown: %s", firstLine(me.Err))
+	}
+	c := sh(repo, "gh", "api", "--paginate", evidence.PRComments(num), "--jq",
+		".[] | {login: .user.login, body} | @json")
+	if !c.Runnable || c.Code != 0 || !c.Drained {
+		return nil, errors.New(firstLine(c.Err))
+	}
+	var own []string
+	for _, line := range strings.Split(c.Out, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var cm struct{ Login, Body string }
+		if err := json.Unmarshal([]byte(line), &cm); err != nil {
+			return nil, fmt.Errorf("a comment did not parse: %v", err)
+		}
+		if cm.Login == login {
+			own = append(own, cm.Body)
+		}
+	}
+	return own, nil
+}
+
+// posted reports whether one of own opens with marker, as every body looper posts does; a
+// comment quoting the marker further down is not the post.
+func posted(own []string, marker string) bool {
+	for _, b := range own {
+		if strings.HasPrefix(b, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func otherRepo(run map[string]any, repo string) bool {
 	r, ok := run["repo"].(string)
 	return ok && r != repo
 }
 
 func flushOne(p FlushParams, id string, run map[string]any, repoID string, num int, pr prHead,
-	commentsRead bool, comments string, diag func(string, ...any)) (string, string) {
+	commentsRead bool, own []string, diag func(string, ...any)) (string, string) {
 	path, ok := evidence.PendingPath(id)
 	if !ok {
 		return FlushKept, "no run dir for this id"
@@ -214,7 +255,7 @@ func flushOne(p FlushParams, id string, run map[string]any, repoID string, num i
 	}
 
 	marker, _ := evidence.Marker(id)
-	landed := strings.Contains(comments, marker)
+	landed := posted(own, marker)
 	attach, text, other := evidenceFiles(id)
 	for _, f := range other {
 		diag("run %s: %s is neither an image, a video nor text, so it is not posted", id, f)
@@ -229,7 +270,7 @@ func flushOne(p FlushParams, id string, run map[string]any, repoID string, num i
 		}
 		diag("run %s: posted to PR #%d", id, num)
 	}
-	if len(text) > 0 && !strings.Contains(comments, evidenceMarker(id)) {
+	if len(text) > 0 && !posted(own, evidenceMarker(id)) {
 		if r := sh(p.Repo, "gh", "pr", "comment", strconv.Itoa(num), "--body", evidenceBody(id, text)); !r.Runnable || r.Code != 0 {
 			return FlushKept, "the report posted, but the text-evidence comment failed: " + firstLine(r.Err)
 		}
