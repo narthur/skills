@@ -239,7 +239,10 @@ func git(args ...string) string {
 // a detached HEAD (branch "HEAD") or with no branch recorded falls back to the working
 // directory's HEAD, which is all there is to go on. The branch tip counts only while it still
 // descends from the head the run was planned at: a branch deleted after its merge, or deleted
-// and cut again from main, records the planned head instead, as does a plan with no repo.
+// and cut again from main, records the planned head instead, as does a plan with no repo; a plan
+// that recorded no head has nothing better than the working directory. A branch rebased or
+// amended during the run no longer descends from its planned head either, so it too records the
+// planned head: ancestry cannot tell a rewrite from a recut, and only pr-flush's fallback reads it.
 func finishHead(plan map[string]any) string {
 	br, _ := plan["branch"].(string)
 	if br == "" || br == "HEAD" {

@@ -145,7 +145,7 @@ func Flush(p FlushParams) error {
 				diag("run %s: a pending report with no run record, so it is left alone; pass -run-id %s to see why", f.ID, f.ID)
 				continue
 			}
-			if br, _ := run["branch"].(string); run != nil && br == branch && !otherRepo(run, repoID) {
+			if br, _ := run["branch"].(string); br == branch && !otherRepo(run, repoID) {
 				ids = append(ids, f.ID)
 			}
 		}

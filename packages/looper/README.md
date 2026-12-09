@@ -463,8 +463,8 @@ or accepted any PR off main (narthur/skills#31). A branch ref is shared by every
 it answers the same from any of them (`TestFinishRecordsThePlannedBranchFromAnotherWorktree`).
 A plan on a detached HEAD has no branch to read, and its finish still reads the working
 directory's HEAD. A branch that no longer resolves, that no longer descends from the planned head
-(deleted after its merge, or deleted and cut again from main), or a plan with no repo records the
-planned head instead (`TestFinishOnAGoneOrRecutBranchRecordsThePlannedHead`). The parity scenarios finish in the checkout they planned in, where the two
+(deleted after its merge, deleted and cut again from main, or rebased during the run), or a plan
+with no repo records the planned head instead, when the plan recorded one (`TestFinishOnAGoneOrRecutBranchRecordsThePlannedHead`). The parity scenarios finish in the checkout they planned in, where the two
 answers agree, so their goldens are unchanged.
 
 `finish` refuses four things `runlog.py` recorded, and writes nothing when it does:
