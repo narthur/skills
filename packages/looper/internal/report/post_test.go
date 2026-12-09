@@ -288,6 +288,39 @@ func TestALabelFailureDoesNotFailThePost(t *testing.T) {
 	}
 }
 
+// A label that already exists is the normal case on every run after the first, so gh's
+// "already exists" answer must print nothing; pr-flush once printed it for every label. Any
+// other create failure is still named, since it may be why the add below fails.
+func TestLabelCreateIsSilentOnlyWhenTheLabelExists(t *testing.T) {
+	for _, c := range []struct {
+		name, err string
+		says      bool
+	}{
+		{name: "already exists", err: `label with name \"review:capped\" already exists; use --force to update its color and description`},
+		{name: "another failure", err: "HTTP 403: Resource not accessible by integration", says: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := gitRepo(t)
+			shimGh(t, `case "$*" in "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';; "label create"*) echo "`+c.err+`" >&2; exit 1;; esac`)
+			var diag strings.Builder
+			if _, err := Post(PostParams{Repo: dir, RunID: "post01", Branch: "feat/x",
+				Convergence: "capped", Body: postBody, Label: true, Diag: &diag}); err != nil {
+				t.Fatalf("Post: %v", err)
+			}
+			said := strings.Contains(diag.String(), "review:capped not created")
+			if said != c.says {
+				t.Errorf("create note printed %v, want %v: %q", said, c.says, diag.String())
+			}
+			if c.says && !strings.Contains(diag.String(), "Resource not accessible") {
+				t.Errorf("the note does not say why: %q", diag.String())
+			}
+			if strings.Contains(diag.String(), "already exists") {
+				t.Errorf("gh's already-exists answer was printed: %q", diag.String())
+			}
+		})
+	}
+}
+
 // Risk is blast radius from the plan's inputs. attacker_reachable unread answers no label,
 // never a lower one: it is the input that could have made it high.
 func TestRisk(t *testing.T) {

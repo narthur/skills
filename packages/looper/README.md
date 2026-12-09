@@ -390,10 +390,12 @@ first, so the newest run's labels are the ones left standing. For each:
   enough, because until #31 it was read from whatever checkout the shell sat in. The PR's head
   is fetched when it is not local; a check that cannot be made keeps the file.
 - **The marker decides the post.** A report whose `<!-- review-loop:run=<id> -->` already
-  opens a PR comment that gh's own user (`gh api user`) wrote landed (a successful post keeps
-  a local copy) and is not posted again. Anyone who can comment can paste a marker, so another
-  user's comment, or one that only quotes the marker below its first line, does not count; with
-  gh's user unknown, nothing is posted.
+  opens a PR comment that gh's own user (`gh api user`) wrote landed and is not posted again.
+  Such a file can still be pending because `pr-report` keeps a local copy after its own
+  successful post. `pr-flush` keeps no copy: after its post, the file is deleted as the last
+  point below says. Anyone who can comment can paste a marker, so another user's comment, or
+  one that only quotes the marker below its first line, does not count; with gh's user
+  unknown, nothing is posted.
   Otherwise the file is posted as it is, with `--attach` for every image and video in the run
   dir's `evidence/`. Text files there go in a second comment, each in a `<details>`, marked
   `<!-- review-loop:run=<id> evidence -->` and posted once; anything else is named on stderr.
