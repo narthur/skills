@@ -1,0 +1,8 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushDoesNotRepostALandedReport'
+expect: --- FAIL:
+why:    a successful post keeps its local copy, so a pending file whose marker is already on the PR has landed; posting it again puts a second copy of the review disclosure on the PR on every flush.
+--- old
+	landed := strings.Contains(comments, marker)
+--- new
+	landed := strings.Contains(comments, marker) && false

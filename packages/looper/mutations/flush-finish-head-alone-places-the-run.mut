@@ -1,0 +1,14 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushSkipsARunThatIsNotThePRs'
+expect: --- FAIL:
+why:    a head_at_finish recorded from the main checkout is main's HEAD, which is in every PR branched from main; trusting it alone posts a run's report and labels onto a PR it never reviewed. The planned head has to be in the PR's head too.
+--- old
+	in, why := isAncestor(repo, planned, pr.Head.SHA)
+	if why != "" || !in {
+		return false, why
+	}
+--- new
+	in, why := isAncestor(repo, planned, pr.Head.SHA)
+	if why != "" || (!in && finished == "") {
+		return false, why
+	}

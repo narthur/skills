@@ -1,0 +1,9 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushKeepsTheFileWhenALabelFails'
+expect: --- FAIL:
+why:    the pending file is the only thing that tells the next flush a label is still owed; deleting it after a failed label leaves the PR without its review or risk label for good.
+--- old
+	if failed {
+		return FlushKept, "a label command failed; the next flush retries the labels without reposting"
+	}
+--- new

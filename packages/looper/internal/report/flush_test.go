@@ -1,0 +1,338 @@
+package report
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/narthur/skills/packages/looper/internal/evidence"
+	"github.com/narthur/skills/packages/looper/internal/home"
+)
+
+// flushFixture is a repo whose branch feat carries two commits, the PR's head, and a sibling
+// branch with one commit that is not in it. Every pending report and store row is written
+// by the test.
+type flushFixture struct {
+	repo, store                    string
+	planned, tip, sibling, mainSHA string
+}
+
+func newFlushFixture(t *testing.T) flushFixture {
+	t.Helper()
+	t.Setenv("REVIEW_LOOP_HOME", t.TempDir())
+	t.Setenv("GH_REPO", "")
+	os.Unsetenv("GH_REPO")
+	repo := gitRepo(t)
+	g := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+		cmd.Dir = repo
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	g("checkout", "-q", "-b", "main")
+	g("commit", "-q", "--allow-empty", "-m", "seed")
+	f := flushFixture{repo: repo, store: filepath.Join(t.TempDir(), "runs.jsonl")}
+	f.mainSHA = g("rev-parse", "HEAD")
+	g("checkout", "-q", "-b", "sibling")
+	g("commit", "-q", "--allow-empty", "-m", "another branch")
+	f.sibling = g("rev-parse", "HEAD")
+	g("checkout", "-q", "-b", "feat", "main")
+	g("commit", "-q", "--allow-empty", "-m", "reviewed")
+	f.planned = g("rev-parse", "HEAD")
+	g("commit", "-q", "--allow-empty", "-m", "a follow-up")
+	f.tip = g("rev-parse", "HEAD")
+	return f
+}
+
+// run writes a plan row and a finish row for id, and its pending report with the notes
+// WritePending leaves.
+func (f flushFixture) run(t *testing.T, id, branch, head, headAtFinish, plannedAt, risk string) string {
+	t.Helper()
+	row := fmt.Sprintf(`{"run_id":%q,"phase":"plan","repo":%q,"branch":%q,"head":%q,"planned_at":%q}`+"\n"+
+		`{"run_id":%q,"phase":"finish","outcome":"clean","head_at_finish":%q}`+"\n",
+		id, home.RepoID(f.repo), branch, head, plannedAt, id, headAtFinish)
+	fh, err := os.OpenFile(f.store, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fh.WriteString(row); err != nil {
+		t.Fatal(err)
+	}
+	fh.Close()
+	m, _ := evidence.Marker(id)
+	path, err := WritePending(f.repo, id, "converged", risk, m+"\n## Review summary for "+id+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// gh answers the PR as feat at the fixture's tip, the comments as given, and every write with
+// success unless failOn matches its arguments.
+func (f flushFixture) gh(t *testing.T, comments, failOn string) string {
+	t.Helper()
+	return shimGh(t, fmt.Sprintf(`echo "GH_REPO=$GH_REPO" >> "$(dirname "$0")/env.log"
+case "$*" in
+  *"%s"*) echo "boom" >&2; exit 1 ;;
+  "api repos/{owner}/{repo}/pulls/7") echo '{"number":7,"head":{"sha":"%s","ref":"feat"}}' ;;
+  "api --paginate repos/{owner}/{repo}/issues/7/comments --jq .[].body") printf '%%s\n' '%s' ;;
+  "pr view 7 --json labels") echo '{"labels":[{"name":"review:halted"},{"name":"risk:low"}]}' ;;
+esac`, failOn, f.tip, comments))
+}
+
+func flush(t *testing.T, p FlushParams) (string, string, error) {
+	t.Helper()
+	var out, diag bytes.Buffer
+	p.Out, p.Diag = &out, &diag
+	err := Flush(p)
+	return out.String(), diag.String(), err
+}
+
+func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// The issue's case end to end: a report deferred on feat, a PR opened afterwards, and a
+// head_at_finish recorded from a sibling worktree (run 245b0e442272). The run's branch and its
+// planned head still place it on the PR, so it posts with its evidence, takes its labels, and
+// its pending file goes.
+func TestFlushPostsAPendingReportToThePR(t *testing.T) {
+	f := newFlushFixture(t)
+	path := f.run(t, "r1", "feat", f.planned, f.sibling, "2026-12-01T10:00:00-05:00", "medium")
+	ev := filepath.Join(filepath.Dir(path), "evidence")
+	if err := os.MkdirAll(ev, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"after.png": "\x89PNG\x00", "curl.txt": "$ curl x\n```\nok\n", "dump.bin": "\x00\x01\xff"} {
+		if err := os.WriteFile(filepath.Join(ev, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := f.gh(t, "an unrelated comment", "no-such-failure")
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if err != nil {
+		t.Fatalf("flush: %v\n%s", err, diag)
+	}
+	if !strings.HasPrefix(out, "r1\tposted\t") {
+		t.Errorf("stdout %q, want r1 posted", out)
+	}
+	got := calls(t, log)
+	for _, want := range []string{
+		"pr comment 7 --body-file " + path + " --attach " + filepath.Join(ev, "after.png") + "\n",
+		"pr comment 7 --body <!-- review-loop:run=r1 evidence -->",
+		"<code>curl.txt</code>", "````text\n$ curl x\n```\nok\n````",
+		"pr edit 7 --add-label review:converged", "pr edit 7 --remove-label review:halted",
+		"pr edit 7 --add-label risk:medium", "pr edit 7 --remove-label risk:low",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("gh was not called with %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "dump.bin") {
+		t.Errorf("a binary that is neither media nor text was posted:\n%s", got)
+	}
+	if !strings.Contains(diag, "dump.bin is neither") {
+		t.Errorf("the unposted binary was not named: %q", diag)
+	}
+	if exists(path) {
+		t.Errorf("the pending file was not deleted after a full flush")
+	}
+}
+
+// A marker already on the PR means the report landed (a successful post keeps a local copy):
+// no second post, the owed labels still go on, and the file goes.
+func TestFlushDoesNotRepostALandedReport(t *testing.T) {
+	f := newFlushFixture(t)
+	path := f.run(t, "r2", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "")
+	log := f.gh(t, "<!-- review-loop:run=r2 -->\n## Review summary", "no-such-failure")
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if err != nil {
+		t.Fatalf("flush: %v\n%s", err, diag)
+	}
+	got := calls(t, log)
+	if strings.Contains(got, "pr comment") {
+		t.Errorf("a landed report was posted again:\n%s", got)
+	}
+	// "" risk wrote the no-risk note, which removes every risk label the PR carries.
+	if !strings.Contains(got, "pr edit 7 --add-label review:converged") || !strings.Contains(got, "pr edit 7 --remove-label risk:low") {
+		t.Errorf("the owed labels were not applied:\n%s", got)
+	}
+	if !strings.HasPrefix(out, "r2\tlanded\t") || exists(path) {
+		t.Errorf("stdout %q, file still there: %v", out, exists(path))
+	}
+}
+
+// A branch name is reused: a run whose planned head is not in the PR's head is another PR's,
+// even on the same branch. Its file stays for its own PR, and nothing is posted or labelled.
+// head_at_finish being main's HEAD (run e104f75ee066), which IS in every PR off main, must
+// not make it belong.
+func TestFlushSkipsARunThatIsNotThePRs(t *testing.T) {
+	f := newFlushFixture(t)
+	path := f.run(t, "r3", "feat", f.sibling, f.mainSHA, "2026-12-01T10:00:00-05:00", "low")
+	log := f.gh(t, "", "no-such-failure")
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if err != nil {
+		t.Fatalf("flush: %v\n%s", err, diag)
+	}
+	if !strings.HasPrefix(out, "r3\tskipped\t") || !exists(path) {
+		t.Errorf("stdout %q, file kept: %v", out, exists(path))
+	}
+	if got := calls(t, log); strings.Contains(got, "pr comment") || strings.Contains(got, "pr edit") {
+		t.Errorf("another PR's run was posted or labelled here:\n%s", got)
+	}
+}
+
+// Without the branch matching, head_at_finish is the second witness, and a sibling's tip is
+// not in the PR.
+func TestFlushNeedsTheBranchOrTheFinishHead(t *testing.T) {
+	f := newFlushFixture(t)
+	f.run(t, "on", "renamed", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	f.run(t, "off", "renamed", f.planned, f.sibling, "2026-12-02T10:00:00-05:00", "low")
+	f.gh(t, "", "no-such-failure")
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Branch: "renamed", Store: f.store})
+	if err != nil {
+		t.Fatalf("flush: %v\n%s", err, diag)
+	}
+	if want := "on\tposted\t"; !strings.Contains(out, want) {
+		t.Errorf("stdout %q lacks %q", out, want)
+	}
+	if want := "off\tskipped\t"; !strings.Contains(out, want) {
+		t.Errorf("stdout %q lacks %q", out, want)
+	}
+}
+
+// A failed label keeps the file, so the next flush retries; the marker then skips the repost.
+func TestFlushKeepsTheFileWhenALabelFails(t *testing.T) {
+	f := newFlushFixture(t)
+	path := f.run(t, "r4", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "high")
+	f.gh(t, "", "--add-label risk:high")
+	out, _, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if !errors.Is(err, ErrFlushKept) {
+		t.Errorf("err %v, want ErrFlushKept", err)
+	}
+	if !strings.HasPrefix(out, "r4\tkept\t") || !exists(path) {
+		t.Errorf("stdout %q, file kept: %v", out, exists(path))
+	}
+}
+
+// A failed post keeps the file and labels nothing.
+func TestFlushKeepsTheFileWhenThePostFails(t *testing.T) {
+	f := newFlushFixture(t)
+	path := f.run(t, "r5", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	log := f.gh(t, "", "pr comment")
+	out, _, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if !errors.Is(err, ErrFlushKept) || !strings.HasPrefix(out, "r5\tkept\t") || !exists(path) {
+		t.Errorf("err %v, stdout %q, file kept: %v", err, out, exists(path))
+	}
+	if strings.Contains(calls(t, log), "pr edit") {
+		t.Errorf("labelled a PR whose report did not post:\n%s", calls(t, log))
+	}
+}
+
+// Unreadable comments mean a landed report cannot be told from an unposted one: nothing posts.
+func TestFlushPostsNothingWhenTheCommentsCannotBeRead(t *testing.T) {
+	f := newFlushFixture(t)
+	path := f.run(t, "r6", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	log := f.gh(t, "", "--paginate")
+	out, _, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if !errors.Is(err, ErrFlushKept) || !strings.HasPrefix(out, "r6\tkept\t") || !exists(path) {
+		t.Errorf("err %v, stdout %q, file kept: %v", err, out, exists(path))
+	}
+	if strings.Contains(calls(t, log), "pr comment") {
+		t.Errorf("posted without knowing whether it had landed:\n%s", calls(t, log))
+	}
+}
+
+// With no -run-id, only the PR's head branch's reports go, oldest first so the newest run's
+// labels stand; another branch's and another repo's stay.
+func TestFlushTakesThePRBranchesReportsOldestFirst(t *testing.T) {
+	f := newFlushFixture(t)
+	newer := f.run(t, "newer", "feat", f.planned, f.tip, "2026-12-03T10:00:00-05:00", "low")
+	older := f.run(t, "older", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	elsewhere := f.run(t, "elsewhere", "sibling", f.sibling, f.sibling, "2026-12-02T10:00:00-05:00", "low")
+	f.gh(t, "", "no-such-failure")
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if err != nil {
+		t.Fatalf("flush: %v\n%s", err, diag)
+	}
+	if !strings.HasPrefix(out, "older\tposted\t") || !strings.Contains(out, "\nnewer\tposted\t") || strings.Contains(out, "elsewhere") {
+		t.Errorf("stdout %q", out)
+	}
+	if exists(newer) || exists(older) || !exists(elsewhere) {
+		t.Errorf("files left: newer %v older %v elsewhere %v", exists(newer), exists(older), exists(elsewhere))
+	}
+}
+
+// A URL points gh at its repo through GH_REPO, which gh uses for {owner}/{repo} too.
+func TestFlushTakesAPRURL(t *testing.T) {
+	f := newFlushFixture(t)
+	f.run(t, "r7", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	log := f.gh(t, "", "no-such-failure")
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "https://github.com/acme/widgets/pull/7/files", Store: f.store})
+	if err != nil || !strings.HasPrefix(out, "r7\tposted\t") {
+		t.Fatalf("err %v stdout %q\n%s", err, out, diag)
+	}
+	env, _ := os.ReadFile(filepath.Join(filepath.Dir(log), "env.log"))
+	if strings.Count(string(env), "GH_REPO=acme/widgets\n") != strings.Count(string(env), "\n") {
+		t.Errorf("a gh call did not get the URL's repo:\n%s", env)
+	}
+	if v, set := os.LookupEnv("GH_REPO"); set {
+		t.Errorf("GH_REPO left set to %q after the flush", v)
+	}
+}
+
+func TestParsePR(t *testing.T) {
+	for in, want := range map[string]string{"7": "7 ", "#12": "12 ", "https://github.com/a/b/pull/3": "3 a/b"} {
+		n, slug, err := parsePR(in)
+		if got := fmt.Sprintf("%d %s", n, slug); err != nil || got != want {
+			t.Errorf("parsePR(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "0", "x", "https://example.com/a/b/pull/3", "https://github.com/a/b/issues/3"} {
+		if _, _, err := parsePR(bad); err == nil {
+			t.Errorf("parsePR(%q) accepted", bad)
+		}
+	}
+}
+
+// A report from before looper v0.2.9 has no risk note: the risk labels are left alone.
+func TestOwedLabels(t *testing.T) {
+	for _, c := range []struct {
+		body, conv, risk string
+		keep             bool
+	}{
+		{"<!-- review-loop: label review:halted still owed for run x; ... -->\n<!-- review-loop: label risk:high also owed for run x -->", "halted", "high", false},
+		{"<!-- review-loop: label review:capped still owed for run x -->\n<!-- review-loop: no risk label for run x -->", "capped", "", false},
+		{"<!-- review-loop: label review:converged still owed for run x -->", "converged", "", true},
+		{"no notes", "", "", true},
+	} {
+		conv, risk, keep := owedLabels(c.body)
+		if conv != c.conv || risk != c.risk || keep != c.keep {
+			t.Errorf("owedLabels(%q) = %q %q %v, want %q %q %v", c.body, conv, risk, keep, c.conv, c.risk, c.keep)
+		}
+	}
+}
+
+// The text-evidence comment stays under GitHub's body limit, and a cut file says where the
+// whole of it is.
+func TestEvidenceBodyIsCutToTheBudget(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "big<1>.log")
+	if err := os.WriteFile(big, []byte(strings.Repeat("é", evidenceBudget)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b := evidenceBody("r", []string{big})
+	if len(b) > evidenceBudget {
+		t.Errorf("body is %d bytes, over the %d budget", len(b), evidenceBudget)
+	}
+	if !strings.Contains(b, "the whole file is "+big) || !strings.Contains(b, "<code>big&lt;1&gt;.log</code>") {
+		t.Errorf("the cut file is not named, or its name is not escaped:\n%s", b[len(b)-400:])
+	}
+}

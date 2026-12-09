@@ -1,0 +1,10 @@
+target: internal/record/write.go
+verify: go test ./internal/record/ -count=1 -run 'TestFinishRecordsThePlannedBranchFromAnotherWorktree'
+expect: --- FAIL:
+why:    head_at_finish read from the working directory is narthur/skills#31: a shell sitting in a sibling worktree recorded that worktree's tip, and one in the main checkout recorded main's HEAD, so Step 0c either refused the run's own PR or accepted any PR branched from main.
+--- old
+	br, _ := plan["branch"].(string)
+	if br != "" && br != "HEAD" {
+--- new
+	br, _ := plan["branch"].(string)
+	if false {

@@ -310,8 +310,23 @@ type PostParams struct {
 	Risk  string
 	Body  string
 	Label bool
+	// KeepRisk leaves every risk:* label as it stands. Only Flush sets it, for a pending
+	// report written before looper v0.2.9, whose notes say nothing about risk: the run never
+	// decided one, so neither adding nor removing a level would be its answer.
+	KeepRisk bool
 	// Diag takes the operator-facing notes. Nothing here writes to stdout.
 	Diag io.Writer
+	// labelFailed, when set, is marked by every label call that failed in a way that may leave
+	// the PR wrong. Post ignores it, since a label there is best-effort; Flush keeps the pending
+	// file on it, so the next flush retries the labels.
+	labelFailed *bool
+}
+
+// failLabel marks a label call that failed, for a caller that asked to know.
+func (p PostParams) failLabel() {
+	if p.labelFailed != nil {
+		*p.labelFailed = true
+	}
 }
 
 // Post publishes the report, or keeps it. The invariant, which the Python states and this
@@ -397,6 +412,10 @@ func applyLabels(p PostParams, num string, diag func(string, ...any)) {
 		// mistypes it would otherwise take a nil-map read.
 		diag("no label for convergence %q — none applied", conv)
 	}
+	if p.KeepRisk {
+		diag("risk labels left as they stand: the report's notes name no risk level")
+		return
+	}
 	if want, ok := Risks[p.Risk]; ok {
 		moveLabel(p, num, want, Risks, onPR, diag)
 		return
@@ -458,6 +477,7 @@ func moveLabel(p PostParams, num string, want Label, family map[string]Label, on
 	removeFamily(p, num, want, family, onPR, "so two may now stand at once", diag)
 	if r := sh(p.Repo, "gh", "pr", "edit", num, "--add-label", want.Name); !r.Runnable || r.Code != 0 {
 		diag("label %s failed: %s", want.Name, firstLine(r.Err))
+		p.failLabel()
 		return
 	}
 	diag("label %s", want.Name)
@@ -492,6 +512,7 @@ func removeFamily(p PostParams, num string, keep Label, family map[string]Label,
 				continue
 			}
 			diag("label %s not removed, %s: %s", l.Name, harm, firstLine(r.Err))
+			p.failLabel()
 		}
 	}
 }
