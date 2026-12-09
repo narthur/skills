@@ -296,7 +296,7 @@ func TestLabelCreateIsSilentOnlyWhenTheLabelExists(t *testing.T) {
 		name, err string
 		says      bool
 	}{
-		// gh 2.106's own text; the backticks are escaped for the shim's double-quoted echo.
+		// gh 2.106's own text; its quotes and backticks are escaped for the shim's double-quoted echo.
 		{name: "already exists", err: "label with name \\\"review:capped\\\" already exists; use \\`--force\\` to update its color and description"},
 		{name: "another failure", err: "HTTP 403: Resource not accessible by integration", says: true},
 	} {

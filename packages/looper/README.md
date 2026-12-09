@@ -392,7 +392,7 @@ first, so the newest run's labels are the ones left standing. For each:
 - **The marker decides the post.** A report whose `<!-- review-loop:run=<id> -->` already
   opens a PR comment that gh's own user (`gh api user`) wrote landed and is not posted again.
   Such a file can still be pending because `pr-report` keeps a local copy after its own
-  successful post. `pr-flush` keeps no copy: once its post and its label calls all succeed, the
+  successful post. `pr-flush` keeps no copy: once its post and its label moves succeed, the
   file is deleted, as the last point below says. Anyone who can comment can paste a marker, so another user's comment, or
   one that only quotes the marker below its first line, does not count; with gh's user
   unknown, nothing is posted.
@@ -402,8 +402,10 @@ first, so the newest run's labels are the ones left standing. For each:
 - **The labels the file's notes owe** move as `pr-report -label` moves them: one `review:*`
   label standing, and the risk label owed, or every `risk:*` removed for a `no risk label`
   note. A file from before v0.2.9 has no risk note, and its risk labels are left alone.
-- **The file is deleted** only once the post and every label call succeeded. Anything that
-  failed keeps it, and the next flush retries; the landed marker then skips the repost.
+- **The file is deleted** only once the post succeeded and every label add and removal did.
+  A failed `gh label create` is only noted, since the add after it is what has to work.
+  Anything that failed keeps the file, and the next flush retries; the landed marker then
+  skips the repost.
 
 A `-pr` URL points every `gh` call at its repo through `GH_REPO`. One line per run on stdout,
 `<run id>`, a tab, then `posted`, `landed`, `skipped`, `kept` or `none`, a tab and why. Exit 1
