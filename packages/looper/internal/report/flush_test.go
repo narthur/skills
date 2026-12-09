@@ -154,8 +154,9 @@ func TestFlushPostsAPendingReportToThePR(t *testing.T) {
 	}
 }
 
-// A marker already on the PR means the report landed (a successful post keeps a local copy):
-// no second post, the owed labels still go on, and the file goes.
+// A marker already on the PR means the report landed (`pr-report` keeps a local copy after its
+// own successful post; pr-flush deletes its file once the post succeeds): no second post, the
+// owed labels still go on, and the file goes.
 func TestFlushDoesNotRepostALandedReport(t *testing.T) {
 	f := newFlushFixture(t)
 	path := f.run(t, "r2", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "")
