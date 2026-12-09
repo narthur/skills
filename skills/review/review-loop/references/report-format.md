@@ -182,8 +182,8 @@ reconciled.
    - the plan's or the finish's reason gives a missing PR or a deferral to Step 0c as the cause
      (`no PR to attach evidence to — deferred, not dropped (Step 0c)`, say);
    - the finish entry is status `failed` with reason exactly `unaccounted at finish`, which is what
-     `--allow-unaccounted` writes, and the report step 1 posted (read it on the PR: `pr-flush` has
-     deleted the file) has no `## Manual testing evidence`
+     `--allow-unaccounted` writes, and the report step 1 posted (read it on the PR: the file is gone
+     once its `pr-flush` line read `posted` or `landed`) has no `## Manual testing evidence`
      (or, for the measurement gate, `## Impact measurement`) section. With the section there, the
      gate ran and only its record is missing.
 

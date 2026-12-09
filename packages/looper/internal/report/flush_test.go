@@ -258,6 +258,16 @@ func TestFlushKeepsTheFileWhenALabelFails(t *testing.T) {
 	if !strings.HasPrefix(out, "r4\tkept\t") || !exists(path) {
 		t.Errorf("stdout %q, file kept: %v", out, exists(path))
 	}
+	// The retry: the post landed the first time, so only the labels are applied again.
+	m, _ := evidence.Marker("r4")
+	log := f.gh(t, by("me", m+"\n## Review summary for r4\n"), "no-such-failure")
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if err != nil || !strings.HasPrefix(out, "r4\tlanded\t") || exists(path) {
+		t.Errorf("retry: err %v, stdout %q, file kept: %v\n%s", err, out, exists(path), diag)
+	}
+	if got := calls(t, log); strings.Contains(got, "pr comment") || !strings.Contains(got, "--add-label risk:high") {
+		t.Errorf("retry reposted, or did not relabel:\n%s", got)
+	}
 }
 
 // A failed post keeps the file and labels nothing.
@@ -366,11 +376,157 @@ func TestEvidenceBodyIsCutToTheBudget(t *testing.T) {
 	if err := os.WriteFile(big, []byte(strings.Repeat("é", evidenceBudget)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	b := evidenceBody("r", []string{big})
+	b, err := evidenceBody("r", []string{big})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(b) > evidenceBudget {
 		t.Errorf("body is %d bytes, over the %d budget", len(b), evidenceBudget)
 	}
 	if !strings.Contains(b, "the whole file is "+big) || !strings.Contains(b, "<code>big&lt;1&gt;.log</code>") {
 		t.Errorf("the cut file is not named, or its name is not escaped:\n%s", b[len(b)-400:])
+	}
+}
+
+// An evidence file that cannot be read is not dropped silently: nothing posts and the pending
+// file stays, so the next flush, with the file fixed, posts it whole.
+func TestFlushKeepsTheFileWhenEvidenceCannotBeRead(t *testing.T) {
+	f := newFlushFixture(t)
+	path := f.run(t, "r8", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	ev := filepath.Join(filepath.Dir(path), "evidence")
+	if err := os.MkdirAll(ev, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(ev, "curl.txt")
+	if err := os.WriteFile(locked, []byte("ok\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(locked); err == nil {
+		t.Skip("running as a user who can read a mode-000 file")
+	}
+	log := f.gh(t, "", "no-such-failure")
+	out, _, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if !errors.Is(err, ErrFlushKept) || !strings.HasPrefix(out, "r8\tkept\tits evidence could not be read") || !exists(path) {
+		t.Errorf("err %v, stdout %q, file kept: %v", err, out, exists(path))
+	}
+	if strings.Contains(calls(t, log), "pr comment") {
+		t.Errorf("posted without its evidence:\n%s", calls(t, log))
+	}
+}
+
+// A pending report whose run has no record row is named on stderr, not dropped without a word.
+func TestFlushNamesAPendingReportWithNoRecord(t *testing.T) {
+	f := newFlushFixture(t)
+	m, _ := evidence.Marker("orphan")
+	path, err := WritePending(f.repo, "orphan", "converged", "low", m+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.run(t, "r9", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	f.gh(t, "", "no-such-failure")
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if err != nil || strings.Contains(out, "orphan") || !strings.Contains(diag, "run orphan: a pending report with no run record") || !exists(path) {
+		t.Errorf("err %v, stdout %q, diag %q, file kept: %v", err, out, diag, exists(path))
+	}
+}
+
+// The report posts but its text-evidence comment fails: kept. The retry, with both markers on
+// the PR as gh's user's comments, posts neither again.
+func TestFlushRetriesAFailedEvidenceCommentWithoutReposting(t *testing.T) {
+	f := newFlushFixture(t)
+	path := f.run(t, "r10", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	ev := filepath.Join(filepath.Dir(path), "evidence")
+	if err := os.MkdirAll(ev, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ev, "curl.txt"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log := f.gh(t, "", "evidence -->")
+	out, _, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if !errors.Is(err, ErrFlushKept) || !strings.HasPrefix(out, "r10\tkept\tthe report posted, but the text-evidence") || !exists(path) {
+		t.Errorf("err %v, stdout %q, file kept: %v", err, out, exists(path))
+	}
+	if got := calls(t, log); !strings.Contains(got, "--body-file") || strings.Contains(got, "pr edit") {
+		t.Errorf("want the report posted and no labels yet:\n%s", got)
+	}
+	m, _ := evidence.Marker("r10")
+	log = f.gh(t, by("me", m+"\n")+"\n"+by("me", evidenceMarker("r10")+"\n"), "no-such-failure")
+	out, _, err = flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if err != nil || !strings.HasPrefix(out, "r10\tlanded\t") || exists(path) {
+		t.Errorf("retry: err %v, stdout %q, file kept: %v", err, out, exists(path))
+	}
+	if got := calls(t, log); strings.Contains(got, "pr comment") {
+		t.Errorf("retry posted again:\n%s", got)
+	}
+}
+
+// A report from before looper v0.2.9 carries no risk note: its review label is applied and the
+// PR's risk labels are left as they are.
+func TestFlushLeavesRiskLabelsAloneForAnOldReport(t *testing.T) {
+	f := newFlushFixture(t)
+	path := f.run(t, "r11", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	m, _ := evidence.Marker("r11")
+	if err := os.WriteFile(path, []byte(m+"\n## Review summary for r11\n<!-- review-loop: label review:converged also owed -->\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log := f.gh(t, "", "no-such-failure")
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if err != nil || !strings.HasPrefix(out, "r11\tposted\t") {
+		t.Fatalf("err %v, stdout %q\n%s", err, out, diag)
+	}
+	got := calls(t, log)
+	if !strings.Contains(got, "--add-label review:converged") || strings.Contains(got, "label risk:") {
+		t.Errorf("want the review label and no risk label call:\n%s", got)
+	}
+}
+
+// What cannot be checked is kept, not guessed: a run with no recorded head, a PR head the local
+// repo lacks and cannot fetch, a named run with no record. Another repo's run is skipped.
+func TestFlushKeepsWhatItCannotCheck(t *testing.T) {
+	f := newFlushFixture(t)
+	nohead := f.run(t, "nohead", "feat", "", "", "2026-12-01T10:00:00-05:00", "low")
+	m, _ := evidence.Marker("norecord")
+	norecord, err := WritePending(f.repo, "norecord", "converged", "low", m+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := f.run(t, "other", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	row := `{"run_id":"other","phase":"plan","repo":"elsewhere-0000","branch":"feat","head":"x","planned_at":"2026-12-02T00:00:00Z"}` + "\n"
+	fh, err := os.OpenFile(f.store, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fh.WriteString(row)
+	fh.Close()
+	f.gh(t, "", "no-such-failure")
+	out, _, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store, RunIDs: []string{"nohead", "norecord", "other"}})
+	for _, want := range []string{"nohead\tkept\tthe run records no head", "norecord\tkept\tno run record", "other\tskipped\tanother repo's run"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, out)
+		}
+	}
+	if !errors.Is(err, ErrFlushKept) || !exists(nohead) || !exists(norecord) || !exists(other) {
+		t.Errorf("err %v, files: %v %v %v", err, exists(nohead), exists(norecord), exists(other))
+	}
+
+	gone := f
+	gone.tip = strings.Repeat("ab", 20)
+	path := f.run(t, "r12", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	gone.gh(t, "", "no-such-failure")
+	out, _, err = flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store, RunIDs: []string{"r12"}})
+	if !errors.Is(err, ErrFlushKept) || !strings.Contains(out, "r12\tkept\tthe PR's head abababab") || !exists(path) {
+		t.Errorf("unfetchable head: err %v, stdout %q, file kept: %v", err, out, exists(path))
+	}
+}
+
+// A PR GitHub will not describe flushes nothing and says so.
+func TestFlushStopsWhenThePRCannotBeRead(t *testing.T) {
+	f := newFlushFixture(t)
+	path := f.run(t, "r13", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	f.gh(t, "", "pulls/7")
+	_, _, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if err == nil || errors.Is(err, ErrFlushKept) || !strings.Contains(err.Error(), "could not read PR #7") || !exists(path) {
+		t.Errorf("err %v, file kept: %v", err, exists(path))
 	}
 }

@@ -236,16 +236,27 @@ func git(args ...string) string {
 // into the main checkout, recorded THAT checkout's HEAD — a sibling branch's tip, or main's —
 // and Step 0c then posted the report to a PR it did not review, or never posted it. A branch
 // ref is shared by every worktree of a repo, so it answers the same from any of them. A plan on
-// a detached HEAD (branch "HEAD"), with no branch recorded, or whose branch no longer resolves
-// falls back to the working directory's HEAD, which is all there is to go on.
+// a detached HEAD (branch "HEAD") or with no branch recorded falls back to the working
+// directory's HEAD, which is all there is to go on. The branch tip counts only while it still
+// descends from the head the run was planned at: a branch deleted after its merge, or deleted
+// and cut again from main, records the planned head instead, as does a plan with no repo.
 func finishHead(plan map[string]any) string {
 	br, _ := plan["branch"].(string)
-	if br != "" && br != "HEAD" {
-		dir, _ := plan["repo"].(string)
+	if br == "" || br == "HEAD" {
+		return git("rev-parse", "HEAD")
+	}
+	planned, _ := plan["head"].(string)
+	if dir, _ := plan["repo"].(string); dir != "" {
 		r := run.Run(dir, 10*time.Second, "git", "rev-parse", "--verify", "--quiet", "refs/heads/"+br+"^{commit}")
-		if h := strings.TrimSpace(string(r.Out)); r.Error == nil && h != "" {
-			return h
+		tip := strings.TrimSpace(string(r.Out))
+		if r.Error == nil && tip != "" {
+			if planned == "" || run.Run(dir, 10*time.Second, "git", "merge-base", "--is-ancestor", planned, tip).Code == 0 {
+				return tip
+			}
 		}
+	}
+	if planned != "" {
+		return planned
 	}
 	return git("rev-parse", "HEAD")
 }

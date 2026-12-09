@@ -136,10 +136,11 @@ gh pr list --head <branch> --state all --json number,state -q '.[0].number'
 
   Run it with the sandbox off: it runs `gh` itself, and a sandboxed `gh` fails on TLS. For each of the branch's runs it checks the run belongs to the PR, skips the post when the run's `<!-- review-loop:run=<id> -->` marker already opens a PR comment gh's own user wrote (anyone can paste a marker, so another user's comment does not count), posts the file as it is with its `evidence/` (images and video attached, text files in a second comment), applies the `review:*` and `risk:*` labels the file's notes owe, and deletes the file once all of that succeeded. A run belongs to the PR when its planned head is in the PR's head, and either its recorded branch is the PR's head branch or its `head_at_finish` is in the PR's head too. A branch name can be reused, so a run that fails this is another PR's. It prints one line per run: `<run id>`, a tab, the outcome, a tab, and why.
   - `posted` or `landed`: done. `landed` means an earlier flush had already posted it.
+  - `none`: the run has no pending file; nothing to do. With no `-run-id` and no file on the branch, it prints no line at all, says so on stderr, and exits 0.
   - `skipped`: not this PR's run. Treat its branch as having no PR for that file.
   - `kept`: something failed or could not be checked. Exit 1 says at least one was kept. The file stays, the next Step 0c retries it, and its marker then stops a repost. List it in the report with the line's reason.
 
-  Then, for this branch's file only, **Read `references/report-format.md`** and follow steps 2 and 4 of its *Backfilling a deferred report* section.
+  Then, for this branch's file only, and only when its line reads `posted` or `landed`, **Read `references/report-format.md`** and follow steps 2 and 4 of its *Backfilling a deferred report* section.
 
 ## Step 2a: Cheap record checks (always), then the learnings sweep (triggered)
 

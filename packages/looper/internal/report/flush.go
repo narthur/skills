@@ -141,6 +141,10 @@ func Flush(p FlushParams) error {
 		}
 		for _, f := range pend {
 			run := runs[f.ID]
+			if run == nil {
+				diag("run %s: a pending report with no run record, so it is left alone; pass -run-id %s to see why", f.ID, f.ID)
+				continue
+			}
 			if br, _ := run["branch"].(string); run != nil && br == branch && !otherRepo(run, repoID) {
 				ids = append(ids, f.ID)
 			}
@@ -256,7 +260,10 @@ func flushOne(p FlushParams, id string, run map[string]any, repoID string, num i
 
 	marker, _ := evidence.Marker(id)
 	landed := posted(own, marker)
-	attach, text, other := evidenceFiles(id)
+	attach, text, other, werr := evidenceFiles(id)
+	if werr != nil {
+		return FlushKept, "its evidence could not be read: " + werr.Error()
+	}
 	for _, f := range other {
 		diag("run %s: %s is neither an image, a video nor text, so it is not posted", id, f)
 	}
@@ -271,7 +278,11 @@ func flushOne(p FlushParams, id string, run map[string]any, repoID string, num i
 		diag("run %s: posted to PR #%d", id, num)
 	}
 	if len(text) > 0 && !posted(own, evidenceMarker(id)) {
-		if r := sh(p.Repo, "gh", "pr", "comment", strconv.Itoa(num), "--body", evidenceBody(id, text)); !r.Runnable || r.Code != 0 {
+		eb, err := evidenceBody(id, text)
+		if err != nil {
+			return FlushKept, "the report posted, but its text evidence could not be read: " + err.Error()
+		}
+		if r := sh(p.Repo, "gh", "pr", "comment", strconv.Itoa(num), "--body", eb); !r.Runnable || r.Code != 0 {
 			return FlushKept, "the report posted, but the text-evidence comment failed: " + firstLine(r.Err)
 		}
 		diag("run %s: posted %d text evidence file(s) to PR #%d", id, len(text), num)
@@ -390,27 +401,37 @@ var mediaExt = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif"
 
 // evidenceFiles sorts the run dir's evidence/ into files to attach, text files to post in a
 // second comment, and the rest, which neither route takes. Absolute paths, sorted.
-func evidenceFiles(id string) (attach, text, other []string) {
+func evidenceFiles(id string) (attach, text, other []string, err error) {
 	rd, err := home.RunDir(id)
 	if err != nil {
-		return nil, nil, nil
+		return nil, nil, nil, err
 	}
-	_ = filepath.WalkDir(filepath.Join(rd, "evidence"), func(f string, d os.DirEntry, err error) error {
-		if err != nil || !d.Type().IsRegular() {
+	err = filepath.WalkDir(filepath.Join(rd, "evidence"), func(f string, d os.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) && f == filepath.Join(rd, "evidence") {
+			return filepath.SkipDir
+		}
+		if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() {
 			return nil
 		}
 		if mediaExt[strings.ToLower(filepath.Ext(f))] {
 			attach = append(attach, f)
 			return nil
 		}
-		if b, err := os.ReadFile(f); err == nil && utf8.Valid(b) && !strings.ContainsRune(string(b), 0) {
-			text = append(text, f)
-			return nil
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return err
 		}
-		other = append(other, f)
+		if utf8.Valid(b) && !strings.ContainsRune(string(b), 0) {
+			text = append(text, f)
+		} else {
+			other = append(other, f)
+		}
 		return nil
 	})
-	return attach, text, other
+	return attach, text, other, err
 }
 
 func evidenceMarker(id string) string {
@@ -425,16 +446,17 @@ var backticksRe = regexp.MustCompile("`+")
 // evidenceBody is the second comment: each text file in a collapsed <details>, fenced with
 // one more backtick than the longest run inside it. A file past the budget is cut, and says
 // where the whole of it is.
-func evidenceBody(id string, files []string) string {
+func evidenceBody(id string, files []string) (string, error) {
 	var b strings.Builder
 	b.WriteString(evidenceMarker(id) + "\n### Text evidence for run " + id + "\n")
 	for _, f := range files {
 		raw, err := os.ReadFile(f)
 		if err != nil {
-			continue
+			return "", err
 		}
 		content := string(raw)
 		left := evidenceBudget - b.Len() - 300
+
 		cut := ""
 		if left < len(content) {
 			if left < 0 {
@@ -455,5 +477,5 @@ func evidenceBody(id string, files []string) string {
 		fmt.Fprintf(&b, "\n<details><summary><code>%s</code></summary>\n\n%stext\n%s\n%s\n%s</details>\n",
 			html.EscapeString(filepath.Base(f)), fence, strings.TrimRight(content, "\n"), fence, cut)
 	}
-	return b.String()
+	return b.String(), nil
 }

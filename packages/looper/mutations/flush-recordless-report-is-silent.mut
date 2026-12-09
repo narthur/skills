@@ -1,0 +1,7 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushNamesAPendingReportWithNoRecord'
+expect: --- FAIL:
+why:    a pending report whose run has no record row was dropped from the branch's list with no line on stdout or stderr, so nobody learned it existed.
+--- old
+				diag("run %s: a pending report with no run record, so it is left alone; pass -run-id %s to see why", f.ID, f.ID)
+--- new

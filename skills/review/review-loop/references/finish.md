@@ -71,7 +71,7 @@ the PR exists, run, with the sandbox off since it runs `gh` itself:
 ```
 
 from any checkout of the repo. It posts every pending report of the runs planned on the PR's head
-branch, with its evidence and owed labels, and deletes each file it flushed (SKILL.md Step 0c
+branch that belong to the PR (SKILL.md Step 0c gives the check), with its evidence and owed labels, and deletes each file it flushed (SKILL.md Step 0c
 says what each output line means). Before it existed, a report waited for the next review-loop
 run's Step 0c, and a PR opened after the last run never got its summary or labels. When this
 session ends with no PR, say in the final report that the report is pending, with its run id and

@@ -96,3 +96,49 @@ func TestFinishOnADetachedPlanReadsTheWorkingDirectory(t *testing.T) {
 		t.Errorf("a detached plan's finish did not record the working directory's HEAD %s:\n%s", head, b)
 	}
 }
+
+// A branch that no longer names the reviewed work at finish time: deleted after a merge, or
+// deleted and cut again from main. Falling back to the working directory's HEAD there brings
+// back #31 (the main checkout's HEAD is in every PR off main); the plan's own head is the
+// commit the run saw, so that is what is recorded.
+func TestFinishOnAGoneOrRecutBranchRecordsThePlannedHead(t *testing.T) {
+	for _, recut := range []bool{false, true} {
+		repo, _ := scenarioRepo(t, wscenario{})
+		g := func(dir string, args ...string) string {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+			cmd.Dir = dir
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		wt := filepath.Join(t.TempDir(), "wt")
+		g(repo, "worktree", "add", "-q", "-b", "feat", wt)
+		g(wt, "commit", "-q", "--allow-empty", "-m", "the reviewed change")
+		planned := g(wt, "rev-parse", "HEAD")
+
+		setEnv(t, nil)
+		store := filepath.Join(t.TempDir(), "runs.jsonl")
+		t.Setenv("REVIEW_LOOP_RUNS", store)
+		var out, errb bytes.Buffer
+		t.Chdir(wt)
+		if c := Command([]string{"plan", "--tier", "fast", "--model", "m", "--run-id", "gone"}, &out, &errb); c != 0 {
+			t.Fatalf("plan: %d %s", c, errb.String())
+		}
+		g(repo, "worktree", "remove", "--force", wt)
+		g(repo, "branch", "-D", "feat")
+		if recut {
+			g(repo, "branch", "feat")
+		}
+		t.Chdir(repo) // the main checkout, on main
+		if c := Command([]string{"finish", "--run-id", "gone", "--outcome", "cycle-limit", "--tier", "fast"}, &out, &errb); c != 0 {
+			t.Fatalf("finish: %d %s", c, errb.String())
+		}
+		b, _ := os.ReadFile(store)
+		if !strings.Contains(string(b), `"head_at_finish":"`+planned+`"`) {
+			t.Errorf("recut=%v: finish did not record the planned head %s:\n%s", recut, planned, b)
+		}
+	}
+}
