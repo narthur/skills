@@ -1242,11 +1242,9 @@ func cmdFinish(s *sub, out, errOut io.Writer) error {
 		fmt.Fprintln(errOut, "runlog: WARNING — no cycle rows for this run, so convergence is "+
 			"unknown, which every consumer reads as 'did not converge'. Record each cycle with "+
 			"`looper record cycle`.")
-	case outcome == "clean" && conv != Converged:
-		fmt.Fprintf(errOut, "runlog: WARNING — outcome 'clean' but the cycle rows derive %s. "+
-			"The derivation is what the PR and the push gate read; `clean` here is a self-report "+
-			"that contradicts it, and a finished run takes no more rows, so a new run is the fix.\n", pyRepr(conv))
 	}
+	// No "clean but not converged" case: the refusal before the append rules it out, since the
+	// finish row changes the derivation only through its asks, which clean refuses.
 	fmt.Fprintf(out, "runlog: finished %s (%s; convergence: %s)\n", id, outcome, conv)
 	return nil
 }

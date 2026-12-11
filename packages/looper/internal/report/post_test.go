@@ -443,8 +443,9 @@ func TestThePendingNoteNamesTheRiskLabel(t *testing.T) {
 	if b, err = os.ReadFile(path); err != nil {
 		t.Fatal(err)
 	}
+	// The whole command: Step 0c runs it as written, and a DELETE on bare labels/ removes them all.
 	if !strings.Contains(string(b), "no risk label for run abc124") || strings.Contains(string(b), "labels[]=risk:") ||
-		!strings.Contains(string(b), "-X DELETE") {
+		!strings.Contains(string(b), "gh api -X DELETE 'repos/{owner}/{repo}/issues/<n>/labels/risk%3A<level>'") {
 		t.Errorf("the no-risk note is wrong:\n%s", b)
 	}
 }
@@ -1123,13 +1124,13 @@ func TestOnlyALabelOnThePRIsRemovedOrWarnedAbout(t *testing.T) {
 					t.Errorf("with the labels unreadable, the failed removal of %s was silent: %q", l, diag.String())
 				}
 			}
-			// Each cause names its own diag: a read that failed or was not drained "could not be
-			// read"; an answer gh gave but that is not a labels list "did not answer as" one.
+			// Each cause names its own reason after the same diag: gh's stderr for a failed read,
+			// and the cause itself for an answer that was not drained or is not a labels list.
 			why := map[string]string{
 				"the read fails":           "the PR's labels could not be read, so every removal is tried: HTTP 502",
-				"the answer is not a list": "the PR's labels did not answer as a labels list",
-				"the answer is not JSON":   "the PR's labels did not answer as a labels list",
-				"the answer is undrained":  "the PR's labels could not be read, so every removal is tried",
+				"the answer is not a list": "every removal is tried: the answer was not a labels list",
+				"the answer is not JSON":   "every removal is tried: the answer was not a labels list",
+				"the answer is undrained":  "every removal is tried: gh's output was not fully read",
 			}[name]
 			if !strings.Contains(diag.String(), why) {
 				t.Errorf("the labels read failed without saying why (want %q): %q", why, diag.String())
@@ -1361,12 +1362,50 @@ func TestTheLabelsAreReadBack(t *testing.T) {
 	})
 
 	// A lookup that failed may hide a PR, so -label cannot say nothing.
-	t.Run("the PR lookup failed", func(t *testing.T) {
-		labelShim(t, nil, `"api repos/{owner}/{repo}/pulls"*) echo "HTTP 502" >&2; exit 1;;`)
-		path, err := Post(PostParams{Repo: gitRepo(t), RunID: "rb05", Branch: "feat/x",
-			Convergence: "converged", Body: postBody, Label: true, Diag: &strings.Builder{}})
-		if !errors.Is(err, ErrLabelsUnconfirmed) || path == "" {
-			t.Fatalf("a failed PR lookup under -label was silent, or the report was not kept: %q %v", path, err)
-		}
-	})
+	// Every lookup that leaves whether a PR exists unknown is loud under -label, since a PR may
+	// exist and go unlabelled. Only an answered "no PR" stays quiet: the ordinary fresh branch.
+	for _, c := range []struct {
+		name, branch string
+		setup        func(t *testing.T, dir string)
+		loud         bool
+	}{
+		{name: "the PR lookup failed", branch: "feat/x", loud: true, setup: func(t *testing.T, _ string) {
+			labelShim(t, nil, `"api repos/{owner}/{repo}/pulls"*) echo "HTTP 502" >&2; exit 1;;`)
+		}},
+		{name: "gh could not be run", branch: "feat/x", loud: true, setup: func(t *testing.T, _ string) { noGh(t) }},
+		// A detached HEAD: there is no branch to ask by, so gh is never asked.
+		{name: "no branch to look up by", loud: true, setup: func(t *testing.T, dir string) {
+			mustGit(t, dir, "-c", "core.hooksPath=/dev/null", "-c", "user.email=t@example.com",
+				"-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
+			mustGit(t, dir, "checkout", "-q", "--detach")
+			labelShim(t, nil, "")
+		}},
+		{name: "no PR yet", branch: "feat/x", setup: func(t *testing.T, _ string) {
+			labelShim(t, nil, `"api repos/{owner}/{repo}/pulls"*) echo '[]';;`)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := gitRepo(t)
+			c.setup(t, dir)
+			path, err := Post(PostParams{Repo: dir, RunID: "rb05", Branch: c.branch,
+				Convergence: "converged", Body: postBody, Label: true, Diag: &strings.Builder{}})
+			if path == "" {
+				t.Fatalf("the report was not kept: %v", err)
+			}
+			if !c.loud {
+				if err != nil {
+					t.Fatalf("no PR yet is the ordinary case and must stay quiet: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrLabelsUnconfirmed) {
+				t.Fatalf("a lookup that did not answer was silent under -label: %v", err)
+			}
+			for _, want := range []string{"the PR lookup did not answer", "only kept, not posted", "do NOT re-run --post"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the error does not say %q: %v", want, err)
+				}
+			}
+		})
+	}
 }

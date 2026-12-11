@@ -1,8 +1,8 @@
 target: internal/report/post.go
 verify: go test ./internal/report/ -count=1 -run 'TestTheLabelsAreReadBack'
-expect: --- FAIL: TestTheLabelsAreReadBack/the_PR_lookup_failed
-why:    a lookup that failed may hide a PR that exists. Under -label, exit 0 there means a PR can end the run with no review or risk label and nothing loud said, while "no PR" (the ordinary fresh-branch case) rightly stays quiet.
+expect: --- FAIL: TestTheLabelsAreReadBack/gh_could_not_be_run
+why:    a lookup that did not answer (gh failed, gh could not run, no branch to ask by) may hide a PR that exists. Under -label, exit 0 there means a PR can end the run with no review or risk label and nothing loud said, while "no PR" (the ordinary fresh-branch case) rightly stays quiet.
 --- old
-		if p.Label && probe.State == GhFailed {
+		if p.Label && probe.State != NoPR {
 --- new
-		if false && p.Label && probe.State == GhFailed {
+		if p.Label && probe.State == GhFailed {

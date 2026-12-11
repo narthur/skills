@@ -340,11 +340,18 @@ func Post(p PostParams) (pending string, err error) {
 		}
 		diag("%s — deferred to %s (Step 0c flushes it)", probe.Note(), path)
 		// No PR is the ordinary case on a fresh branch, and the pending note carries the labels.
-		// A failed lookup is not: a PR may well exist and go unlabelled, so -label says so loudly.
-		if p.Label && probe.State == GhFailed {
-			return path, fmt.Errorf("pr-report: %w: the PR lookup failed (%s), so no label was set "+
-				"or read back. The report is safe at %s, so do NOT re-run --post: Step 0c posts it "+
-				"and applies the labels its note names", ErrLabelsUnconfirmed, probe.Note(), path)
+		// Every other state leaves whether a PR exists UNKNOWN (gh failed, gh could not run, no
+		// branch to ask by): a PR may well exist and go unlabelled, so -label says so loudly. The
+		// diag above has the full Note; the error names only the cause.
+		if p.Label && probe.State != NoPR {
+			cause := probe.Detail
+			if cause == "" {
+				cause = "no reason given"
+			}
+			return path, fmt.Errorf("pr-report: %w: the PR lookup did not answer (%s), so no label "+
+				"was set or read back. The report is only kept, not posted: it is safe at %s, so "+
+				"do NOT re-run --post. Step 0c posts it and applies the labels its note names",
+				ErrLabelsUnconfirmed, cause, path)
 		}
 		return path, nil
 	}
@@ -417,7 +424,7 @@ func labelPath(name string) string {
 
 // ErrLabelsUnconfirmed is Post's answer when the report is safe (posted, or kept in the pending
 // file) but the PR's labels, read back after labelling, are not the ones this run owes, or could
-// not be read. A label is best-effort while it is being moved and NOT after: the review:* and
+// not be read, or when the PR lookup itself did not answer, so nothing was labelled. A label is best-effort while it is being moved and NOT after: the review:* and
 // risk:* labels are the at-a-glance signal, and a run that ends without them reads, to anyone
 // scanning PRs, like a run that never happened. So the read-back is the last word, and a miss
 // is loud. The report is never posted again on this: the error says so, and its text names the
@@ -452,8 +459,7 @@ func owedLabels(p PostParams) []Label {
 // error's text.
 func checkLabels(p PostParams, num, report string, diag func(string, ...any)) error {
 	want := owedLabels(p)
-	var why string
-	onPR := prLabels(p, num, func(f string, a ...any) { why = fmt.Sprintf(f, a...) })
+	onPR, why := prLabels(p, num)
 	var add, remove []string
 	if onPR == nil {
 		for _, l := range want {
@@ -488,12 +494,23 @@ func checkLabels(p PostParams, num, report string, diag func(string, ...any)) er
 func labelCommands(num string, add, remove []string) []string {
 	var cmds []string
 	for _, n := range add {
-		cmds = append(cmds, fmt.Sprintf("gh api -X POST '%s' -f 'labels[]=%s'", issueEndpoint(num, "labels"), n))
+		cmds = append(cmds, addCommand(num, n))
 	}
 	for _, n := range remove {
-		cmds = append(cmds, fmt.Sprintf("gh api -X DELETE '%s'", issueEndpoint(num, "labels/"+labelPath(n))))
+		cmds = append(cmds, removeCommand(num, labelPath(n)))
 	}
 	return cmds
+}
+
+// addCommand adds label name to PR num.
+func addCommand(num, name string) string {
+	return fmt.Sprintf("gh api -X POST '%s' -f 'labels[]=%s'", issueEndpoint(num, "labels"), name)
+}
+
+// removeCommand removes one label from PR num. segment is the label's path segment, already
+// escaped (labelPath), so the pending note can pass a placeholder like risk%3A<level>.
+func removeCommand(num, segment string) string {
+	return fmt.Sprintf("gh api -X DELETE '%s'", issueEndpoint(num, "labels/"+segment))
 }
 
 // labelsError says what is wrong, where the report is, and the lone commands that fix the
@@ -516,7 +533,10 @@ func applyLabels(p PostParams, num string, diag func(string, ...any)) {
 	conv := convWord(p.Convergence)
 	// Read once for both families: they are disjoint, so the review label's add cannot change
 	// what the risk family's removals need to know.
-	onPR := prLabels(p, num, diag)
+	onPR, why := prLabels(p, num)
+	if onPR == nil {
+		diag("the PR's labels could not be read, so every removal is tried: %s", why)
+	}
 	if want, ok := Labels[conv]; ok {
 		moveLabel(p, num, want, Labels, onPR, diag)
 	} else {
@@ -543,12 +563,17 @@ func applyLabels(p PostParams, num string, diag func(string, ...any)) {
 //
 // A nil answer is said on diag, so the warnings the fallback may then raise for labels the PR
 // never carried come with the reason they were not filtered.
-func prLabels(p PostParams, num string, diag func(string, ...any)) map[string]bool {
+func prLabels(p PostParams, num string) (map[string]bool, string) {
 	r := sh(p.Repo, "gh", "api", issueEndpoint(num, "labels?per_page=100"))
 	// Drained too: Out is read, and a descendant's bytes in it would be believed.
-	if !r.Runnable || r.Code != 0 || !r.Drained {
-		diag("the PR's labels could not be read, so every removal is tried: %s", firstLine(r.Err))
-		return nil
+	if !r.Runnable || r.Code != 0 {
+		if why := firstLine(r.Err); why != "" {
+			return nil, why
+		}
+		return nil, "gh failed with no message"
+	}
+	if !r.Drained {
+		return nil, "gh's output was not fully read"
 	}
 	// A pointer, so an answer that is not a list (null, an object) reads as unknown rather
 	// than as no labels. A PR has at most 100 labels, so one page is all of them.
@@ -556,8 +581,7 @@ func prLabels(p PostParams, num string, diag func(string, ...any)) map[string]bo
 		Name string `json:"name"`
 	}
 	if json.Unmarshal([]byte(r.Out), &v) != nil || v == nil {
-		diag("the PR's labels did not answer as a labels list, so every removal is tried")
-		return nil
+		return nil, "the answer was not a labels list"
 	}
 	// Keyed in lower case, because GitHub's label names are case-insensitive: a PR carrying
 	// Risk:Low carries risk:low, and skipping it would leave a stale level standing.
@@ -565,7 +589,7 @@ func prLabels(p PostParams, num string, diag func(string, ...any)) map[string]bo
 	for _, l := range *v {
 		on[strings.ToLower(l.Name)] = true
 	}
-	return on
+	return on, ""
 }
 
 // moveLabel moves one at-a-glance signal, removing the rest of its family so two cannot
@@ -643,24 +667,24 @@ func WritePending(repo, runID, conv, risk, body string) (string, error) {
 	// The label block only runs when a PR exists, and on a fresh branch there is none — the
 	// common case, since the push gate forces loop-then-push-then-PR. Say the label is still
 	// owed so Step 0c applies it, and name the commands that DO, the same REST calls looper
-	// makes (labelCommands): `gh pr edit` is GraphQL, which some sandboxes refuse while REST
+	// makes (addCommand, removeCommand): `gh pr edit` is GraphQL, which some sandboxes refuse while REST
 	// works, so a GraphQL recipe here failed exactly where the deferred report was most likely.
 	//
 	// A second line does the same for the risk label: owed, or, with no risk answer, every
 	// risk label removed.
 	note := fmt.Sprintf("\n<!-- review-loop: label review:%s still owed for run %s; Step 0c "+
 		"applies it with `%s`, then removes each other review:* label the PR carries -->\n",
-		conv, runID, labelCommands("<n>", []string{"review:" + conv}, nil)[0])
+		conv, runID, addCommand("<n>", "review:"+conv))
 	// The risk line carries the create too, so the label gets its colour on a repo that has
 	// never had it (a REST add would create it plain).
 	if l, ok := Risks[risk]; ok {
 		note += fmt.Sprintf("<!-- review-loop: label %s also owed for run %s; Step 0c applies it with "+
 			"`gh label create %s --color %s`, `%s`, then removes each other risk:* label -->\n",
-			l.Name, runID, l.Name, l.Colour, labelCommands("<n>", []string{l.Name}, nil)[0])
+			l.Name, runID, l.Name, l.Colour, addCommand("<n>", l.Name))
 	} else {
 		note += fmt.Sprintf("<!-- review-loop: no risk label for run %s, the plan's inputs cannot say; "+
-			"Step 0c removes any risk:* label with `gh api -X DELETE '%s'` for each -->\n", runID,
-			issueEndpoint("<n>", "labels/risk%3A<level>"))
+			"Step 0c removes any risk:* label with `%s` for each -->\n", runID,
+			removeCommand("<n>", "risk%3A<level>"))
 	}
 	if err := os.WriteFile(path, []byte(body+note), 0o644); err != nil {
 		return "", err

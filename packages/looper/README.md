@@ -353,11 +353,13 @@ lookup succeed and then failed the comment and every label call after it.
 time; what counts is what the PR carries afterwards. With a PR found, `-label` reads its labels
 back and exits 4 unless they are exactly this run's `review:<convergence>` and risk level (or no
 risk label), with no other member of either family standing — or when they could not be read.
-A failed PR lookup under `-label` exits 4 too, since a PR may exist and go unlabelled; no PR at
-all stays exit 0, and the pending note carries the labels. The report is safe on exit 4 (posted,
-or kept, and stderr says which), so it is never posted again; stderr names gh's reason for a
-failed read and the lone `gh api` commands that put the labels right, the same commands the
-pending note names for Step 0c. Those printed commands are the fallback route: there is no
+A PR lookup that did not answer under `-label` (gh failed, gh could not run, or no branch to ask
+by) exits 4 too, since a PR may exist and go unlabelled; only an answered "no PR" stays exit 0,
+and the pending note carries the labels. The report is safe on exit 4 (posted, or kept, and
+stderr says which), so it is never posted again. With a PR number, stderr names gh's reason for
+a failed read and the lone `gh api` commands that put the labels right, the same commands the
+pending note names for Step 0c. A lookup that did not answer has no number, so it names no
+commands: the report and its labels wait for Step 0c. Those printed commands are the fallback route: there is no
 second automatic route, since the GraphQL one is the one that fails. Exit 1 still means only
 that the report could not be kept. Asserted by `TestTheLabelsAreReadBack` and
 `TestPrReportLabelMissExitsFour`. Every local copy carries a note saying the label is still owed, the successful-post

@@ -162,7 +162,9 @@ or its description was not reconciled.
    Repeat `--attach` per file, up to 50. On GHES, or if the upload is rejected, follow the fallback
    in `references/evidence-gate.md` 13c. `gh pr comment` is GraphQL: where it is refused while
    REST works, post the body over REST instead (`-F` reads the file; the attachments then take
-   13c's fallback):
+   13c's fallback). When the file references evidence, upload those files with 13c's fallback
+   first and replace each absolute path in the file with its returned URL, since only `--attach`
+   rewrites them, and a comment posted with local paths shows broken images:
 
    ```bash
    gh api 'repos/{owner}/{repo}/issues/<n>/comments' -F 'body=@<run dir>/pending-report.md'
@@ -189,8 +191,7 @@ or its description was not reconciled.
 
    The create fails harmlessly when the label already exists. Run the removal once for each of
    `converged`, `capped`, `halted`, `unknown` that is not this convergence, each as its own command,
-   and read a failure there as harmless only when its error says `Label does not exist`. Then
-   confirm the labels as SKILL.md Step 14 says.
+   and read a failure there as harmless only when its error says `Label does not exist`.
 
    Colours match what `looper pr-report` uses: converged `0e8a16`, capped `fbca04`, halted
    `d93f0b`, unknown `b60205`.
@@ -218,6 +219,8 @@ or its description was not reconciled.
    the removal runs, once for each of the three.
 
    Colours: high `d93f0b`, medium `fbca04`, low `0e8a16`.
+
+   Then confirm both families as SKILL.md Step 14 says.
 2. This branch's file only: reconcile the PR description (Step 14), which the no-PR exit couldn't
    do. Do **not** re-run the evidence or measurement gate: both ran before the push, and step 1
    posted what they produced. Run one now only if it **never ran** for that run, which is the case

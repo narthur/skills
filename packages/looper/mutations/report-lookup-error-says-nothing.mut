@@ -1,0 +1,8 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestTheLabelsAreReadBack'
+expect: --- FAIL: TestTheLabelsAreReadBack/the_PR_lookup_failed
+why:    the lookup's exit-4 error is the operator's only word that the report was kept and not posted. Without "do NOT re-run --post" an operator reads exit 4 and posts the report a second time.
+--- old
+				"do NOT re-run --post. Step 0c posts it and applies the labels its note names",
+--- new
+				"Step 0c posts it and applies the labels its note names",

@@ -776,12 +776,17 @@ honesty rule, and the full "when NOT to auto-push" spec.
    `gh pr edit` or `gh pr view`, which are GraphQL: some sandboxes refuse GraphQL while REST works.
 
    With a PR, it then reads the labels back. **Exit 4 means the report is safe but the PR's labels
-   are not this run's, or could not be read, or the PR lookup failed: do not run `--post` again.**
-   Safe means posted or kept: when stderr says the comment FAILED, the report is not on the PR
-   yet, so say that in the final report (the next Step 0c posts it). Its stderr gives gh's
-   reason for a failed read and lists the lone `gh api` commands that put the labels right; those
-   are the fallback route, since the GraphQL route is the one that fails. Run them, then confirm
-   as below. Exit 1 is the only answer that means the report itself could not be kept.
+   are not this run's, or could not be read, or the PR lookup did not answer: do not run `--post`
+   again.** Exit 1 is the only answer that means the report itself could not be kept.
+
+   - When stderr says the PR lookup did not answer, the report was only kept, not posted, and no
+     PR number is known, so there are no label commands to run. Say in the final report that the
+     report and its labels wait for the next Step 0c.
+   - Otherwise a PR was found. When stderr says the comment FAILED, the report is not on the PR
+     yet, so say that in the final report (the next Step 0c posts it). Stderr gives gh's reason
+     for a failed read and lists the lone `gh api` commands that put the labels right; those are
+     the fallback route, since the GraphQL route is the one that fails. Run them, then confirm as
+     below.
 
    **Then confirm the labels, as a step of its own — on every terminal exit with a PR, after a
    Step 0c flush, and whenever a report reached a PR any other way, such as by hand.** The
@@ -794,8 +799,9 @@ honesty rule, and the full "when NOT to auto-push" spec.
    ```
 
    It must list exactly one `review:*` label, `review:<convergence>` (`looper record convergence
-   --run-id <run_id>` prints the word; it exits 1 for anything but converged, and the word is
-   still the answer), and the `risk:*` level `pr-report` owed: the one its pending note names
+   --run-id <run_id>` prints the word, and exits 1 when the run is not converged while still
+   printing it; an exit with nothing on stdout means the word could not be read, so say so
+   rather than guess the label), and the `risk:*` level `pr-report` owed: the one its pending note names
    (`label risk:<level> also owed`, or `no risk label`), which comes from Step 0b's answers. For
    a plan written by `looper plan` that is `high` when `--attacker-reachable` was yes, else
    `medium` when `--logic` or `--runtime-change` was yes, else `low`. For each one

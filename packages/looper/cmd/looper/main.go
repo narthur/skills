@@ -61,8 +61,9 @@ body in the run dir for Step 0c to flush. Without -findings-file the narrative i
 dir's narrative.md when there is one — stderr says which, and names the cause when
 gh could not answer rather than asserting there is no PR. With -label it then reads the
 PR's labels back and exits 4 when they are not this run's review:* and risk:* labels, or
-could not be read: the report is safe either way, so do not post again; stderr names the
-commands that fix the labels.
+could not be read, or when the PR lookup did not answer so nothing was labelled: the
+report is safe (posted, or kept for Step 0c), so do not post again; with a PR number,
+stderr names the commands that fix the labels.
 
 stats reads the run record: the cadence report, or with --alarm the repeat-offender
 gates plan.py prints at Step 0 (silent when there are none). See README.md.
@@ -350,7 +351,7 @@ func runDocs(args []string, out io.Writer) error {
 }
 
 // exitLabelsUnconfirmed is pr-report's exit status when the report is safe but the PR's
-// labels, read back, are not the run's. Distinct from 1, which means the report itself could
+// labels, read back, are not the run's, or the PR lookup did not answer under -label. Distinct from 1, which means the report itself could
 // not be preserved: an operator who read 1 here would post the report a second time.
 const exitLabelsUnconfirmed = 4
 

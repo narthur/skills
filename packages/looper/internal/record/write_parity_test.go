@@ -1132,3 +1132,32 @@ func TestCleanBeforeTheLastFixesAreReviewedIsRefused(t *testing.T) {
 		t.Errorf("clean after a zero-fix cycle was refused: exit %d, stderr %q", c, errb.String())
 	}
 }
+
+// A capped run cannot take the generic refusal's advice (run the next cycle): the cap is spent.
+// So capped gets its own refusal, which names the outcome that run did end with.
+func TestCleanOverACappedRunNamesCycleLimit(t *testing.T) {
+	repo, _ := scenarioRepo(t, wscenario{})
+	t.Chdir(repo)
+	setEnv(t, nil)
+	store := filepath.Join(t.TempDir(), "runs.jsonl")
+	t.Setenv("REVIEW_LOOP_RUNS", store)
+	var out, errb bytes.Buffer
+	run := func(args ...string) int {
+		errb.Reset()
+		return Command(args, &out, &errb)
+	}
+	if c := run("plan", "--tier", "fast", "--model", "m", "--run-id", "cc", "--agent-cap", "4"); c != 0 {
+		t.Fatalf("plan: %d %s", c, errb.String())
+	}
+	if c := run("cycle", "--run-id", "cc", "--n", "1", "--applied", "3", "--agents", "4"); c != 0 {
+		t.Fatalf("cycle 1: %d %s", c, errb.String())
+	}
+	before, _ := os.ReadFile(store)
+	if c := run("finish", "--run-id", "cc", "--outcome", "clean", "--tier", "fast"); c != 1 ||
+		!strings.Contains(errb.String(), "derive 'capped'") || !strings.Contains(errb.String(), "--outcome cycle-limit") {
+		t.Errorf("clean over a capped run was not refused with cycle-limit advice: exit %d, stderr %q", c, errb.String())
+	}
+	if after, _ := os.ReadFile(store); !bytes.Equal(before, after) {
+		t.Errorf("a refused finish wrote to the store:\n%s", after)
+	}
+}
