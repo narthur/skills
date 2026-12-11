@@ -1402,11 +1402,12 @@ func TestTheLabelsAreReadBack(t *testing.T) {
 				t.Fatalf("a lookup that did not answer was silent under -label: %v", err)
 			}
 			wants := []string{"the PR lookup did not answer", "only kept, not posted", "do NOT re-run --post"}
-			// Step 0c leaves a no-branch file unposted, so the fix is a re-run with -branch, which
-			// is safe because nothing was posted; telling the operator not to re-run would strand it.
+			// Step 0c posts a no-branch file only if the run recorded a branch, and nothing was
+			// posted, so the fix is a re-run with -branch; telling the operator not to re-run would
+			// strand it when the run recorded none.
 			if c.branch == "" {
 				if strings.Contains(err.Error(), "do NOT re-run") {
-					t.Errorf("no branch is told to wait for Step 0c, which leaves it unposted: %v", err)
+					t.Errorf("no branch is told not to re-run, which strands it when the run recorded no branch: %v", err)
 				}
 				wants = []string{"no branch to look a PR up by", "re-run with -branch"}
 			}
