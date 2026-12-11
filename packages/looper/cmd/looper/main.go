@@ -63,7 +63,8 @@ gh could not answer rather than asserting there is no PR. With -label it then re
 PR's labels back and exits 4 when they are not this run's review:* and risk:* labels, or
 could not be read, or when the PR lookup did not answer so nothing was labelled: the
 report is safe (posted, or kept for Step 0c), so do not post again; with a PR number,
-stderr names the commands that fix the labels.
+stderr names the commands that fix the labels. The exception is no branch to look a PR
+up by: nothing was posted, so re-run with -branch, as stderr says.
 
 stats reads the run record: the cadence report, or with --alarm the repeat-offender
 gates plan.py prints at Step 0 (silent when there are none). See README.md.

@@ -338,19 +338,25 @@ func Post(p PostParams) (pending string, err error) {
 		if werr != nil {
 			return "", fmt.Errorf("%s, and the report could not be preserved: %w", probe.Note(), werr)
 		}
-		diag("%s — deferred to %s (Step 0c flushes it)", probe.Note(), path)
+		if probe.State == NoBranch {
+			// Step 0c routes by the branch the run recorded, not this HEAD: see below.
+			diag("%s — kept at %s", probe.Note(), path)
+		} else {
+			diag("%s — deferred to %s (Step 0c flushes it)", probe.Note(), path)
+		}
 		// No PR is the ordinary case on a fresh branch, and the pending note carries the labels.
 		// Every other state leaves whether a PR exists UNKNOWN (gh failed, gh could not run, no
 		// branch to ask by): a PR may well exist and go unlabelled, so -label says so loudly. The
 		// diag above has the full Note; the error names only the cause.
 		//
-		// No branch is worded apart: Step 0c leaves a no-branch pending file in place unposted,
-		// so the fix there is to re-run with -branch, which is safe because nothing was posted.
+		// No branch is worded apart: Step 0c routes by the branch the run recorded, so it posts
+		// this file only when that was a real branch. Nothing was posted, so a re-run with
+		// -branch is safe, and it is the only fix when the run recorded none.
 		if p.Label && probe.State == NoBranch {
 			return path, fmt.Errorf("pr-report: %w: there was no branch to look a PR up by, so "+
-				"nothing was posted or labelled, and Step 0c will not post it either. The report is "+
-				"kept at %s: re-run with -branch <branch> to post and label it",
-				ErrLabelsUnconfirmed, path)
+				"nothing was posted or labelled. The report is kept at %s: re-run with -branch "+
+				"<the run's branch> to post and label it now; Step 0c posts it only if the run "+
+				"recorded a branch", ErrLabelsUnconfirmed, path)
 		}
 		if p.Label && probe.State != NoPR {
 			cause := probe.Detail

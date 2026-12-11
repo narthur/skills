@@ -360,7 +360,8 @@ stderr says which), so it is never posted again. With a PR number, stderr names 
 a failed read and the lone `gh api` commands that put the labels right, the same commands the
 pending note names for Step 0c. A lookup that did not answer has no number, so it names no
 commands: the report and its labels wait for Step 0c. The exception is no branch to ask by: Step
-0c leaves that file unposted, and nothing was posted, so stderr says to re-run with `-branch`. Those printed commands are the fallback route: there is no
+0c posts that file only if the run recorded a branch, and nothing was posted, so stderr says to
+re-run with `-branch`. Those printed commands are the fallback route: there is no
 second automatic route, since the GraphQL one is the one that fails. Exit 1 still means only
 that the report could not be kept. Asserted by `TestTheLabelsAreReadBack` and
 `TestPrReportLabelMissExitsFour`. Every local copy carries a note saying the label is still owed, the successful-post

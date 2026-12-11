@@ -1405,7 +1405,7 @@ func TestTheLabelsAreReadBack(t *testing.T) {
 			// Step 0c leaves a no-branch file unposted, so the fix is a re-run with -branch, which
 			// is safe because nothing was posted; telling the operator not to re-run would strand it.
 			if c.branch == "" {
-				if strings.Contains(err.Error(), "do NOT re-run") || strings.Contains(err.Error(), "Step 0c posts") {
+				if strings.Contains(err.Error(), "do NOT re-run") {
 					t.Errorf("no branch is told to wait for Step 0c, which leaves it unposted: %v", err)
 				}
 				wants = []string{"no branch to look a PR up by", "re-run with -branch"}
