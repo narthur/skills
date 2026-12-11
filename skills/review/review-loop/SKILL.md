@@ -782,6 +782,8 @@ honesty rule, and the full "when NOT to auto-push" spec.
    - When stderr says the PR lookup did not answer, the report was only kept, not posted, and no
      PR number is known, so there are no label commands to run. Say in the final report that the
      report and its labels wait for the next Step 0c.
+   - When stderr says there was no branch to look a PR up by, nothing was posted and Step 0c will
+     not post it either, so re-run `pr-report` with `-branch <branch>` as it says.
    - Otherwise a PR was found. When stderr says the comment FAILED, the report is not on the PR
      yet, so say that in the final report (the next Step 0c posts it). Stderr gives gh's reason
      for a failed read and lists the lone `gh api` commands that put the labels right; those are

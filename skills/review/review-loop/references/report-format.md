@@ -220,7 +220,8 @@ or its description was not reconciled.
 
    Colours: high `d93f0b`, medium `fbca04`, low `0e8a16`.
 
-   Then confirm both families as SKILL.md Step 14 says.
+   Then confirm the labels as SKILL.md Step 14 says: both families, or only `review:*` for a note
+   with no risk line.
 2. This branch's file only: reconcile the PR description (Step 14), which the no-PR exit couldn't
    do. Do **not** re-run the evidence or measurement gate: both ran before the push, and step 1
    posted what they produced. Run one now only if it **never ran** for that run, which is the case

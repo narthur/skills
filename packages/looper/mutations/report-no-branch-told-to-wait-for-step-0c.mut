@@ -1,0 +1,8 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestTheLabelsAreReadBack'
+expect: --- FAIL: TestTheLabelsAreReadBack/no_branch_to_look_up_by
+why:    Step 0c leaves a pending file with no branch in place unposted, so telling that run "do NOT re-run --post, Step 0c posts it" strands the report and its labels; nothing was posted, so a re-run with -branch is the fix.
+--- old
+		if p.Label && probe.State == NoBranch {
+--- new
+		if false && p.Label && probe.State == NoBranch {

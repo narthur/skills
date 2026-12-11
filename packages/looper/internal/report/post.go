@@ -323,8 +323,8 @@ type PostParams struct {
 //
 // Returns the pending path when one was written. A plain error means the report could not be
 // preserved anywhere, the one outcome that loses it. With Label, ErrLabelsUnconfirmed means the
-// report IS safe (posted, or kept) but the PR's labels did not read back as this run owes, so
-// the caller must fix the labels and never post the report again.
+// report IS safe (posted, or kept) but the PR's labels did not read back as this run owes, or
+// the PR lookup did not answer so nothing was labelled; ErrLabelsUnconfirmed says the rest.
 func Post(p PostParams) (pending string, err error) {
 	diag := func(format string, a ...any) {
 		if p.Diag != nil {
@@ -343,6 +343,15 @@ func Post(p PostParams) (pending string, err error) {
 		// Every other state leaves whether a PR exists UNKNOWN (gh failed, gh could not run, no
 		// branch to ask by): a PR may well exist and go unlabelled, so -label says so loudly. The
 		// diag above has the full Note; the error names only the cause.
+		//
+		// No branch is worded apart: Step 0c leaves a no-branch pending file in place unposted,
+		// so the fix there is to re-run with -branch, which is safe because nothing was posted.
+		if p.Label && probe.State == NoBranch {
+			return path, fmt.Errorf("pr-report: %w: there was no branch to look a PR up by, so "+
+				"nothing was posted or labelled, and Step 0c will not post it either. The report is "+
+				"kept at %s: re-run with -branch <branch> to post and label it",
+				ErrLabelsUnconfirmed, path)
+		}
 		if p.Label && probe.State != NoPR {
 			cause := probe.Detail
 			if cause == "" {
@@ -424,11 +433,12 @@ func labelPath(name string) string {
 
 // ErrLabelsUnconfirmed is Post's answer when the report is safe (posted, or kept in the pending
 // file) but the PR's labels, read back after labelling, are not the ones this run owes, or could
-// not be read, or when the PR lookup itself did not answer, so nothing was labelled. A label is best-effort while it is being moved and NOT after: the review:* and
-// risk:* labels are the at-a-glance signal, and a run that ends without them reads, to anyone
-// scanning PRs, like a run that never happened. So the read-back is the last word, and a miss
-// is loud. The report is never posted again on this: the error says so, and its text names the
-// commands that put the labels right.
+// not be read, or when the PR lookup itself did not answer, so nothing was labelled. A label is
+// best-effort while it is being moved and NOT after: the review:* and risk:* labels are the
+// at-a-glance signal, and a run that ends without them reads, to anyone scanning PRs, like a run
+// that never happened. So the read-back is the last word, and a miss is loud. With a PR number,
+// the text says not to post again and names the commands that put the labels right; a lookup
+// that did not answer names none, and says what posts the kept report.
 var ErrLabelsUnconfirmed = errors.New("labels not confirmed on the PR")
 
 // convWord is the convergence a label is chosen by: "" is the record's unknown.
@@ -488,9 +498,9 @@ func checkLabels(p PostParams, num, report string, diag func(string, ...any)) er
 	return labelsError(num, "are not what this run owes", report, add, remove)
 }
 
-// labelCommands are the lone REST commands that add and remove labels on PR num: the exit-4
-// text and the pending file's note both print them, so Step 0c and the operator run the same
-// calls looper does.
+// labelCommands are the lone REST commands, from addCommand and removeCommand, that put PR num's
+// labels right in the exit-4 text. The pending note uses the same two, so Step 0c and the
+// operator run the calls looper does.
 func labelCommands(num string, add, remove []string) []string {
 	var cmds []string
 	for _, n := range add {
@@ -561,8 +571,9 @@ func applyLabels(p PostParams, num string, diag func(string, ...any)) {
 // It lets removeFamily skip a label the PR does not carry instead of sending a DELETE that can
 // only answer 404, and checkLabels reads it again to confirm what the moves left.
 //
-// A nil answer is said on diag, so the warnings the fallback may then raise for labels the PR
-// never carried come with the reason they were not filtered.
+// A nil answer comes with the reason as the second result: applyLabels says it on diag, so the
+// warnings the fallback may then raise for labels the PR never carried come with the reason
+// they were not filtered, and checkLabels puts it in the exit-4 text.
 func prLabels(p PostParams, num string) (map[string]bool, string) {
 	r := sh(p.Repo, "gh", "api", issueEndpoint(num, "labels?per_page=100"))
 	// Drained too: Out is read, and a descendant's bytes in it would be believed.
@@ -573,7 +584,7 @@ func prLabels(p PostParams, num string) (map[string]bool, string) {
 		return nil, "gh failed with no message"
 	}
 	if !r.Drained {
-		return nil, "gh's output was not fully read"
+		return nil, "gh's output was not fully read: " + firstLine(r.Err)
 	}
 	// A pointer, so an answer that is not a list (null, an object) reads as unknown rather
 	// than as no labels. A PR has at most 100 labels, so one page is all of them.

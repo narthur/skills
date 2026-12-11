@@ -1373,7 +1373,7 @@ func TestTheLabelsAreReadBack(t *testing.T) {
 			labelShim(t, nil, `"api repos/{owner}/{repo}/pulls"*) echo "HTTP 502" >&2; exit 1;;`)
 		}},
 		{name: "gh could not be run", branch: "feat/x", loud: true, setup: func(t *testing.T, _ string) { noGh(t) }},
-		// A detached HEAD: there is no branch to ask by, so gh is never asked.
+		// A detached HEAD: there is no branch to ask by, so gh is never asked. Worded apart below.
 		{name: "no branch to look up by", loud: true, setup: func(t *testing.T, dir string) {
 			mustGit(t, dir, "-c", "core.hooksPath=/dev/null", "-c", "user.email=t@example.com",
 				"-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
@@ -1401,7 +1401,16 @@ func TestTheLabelsAreReadBack(t *testing.T) {
 			if !errors.Is(err, ErrLabelsUnconfirmed) {
 				t.Fatalf("a lookup that did not answer was silent under -label: %v", err)
 			}
-			for _, want := range []string{"the PR lookup did not answer", "only kept, not posted", "do NOT re-run --post"} {
+			wants := []string{"the PR lookup did not answer", "only kept, not posted", "do NOT re-run --post"}
+			// Step 0c leaves a no-branch file unposted, so the fix is a re-run with -branch, which
+			// is safe because nothing was posted; telling the operator not to re-run would strand it.
+			if c.branch == "" {
+				if strings.Contains(err.Error(), "do NOT re-run") || strings.Contains(err.Error(), "Step 0c posts") {
+					t.Errorf("no branch is told to wait for Step 0c, which leaves it unposted: %v", err)
+				}
+				wants = []string{"no branch to look a PR up by", "re-run with -branch"}
+			}
+			for _, want := range wants {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("the error does not say %q: %v", want, err)
 				}
