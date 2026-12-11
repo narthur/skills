@@ -809,7 +809,7 @@ func TestPrReportPostDefersAndReportsWhereTo(t *testing.T) {
 		t.Errorf("the label-owed note does not carry the derived convergence:\n%s", b)
 	}
 	// And the risk off the plan's inputs, from the same record.
-	if !strings.Contains(string(b), "--add-label risk:medium") {
+	if !strings.Contains(string(b), "-f 'labels[]=risk:medium'") {
 		t.Errorf("the pending note does not owe the plan's risk label:\n%s", b)
 	}
 }
@@ -1002,5 +1002,28 @@ func TestLedgerCommandsAsTheSkillCallsThem(t *testing.T) {
 		if code, out, _ := doRun(t, cmd, "--selftest"); code != 2 || out != "" {
 			t.Errorf("%s --selftest: exit %d, stdout %q; want 2 and nothing", cmd, code, out)
 		}
+	}
+}
+
+// Exit 4 is the contract that keeps a report from being posted twice: the comment landed (or
+// was kept), only the labels did not read back. Exit 1 means the report could not be kept, so
+// an operator who got 1 here would post it again.
+func TestPrReportLabelMissExitsFour(t *testing.T) {
+	store := prReportStore(t, "pr1")
+	dir := fixture(t, map[string]string{"README.md": "x\n"})
+	git(t, dir, "checkout", "-q", "-b", "feat/x")
+	shim := t.TempDir()
+	// A PR is found and the comment and every label call succeed, but the read-back fails.
+	gh := "#!/bin/sh\ncase \"$*\" in\n" +
+		"  \"api repos/{owner}/{repo}/pulls\"*) echo '[{\"number\":9}]';;\n" +
+		"  *\"labels?per_page=100\") echo 'HTTP 502' >&2; exit 1;;\n" +
+		"  *) exit 0;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(shim, "gh"), []byte(gh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	code, _, errOut := doRun(t, "pr-report", "-run-id", "pr1", "-store", store, "-repo", dir, "-post", "-label")
+	if code != 4 || !strings.Contains(errOut, "do NOT re-run --post") {
+		t.Errorf("a label miss after a posted report: exit %d, stderr %q; want exit 4 and the do-not-re-post line", code, errOut)
 	}
 }

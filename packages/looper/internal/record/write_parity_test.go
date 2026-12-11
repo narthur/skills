@@ -713,7 +713,15 @@ func TestAnUnreadableFinishSaysWhy(t *testing.T) {
 	}
 	out.Reset()
 	errb.Reset()
+	// `clean` over it is refused before the row is written: every consumer reads the run as
+	// unknown, so the self-report would contradict it.
 	if c := Command([]string{"finish", "--run-id", "up", "--outcome", "clean", "--tier", "fast",
+		"--executed", `{"g":{"status":"done"}}`}, &out, &errb); c != 1 || !strings.Contains(errb.String(), "refusing to finish as 'clean'") {
+		t.Errorf("clean over an unreadable run was not refused: exit %d, stderr %q", c, errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if c := Command([]string{"finish", "--run-id", "up", "--outcome", "blocked", "--tier", "fast",
 		"--executed", `{"g":{"status":"done"}}`}, &out, &errb); c != 0 {
 		t.Fatalf("finish over an unreadable plan row: %d %s", c, errb.String())
 	}

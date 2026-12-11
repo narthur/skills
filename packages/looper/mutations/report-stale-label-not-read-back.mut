@@ -1,0 +1,8 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestTheLabelsAreReadBack'
+expect: --- FAIL: TestTheLabelsAreReadBack/a_stale_label_left_standing
+why:    a removal that failed leaves the previous run's label beside the new one, so the PR claims two convergences or two risk levels at once. The read-back confirms exactly what is owed, not only that the owed labels are present; checking adds alone passes that PR as labelled.
+--- old
+			if !wanted[l.Name] && onPR[strings.ToLower(l.Name)] {
+--- new
+			if false && !wanted[l.Name] && onPR[strings.ToLower(l.Name)] {

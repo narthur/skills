@@ -3,6 +3,6 @@ verify: go test ./internal/record/ -count=1 -run 'TestCleanBeforeTheLastFixesAre
 expect: clean after a cycle that applied fixes was not refused
 why:    a finish is final and a cycle row after it is refused, so a `clean` finish written before the last fixes were reviewed leaves that review unrecordable. On PinePeakDigital/taskratchet#1558 the record and the PR's label said halted for a review whose second cycle found nothing; the warning this replaced printed only after the row was written.
 --- old
-		if conv, cerr := storedConvergence(id); cerr == nil && conv != Converged && conv != Unknown {
+		if conv != Converged && conv != Unknown {
 --- new
-		if conv, cerr := storedConvergence(id); false && cerr == nil && conv != Converged && conv != Unknown {
+		if false && conv != Converged && conv != Unknown {

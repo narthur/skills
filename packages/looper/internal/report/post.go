@@ -321,8 +321,10 @@ type PostParams struct {
 // writes the pending file, so a transient GitHub error cannot discard the body and leave the
 // push gate refusing on advice that could not succeed.
 //
-// Returns the pending path when one was written, and an error only when the report could not
-// be preserved anywhere — which is the one outcome worth failing on.
+// Returns the pending path when one was written. A plain error means the report could not be
+// preserved anywhere, the one outcome that loses it. With Label, ErrLabelsUnconfirmed means the
+// report IS safe (posted, or kept) but the PR's labels did not read back as this run owes, so
+// the caller must fix the labels and never post the report again.
 func Post(p PostParams) (pending string, err error) {
 	diag := func(format string, a ...any) {
 		if p.Diag != nil {
@@ -337,6 +339,13 @@ func Post(p PostParams) (pending string, err error) {
 			return "", fmt.Errorf("%s, and the report could not be preserved: %w", probe.Note(), werr)
 		}
 		diag("%s — deferred to %s (Step 0c flushes it)", probe.Note(), path)
+		// No PR is the ordinary case on a fresh branch, and the pending note carries the labels.
+		// A failed lookup is not: a PR may well exist and go unlabelled, so -label says so loudly.
+		if p.Label && probe.State == GhFailed {
+			return path, fmt.Errorf("pr-report: %w: the PR lookup failed (%s), so no label was set "+
+				"or read back. The report is safe at %s, so do NOT re-run --post: Step 0c posts it "+
+				"and applies the labels its note names", ErrLabelsUnconfirmed, probe.Note(), path)
+		}
 		return path, nil
 	}
 
@@ -350,18 +359,19 @@ func Post(p PostParams) (pending string, err error) {
 		path, werr := WritePending(p.Repo, p.RunID, p.Convergence, p.Risk, p.Body)
 		if werr != nil {
 			return "", fmt.Errorf("the comment failed on PR #%s and the report could not be "+
-				"preserved: %w", probe.Number, werr)
+				"preserved: %w (its labels were not attempted)", probe.Number, werr)
 		}
 		diag("kept the report at %s for Step 0c", path)
 		// The label still goes on. The Python's `if a.label:` sits AFTER both the posted and
 		// the comment-failed branches, so it runs whenever a PR number is known, and nothing
-		// about labelling depends on the comment having landed: it is a separate `gh pr edit`
-		// against a PR this probe already found. Returning here instead dropped the
+		// about labelling depends on the comment having landed: it is a separate set of REST
+		// label calls against a PR this probe already found. Returning here instead dropped the
 		// at-a-glance signal for exactly the runs whose report is hardest to find — the ones
 		// whose comment failed.
 		if p.Label {
 			applyLabels(p, probe.Number, diag)
-			return path, checkLabels(p, probe.Number, diag)
+			return path, checkLabels(p, probe.Number, "The comment FAILED, so the report is not on "+
+				"the PR yet: it is kept at "+path+" and Step 0c posts it", diag)
 		}
 		return path, nil
 	}
@@ -380,7 +390,7 @@ func Post(p PostParams) (pending string, err error) {
 
 	if p.Label {
 		applyLabels(p, probe.Number, diag)
-		return pending, checkLabels(p, probe.Number, diag)
+		return pending, checkLabels(p, probe.Number, "The report is posted", diag)
 	}
 	return pending, nil
 }
@@ -414,41 +424,53 @@ func labelPath(name string) string {
 // commands that put the labels right.
 var ErrLabelsUnconfirmed = errors.New("labels not confirmed on the PR")
 
-// checkLabels reads PR num's labels back and answers nil when they are exactly what this run
-// owes: the review label for its convergence, its risk level (or no risk label when it has
-// none), and no other member of either family.
-func checkLabels(p PostParams, num string, diag func(string, ...any)) error {
-	var want []Label
-	conv := p.Convergence
-	if conv == "" {
-		conv = "unknown"
+// convWord is the convergence a label is chosen by: "" is the record's unknown.
+func convWord(c string) string {
+	if c == "" {
+		return "unknown"
 	}
-	if l, ok := Labels[conv]; ok {
+	return c
+}
+
+// owedLabels is what this run puts on the PR: the review label for its convergence and its
+// risk level, each only when one exists. applyLabels moves these and checkLabels confirms
+// them, so the two cannot disagree about what is owed.
+func owedLabels(p PostParams) []Label {
+	var want []Label
+	if l, ok := Labels[convWord(p.Convergence)]; ok {
 		want = append(want, l)
 	}
 	if l, ok := Risks[p.Risk]; ok {
 		want = append(want, l)
 	}
-	on := prLabels(p, num, func(string, ...any) {})
+	return want
+}
+
+// checkLabels reads PR num's labels back and answers nil when they are exactly what this run
+// owes: the review label for its convergence, its risk level (or no risk label when it has
+// none), and no other member of either family. report says where the report is, for the
+// error's text.
+func checkLabels(p PostParams, num, report string, diag func(string, ...any)) error {
+	want := owedLabels(p)
+	var why string
+	onPR := prLabels(p, num, func(f string, a ...any) { why = fmt.Sprintf(f, a...) })
 	var add, remove []string
-	if on == nil {
+	if onPR == nil {
 		for _, l := range want {
 			add = append(add, l.Name)
 		}
-		return labelsError(num, "could not be read back", add, nil)
+		return labelsError(num, "could not be read back ("+why+")", report, add, nil)
 	}
+	wanted := map[string]bool{}
 	for _, l := range want {
-		if !on[strings.ToLower(l.Name)] {
+		wanted[l.Name] = true
+		if !onPR[strings.ToLower(l.Name)] {
 			add = append(add, l.Name)
 		}
 	}
-	for _, fam := range []map[string]Label{Labels, Risks} {
-		for _, l := range fam {
-			wanted := false
-			for _, w := range want {
-				wanted = wanted || w.Name == l.Name
-			}
-			if !wanted && on[strings.ToLower(l.Name)] {
+	for _, members := range []map[string]Label{Labels, Risks} {
+		for _, l := range members {
+			if !wanted[l.Name] && onPR[strings.ToLower(l.Name)] {
 				remove = append(remove, l.Name)
 			}
 		}
@@ -457,33 +479,41 @@ func checkLabels(p PostParams, num string, diag func(string, ...any)) error {
 		diag("labels confirmed on PR #%s", num)
 		return nil
 	}
-	return labelsError(num, "are not what this run owes", add, remove)
+	return labelsError(num, "are not what this run owes", report, add, remove)
 }
 
-// labelsError says what is wrong and the lone commands that fix it, one per line, so the
-// operator runs them rather than re-running --post.
-func labelsError(num, what string, add, remove []string) error {
+// labelCommands are the lone REST commands that add and remove labels on PR num: the exit-4
+// text and the pending file's note both print them, so Step 0c and the operator run the same
+// calls looper does.
+func labelCommands(num string, add, remove []string) []string {
+	var cmds []string
+	for _, n := range add {
+		cmds = append(cmds, fmt.Sprintf("gh api -X POST '%s' -f 'labels[]=%s'", issueEndpoint(num, "labels"), n))
+	}
+	for _, n := range remove {
+		cmds = append(cmds, fmt.Sprintf("gh api -X DELETE '%s'", issueEndpoint(num, "labels/"+labelPath(n))))
+	}
+	return cmds
+}
+
+// labelsError says what is wrong, where the report is, and the lone commands that fix the
+// labels, one per line, so the operator runs them rather than re-running --post.
+func labelsError(num, what, report string, add, remove []string) error {
 	sort.Strings(add)
 	sort.Strings(remove)
 	var b strings.Builder
-	fmt.Fprintf(&b, "PR #%s's labels %s. The report itself is safe, so do "+
-		"NOT re-run --post. Run each of these as its own command, then read the labels back with "+
-		"`gh api '%s'`:", num, what, issueEndpoint(num, "labels"))
-	for _, n := range add {
-		fmt.Fprintf(&b, "\n  gh api -X POST '%s' -f 'labels[]=%s'", issueEndpoint(num, "labels"), n)
-	}
-	for _, n := range remove {
-		fmt.Fprintf(&b, "\n  gh api -X DELETE '%s'", issueEndpoint(num, "labels/"+labelPath(n)))
+	fmt.Fprintf(&b, "PR #%s's labels %s. %s, so do NOT re-run --post. Run each of these as its "+
+		"own command, then read the labels back with `gh api '%s'`:", num, what, report,
+		issueEndpoint(num, "labels?per_page=100"))
+	for _, c := range labelCommands(num, add, remove) {
+		b.WriteString("\n  " + c)
 	}
 	return fmt.Errorf("pr-report: %w: %s", ErrLabelsUnconfirmed, b.String())
 }
 
 // applyLabels moves the review label and the risk label.
 func applyLabels(p PostParams, num string, diag func(string, ...any)) {
-	conv := p.Convergence
-	if conv == "" {
-		conv = "unknown"
-	}
+	conv := convWord(p.Convergence)
 	// Read once for both families: they are disjoint, so the review label's add cannot change
 	// what the risk family's removals need to know.
 	onPR := prLabels(p, num, diag)
@@ -508,10 +538,8 @@ func applyLabels(p PostParams, num string, diag func(string, ...any)) {
 // prLabels answers the names of the labels PR num carries now, or nil when they cannot be
 // read. nil is "unknown", not "none": a PR with no labels answers an empty, non-nil map.
 //
-// It lets removeFamily skip a label the PR does not carry instead of asking gh to remove it.
-// gh resolves a removal against the REPO's labels and then sends the mutation, so whether a
-// removal of an absent label fails depends on the repo and on gh, and any such failure was
-// warned about as "two may now stand at once" with nothing standing.
+// It lets removeFamily skip a label the PR does not carry instead of sending a DELETE that can
+// only answer 404, and checkLabels reads it again to confirm what the moves left.
 //
 // A nil answer is said on diag, so the warnings the fallback may then raise for labels the PR
 // never carried come with the reason they were not filtered.
@@ -541,8 +569,8 @@ func prLabels(p PostParams, num string, diag func(string, ...any)) map[string]bo
 }
 
 // moveLabel moves one at-a-glance signal, removing the rest of its family so two cannot
-// stand at once. Every call is best-effort: a label is a convenience, and failing the publish
-// over one would mean losing a posted report to a missing `labels` scope.
+// stand at once. Every call is best-effort and never fails the publish, so a missing `labels`
+// scope cannot lose a posted report: checkLabels' read-back afterwards is what decides.
 func moveLabel(p PostParams, num string, want Label, family map[string]Label, onPR map[string]bool, diag func(string, ...any)) {
 	// Create, remove the rest of the family, then add. Every call is checked; removeFamily
 	// says why that matters for the removals.
@@ -583,10 +611,11 @@ func removeFamily(p PostParams, num string, keep Label, family map[string]Label,
 		}
 		if r := sh(p.Repo, "gh", "api", "-X", "DELETE",
 			issueEndpoint(num, "labels/"+labelPath(l.Name))); !r.Runnable || r.Code != 0 {
-			// REST answers 404 for a label that is not on the PR, whether or not the repo has
-			// it (gh prints "Label does not exist (HTTP 404)"). Only the applied label is ever
-			// created, so that is most of them on most repos: nothing is left standing.
-			if strings.Contains(r.Err, "HTTP 404") {
+			// REST answers 404 "Label does not exist" for a label that is not on the PR,
+			// whether or not the repo has it (gh prints "Label does not exist (HTTP 404)"), so
+			// nothing is left standing. A bare "Not Found (HTTP 404)" is another matter, a repo
+			// or PR the token cannot see, and is warned about like any failure.
+			if strings.Contains(r.Err, "Label does not exist") {
 				continue
 			}
 			diag("label %s not removed, %s: %s", l.Name, harm, firstLine(r.Err))
@@ -613,24 +642,25 @@ func WritePending(repo, runID, conv, risk, body string) (string, error) {
 	}
 	// The label block only runs when a PR exists, and on a fresh branch there is none — the
 	// common case, since the push gate forces loop-then-push-then-PR. Say the label is still
-	// owed so Step 0c applies it, and name the command that DOES: it used to name
-	// `looper pr-report --run-id <id> --label`, which applies nothing, since -label acts only
-	// with -post and -post would add a second comment. Step 0c posts this file as-is and
-	// labels with gh.
+	// owed so Step 0c applies it, and name the commands that DO, the same REST calls looper
+	// makes (labelCommands): `gh pr edit` is GraphQL, which some sandboxes refuse while REST
+	// works, so a GraphQL recipe here failed exactly where the deferred report was most likely.
 	//
 	// A second line does the same for the risk label: owed, or, with no risk answer, every
 	// risk label removed.
 	note := fmt.Sprintf("\n<!-- review-loop: label review:%s still owed for run %s; Step 0c "+
-		"applies it with `gh pr edit <n> --add-label review:%s` -->\n", conv, runID, conv)
-	// The risk line carries the whole move, because Step 0c's recipe is written for review:*
-	// and a bare --add-label fails on a repo that has never had the label.
+		"applies it with `%s`, then removes each other review:* label the PR carries -->\n",
+		conv, runID, labelCommands("<n>", []string{"review:" + conv}, nil)[0])
+	// The risk line carries the create too, so the label gets its colour on a repo that has
+	// never had it (a REST add would create it plain).
 	if l, ok := Risks[risk]; ok {
 		note += fmt.Sprintf("<!-- review-loop: label %s also owed for run %s; Step 0c applies it with "+
-			"`gh label create %s --color %s`, `gh pr edit <n> --add-label %s`, then `--remove-label` "+
-			"each other risk:* label -->\n", l.Name, runID, l.Name, l.Colour, l.Name)
+			"`gh label create %s --color %s`, `%s`, then removes each other risk:* label -->\n",
+			l.Name, runID, l.Name, l.Colour, labelCommands("<n>", []string{l.Name}, nil)[0])
 	} else {
 		note += fmt.Sprintf("<!-- review-loop: no risk label for run %s, the plan's inputs cannot say; "+
-			"Step 0c removes any risk:* label with `gh pr edit <n> --remove-label <each>` -->\n", runID)
+			"Step 0c removes any risk:* label with `gh api -X DELETE '%s'` for each -->\n", runID,
+			issueEndpoint("<n>", "labels/risk%3A<level>"))
 	}
 	if err := os.WriteFile(path, []byte(body+note), 0o644); err != nil {
 		return "", err

@@ -340,8 +340,9 @@ retired Python conflated them.
 With `-label` it applies `review:<convergence>` to the PR and removes the other three, so
 two cannot stand at once — the at-a-glance half of the signal, so a reader need not open
 a comment to learn whether the review finished. The convergence is derived from the same
-read as the disclosure in the body, not taken as a flag. A label failure never fails a
-publish that already succeeded, and the label is applied whenever a PR was found — including
+read as the disclosure in the body, not taken as a flag. A label failure never un-posts or
+re-posts a report that already succeeded (it ends in exit 4, below), and the label is applied
+whenever a PR was found — including
 when the comment itself failed, since nothing about the label calls depends on the comment having
 landed. The comment and every label call are REST (`gh api` on `issues/<n>/comments` and
 `issues/<n>/labels`), as the PR lookup above is: `gh pr comment`, `gh pr view` and `gh pr edit`
@@ -352,9 +353,14 @@ lookup succeed and then failed the comment and every label call after it.
 time; what counts is what the PR carries afterwards. With a PR found, `-label` reads its labels
 back and exits 4 unless they are exactly this run's `review:<convergence>` and risk level (or no
 risk label), with no other member of either family standing — or when they could not be read.
-The report is safe on exit 4 (posted, or kept), so it is never posted again; stderr names the
-lone `gh api` commands that put the labels right. Exit 1 still means only that the report could
-not be kept. Asserted by `TestTheLabelsAreReadBack`. Every local copy carries a note saying the label is still owed, the successful-post
+A failed PR lookup under `-label` exits 4 too, since a PR may exist and go unlabelled; no PR at
+all stays exit 0, and the pending note carries the labels. The report is safe on exit 4 (posted,
+or kept, and stderr says which), so it is never posted again; stderr names gh's reason for a
+failed read and the lone `gh api` commands that put the labels right, the same commands the
+pending note names for Step 0c. Those printed commands are the fallback route: there is no
+second automatic route, since the GraphQL one is the one that fails. Exit 1 still means only
+that the report could not be kept. Asserted by `TestTheLabelsAreReadBack` and
+`TestPrReportLabelMissExitsFour`. Every local copy carries a note saying the label is still owed, the successful-post
 copy included; that is what the Python wrote and Step 0c reads, and narrowing it to the
 deferred case would be a divergence rather than a fix.
 
@@ -427,7 +433,7 @@ on `.items()`. A store holding invalid UTF-8 inside a JSON string is read, the b
 `finish`, `abandon`, `check`, `show`, `pending`) — one stray byte would brick the gate; a bad
 byte outside a string makes its row unparseable, and that row is skipped as a torn line is.
 
-`finish` refuses four things `runlog.py` recorded, and writes nothing when it does:
+`finish` refuses five things `runlog.py` recorded, and writes nothing when it does:
 
 - **`--escalations` that is not a list of `{"gate": "<gate>", "reason": "<why>"}` objects** —
   an object, a string, a non-object element, or an element whose `gate` or `reason` is
@@ -440,6 +446,11 @@ byte outside a string makes its row unparseable, and that row is skipped as a to
   gate and the report for good, since a later row cannot clear a run's decode error.
 - **`--outcome clean` with `--asks` above zero.** The convergence derivation reads unresolved
   asks as halted, so the row would contradict itself; it used to be written with a warning.
+- **`--outcome clean` while the cycle rows derive halted or capped, or the record cannot be
+  read.** The last cycle left work no later cycle reviewed, and a cycle row after a finish is
+  refused, so the warning it used to get, printed after the append, came too late to act on.
+  No cycle rows at all (unknown) still only warns. Asserted by
+  `TestCleanBeforeTheLastFixesAreReviewedIsRefused` and `TestAnUnreadableFinishSaysWhy`.
 - **A second finish for the same run.** A finish is final, as it already was for `cycle` and
   `abandon`: the outcome first recorded may be on a PR and may have cleared a push. A wrong
   finish is fixed by starting a new run.

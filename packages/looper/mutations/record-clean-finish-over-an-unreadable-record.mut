@@ -1,0 +1,10 @@
+target: internal/record/write.go
+verify: go test ./internal/record/ -count=1 -run 'TestAnUnreadableFinishSaysWhy'
+expect: clean over an unreadable run was not refused
+why:    every consumer reads a record that cannot be decoded as unknown, which the push gate treats as did not converge. A `clean` finish over it is the same self-report-contradicts-derivation row the clean refusal exists to stop, and a warning after the append is too late, since a finish is final.
+--- old
+		if cerr != nil {
+			return fail("runlog: refusing to finish as 'clean' — this run's record cannot be read, "+
+--- new
+		if false && cerr != nil {
+			return fail("runlog: refusing to finish as 'clean' — this run's record cannot be read, "+
