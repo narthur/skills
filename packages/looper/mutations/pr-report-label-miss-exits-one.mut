@@ -1,0 +1,8 @@
+target: cmd/looper/main.go
+verify: go test ./cmd/looper/ -count=1 -run 'TestPrReportLabelMissExitsFour'
+expect: want exit 4 and the do-not-re-post line
+why:    exit 1 from pr-report means the report could not be kept, so an operator re-runs --post. A label miss after a posted report must exit 4, or that retry posts the report a second time.
+--- old
+	if errors.Is(err, report.ErrLabelsUnconfirmed) {
+--- new
+	if false && errors.Is(err, report.ErrLabelsUnconfirmed) {

@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -36,6 +37,17 @@ func shimGh(t *testing.T, body string) string {
 func noGh(t *testing.T) {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir())
+}
+
+// ignoringReadBack answers err, except the label read-back's miss: a shim that answers every
+// call the same way cannot show labels that moved, so the tests that pin HOW the labels move
+// set the read-back aside. The read-back has tests of its own, on the posted and the
+// comment-failed paths both (TestTheLabelsAreReadBack).
+func ignoringReadBack(err error) error {
+	if errors.Is(err, ErrLabelsUnconfirmed) {
+		return nil
+	}
+	return err
 }
 
 func calls(t *testing.T, log string) string {
@@ -229,7 +241,7 @@ func TestPostCommentsAndStillKeepsALocalCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Post: %v", err)
 	}
-	if !strings.Contains(calls(t, log), "pr comment 9 --body") {
+	if !strings.Contains(calls(t, log), "api repos/{owner}/{repo}/issues/9/comments -f body=") {
 		t.Errorf("the comment was never posted:\n%s", calls(t, log))
 	}
 	// The local copy is not belt-and-braces by accident: a post that succeeded while the
@@ -253,22 +265,22 @@ func TestPostMovesTheLabel(t *testing.T) {
 	log := shimGh(t, `case "$*" in "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';; esac`)
 	var diag strings.Builder
 	if _, err := Post(PostParams{Repo: dir, RunID: "post01", Branch: "feat/x",
-		Convergence: "capped", Body: postBody, Label: true, Diag: &diag}); err != nil {
+		Convergence: "capped", Body: postBody, Label: true, Diag: &diag}); ignoringReadBack(err) != nil {
 		t.Fatalf("Post: %v", err)
 	}
 	c := calls(t, log)
 	if !strings.Contains(c, "label create review:capped --color fbca04") {
 		t.Errorf("the label was not created:\n%s", c)
 	}
-	if !strings.Contains(c, "pr edit 9 --add-label review:capped") {
+	if !strings.Contains(c, "api -X POST repos/{owner}/{repo}/issues/9/labels -f labels[]=review:capped") {
 		t.Errorf("the label was not applied:\n%s", c)
 	}
 	for _, other := range []string{"review:converged", "review:halted", "review:unknown"} {
-		if !strings.Contains(c, "pr edit 9 --remove-label "+other) {
+		if !strings.Contains(c, "api -X DELETE repos/{owner}/{repo}/issues/9/labels/"+labelPath(other)) {
 			t.Errorf("%s was not removed, so two labels can stand at once:\n%s", other, c)
 		}
 	}
-	if strings.Contains(c, "--remove-label review:capped") {
+	if strings.Contains(c, "labels/review%3Acapped") {
 		t.Errorf("the label it just applied was also removed:\n%s", c)
 	}
 }
@@ -277,11 +289,17 @@ func TestPostMovesTheLabel(t *testing.T) {
 // to a missing `labels` scope would be the module's own rule inverted.
 func TestALabelFailureDoesNotFailThePost(t *testing.T) {
 	dir := gitRepo(t)
-	shimGh(t, `case "$*" in "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';; "pr comment"*) exit 0;; *) echo "missing scope" >&2; exit 1;; esac`)
+	log := shimGh(t, `case "$*" in "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';; "api repos/{owner}/{repo}/issues/9/comments"*) exit 0;; *) echo "missing scope" >&2; exit 1;; esac`)
 	var diag strings.Builder
-	if _, err := Post(PostParams{Repo: dir, RunID: "post01", Branch: "feat/x",
-		Convergence: "capped", Body: postBody, Label: true, Diag: &diag}); err != nil {
-		t.Fatalf("a label failure failed the post: %v", err)
+	path, err := Post(PostParams{Repo: dir, RunID: "post01", Branch: "feat/x",
+		Convergence: "capped", Body: postBody, Label: true, Diag: &diag})
+	// Not a failed post: the report landed and its local copy is kept. The miss is loud, as its
+	// own error, so the operator fixes the labels and does not post the report again.
+	if !errors.Is(err, ErrLabelsUnconfirmed) {
+		t.Fatalf("a label failure answered %v, want the labels-unconfirmed error", err)
+	}
+	if path == "" || !strings.Contains(calls(t, log), "issues/9/comments -f body=") {
+		t.Errorf("the report was not posted and kept (path %q):\n%s", path, calls(t, log))
 	}
 	if !strings.Contains(diag.String(), "label review:capped failed: missing scope") {
 		t.Errorf("stderr does not name the label failure: %q", diag.String())
@@ -327,18 +345,18 @@ func TestPostMovesTheRiskLabel(t *testing.T) {
 	log := shimGh(t, `case "$*" in "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';; esac`)
 	var diag strings.Builder
 	if _, err := Post(PostParams{Repo: dir, RunID: "post01", Branch: "feat/x",
-		Convergence: "capped", Risk: "medium", Body: postBody, Label: true, Diag: &diag}); err != nil {
+		Convergence: "capped", Risk: "medium", Body: postBody, Label: true, Diag: &diag}); ignoringReadBack(err) != nil {
 		t.Fatalf("Post: %v", err)
 	}
 	c := calls(t, log)
 	for _, want := range []string{"label create risk:medium --color fbca04",
-		"pr edit 9 --add-label risk:medium", "pr edit 9 --remove-label risk:high",
-		"pr edit 9 --remove-label risk:low", "pr edit 9 --add-label review:capped"} {
+		"api -X POST repos/{owner}/{repo}/issues/9/labels -f labels[]=risk:medium", "api -X DELETE repos/{owner}/{repo}/issues/9/labels/risk%3Ahigh",
+		"api -X DELETE repos/{owner}/{repo}/issues/9/labels/risk%3Alow", "api -X POST repos/{owner}/{repo}/issues/9/labels -f labels[]=review:capped"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("missing %q:\n%s", want, c)
 		}
 	}
-	if strings.Contains(c, "--remove-label risk:medium") {
+	if strings.Contains(c, "labels/risk%3Amedium") {
 		t.Errorf("the risk label it just applied was also removed:\n%s", c)
 	}
 }
@@ -350,15 +368,15 @@ func TestNoRiskRemovesEveryRiskLabel(t *testing.T) {
 	log := shimGh(t, `case "$*" in "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';; esac`)
 	var diag strings.Builder
 	if _, err := Post(PostParams{Repo: dir, RunID: "post01", Branch: "feat/x",
-		Convergence: "capped", Body: postBody, Label: true, Diag: &diag}); err != nil {
+		Convergence: "capped", Body: postBody, Label: true, Diag: &diag}); ignoringReadBack(err) != nil {
 		t.Fatalf("Post: %v", err)
 	}
 	c := calls(t, log)
 	for _, l := range []string{"risk:high", "risk:medium", "risk:low"} {
-		if !strings.Contains(c, "pr edit 9 --remove-label "+l) {
+		if !strings.Contains(c, "api -X DELETE repos/{owner}/{repo}/issues/9/labels/"+labelPath(l)) {
 			t.Errorf("%s was not removed with no risk answer:\n%s", l, c)
 		}
-		if strings.Contains(c, "--add-label "+l) || strings.Contains(c, "label create "+l) {
+		if strings.Contains(c, "labels[]="+l) || strings.Contains(c, "label create "+l) {
 			t.Errorf("%s was applied with no risk answer:\n%s", l, c)
 		}
 	}
@@ -366,10 +384,10 @@ func TestNoRiskRemovesEveryRiskLabel(t *testing.T) {
 		t.Errorf("stderr does not say no risk label was applied: %q", diag.String())
 	}
 	// A failed removal there leaves one stale label, not two, and says so.
-	shimGh(t, `case "$*" in "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';; *"--remove-label risk:low"*) echo "HTTP 502" >&2; exit 1;; esac`)
+	shimGh(t, `case "$*" in "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';; *"labels/risk%3Alow"*) echo "HTTP 502" >&2; exit 1;; esac`)
 	diag.Reset()
 	if _, err := Post(PostParams{Repo: dir, RunID: "post02", Branch: "feat/x",
-		Convergence: "capped", Body: postBody, Label: true, Diag: &diag}); err != nil {
+		Convergence: "capped", Body: postBody, Label: true, Diag: &diag}); ignoringReadBack(err) != nil {
 		t.Fatalf("Post: %v", err)
 	}
 	if !strings.Contains(diag.String(), "label risk:low not removed, so a stale level may still stand: HTTP 502") {
@@ -380,14 +398,14 @@ func TestNoRiskRemovesEveryRiskLabel(t *testing.T) {
 // The comment-failed path labels too, risk included, and keeps the risk line in the note.
 func TestACommentFailureStillMovesTheRiskLabel(t *testing.T) {
 	dir := gitRepo(t)
-	log := shimGh(t, `case "$*" in "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';; "pr comment"*) echo "HTTP 502" >&2; exit 1;; esac`)
+	log := shimGh(t, `case "$*" in "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';; "api repos/{owner}/{repo}/issues/9/comments"*) echo "HTTP 502" >&2; exit 1;; esac`)
 	path, err := Post(PostParams{Repo: dir, RunID: "post01", Branch: "feat/x",
 		Convergence: "capped", Risk: "high", Body: postBody, Label: true})
-	if err != nil {
+	if ignoringReadBack(err) != nil {
 		t.Fatalf("Post: %v", err)
 	}
 	c := calls(t, log)
-	for _, want := range []string{"pr edit 9 --add-label risk:high", "pr edit 9 --add-label review:capped"} {
+	for _, want := range []string{"api -X POST repos/{owner}/{repo}/issues/9/labels -f labels[]=risk:high", "api -X POST repos/{owner}/{repo}/issues/9/labels -f labels[]=review:capped"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("%q missing when the comment failed:\n%s", want, c)
 		}
@@ -412,7 +430,7 @@ func TestThePendingNoteNamesTheRiskLabel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"gh label create risk:high --color d93f0b", "--add-label risk:high"} {
+	for _, want := range []string{"gh label create risk:high --color d93f0b", "-f 'labels[]=risk:high'"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("the pending note does not carry %q:\n%s", want, b)
 		}
@@ -425,7 +443,9 @@ func TestThePendingNoteNamesTheRiskLabel(t *testing.T) {
 	if b, err = os.ReadFile(path); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "no risk label for run abc124") || strings.Contains(string(b), "--add-label risk:") {
+	// The whole command: Step 0c runs it as written, and a DELETE on bare labels/ removes them all.
+	if !strings.Contains(string(b), "no risk label for run abc124") || strings.Contains(string(b), "labels[]=risk:") ||
+		!strings.Contains(string(b), "gh api -X DELETE 'repos/{owner}/{repo}/issues/<n>/labels/risk%3A<level>'") {
 		t.Errorf("the no-risk note is wrong:\n%s", b)
 	}
 }
@@ -498,10 +518,10 @@ func TestAnUnknownConvergenceAppliesNoLabel(t *testing.T) {
 	log := shimGh(t, `case "$*" in "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';; esac`)
 	var diag strings.Builder
 	if _, err := Post(PostParams{Repo: dir, RunID: "post01", Branch: "feat/x",
-		Convergence: "mostly-fine", Body: postBody, Label: true, Diag: &diag}); err != nil {
+		Convergence: "mostly-fine", Body: postBody, Label: true, Diag: &diag}); ignoringReadBack(err) != nil {
 		t.Fatalf("Post: %v", err)
 	}
-	if strings.Contains(calls(t, log), "--add-label") {
+	if strings.Contains(calls(t, log), "-X POST") {
 		t.Errorf("a label was invented for an unknown convergence:\n%s", calls(t, log))
 	}
 	if !strings.Contains(diag.String(), `no label for convergence "mostly-fine"`) {
@@ -819,7 +839,7 @@ func TestTheBranchesNothingReached(t *testing.T) {
 		dir := gitRepo(t)
 		log := shimGh(t, `case "$*" in
   "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';;
-  "pr comment"*) (sleep 5) & exit 0;;
+  "api repos/{owner}/{repo}/issues/9/comments"*) (sleep 5) & exit 0;;
 esac`)
 		_ = exec.Command("gh", "--warm").Run()
 		var diag strings.Builder
@@ -831,7 +851,7 @@ esac`)
 			t.Errorf("a comment that landed does not read as posted, so Step 0c will post a "+
 				"second public disclosure: %q", diag.String())
 		}
-		if !strings.Contains(calls(t, log), "pr comment 9") {
+		if !strings.Contains(calls(t, log), "api repos/{owner}/{repo}/issues/9/comments") {
 			t.Fatalf("the comment was never attempted: %s", calls(t, log))
 		}
 	})
@@ -993,16 +1013,16 @@ func TestTheLabelMovesEvenWhenTheCommentFails(t *testing.T) {
 	dir := gitRepo(t)
 	log := shimGh(t, `case "$*" in
 	  "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';;
-	  "pr comment"*) echo "rate limited" >&2; exit 1;;
+	  "api repos/{owner}/{repo}/issues/9/comments"*) echo "rate limited" >&2; exit 1;;
 	  *) exit 0;;
 	esac`)
 	var diag strings.Builder
 	if _, err := Post(PostParams{Repo: dir, RunID: "post01", Branch: "feat/x",
-		Convergence: "halted", Body: postBody, Label: true, Diag: &diag}); err != nil {
+		Convergence: "halted", Body: postBody, Label: true, Diag: &diag}); ignoringReadBack(err) != nil {
 		t.Fatalf("Post: %v", err)
 	}
 	c := calls(t, log)
-	if !strings.Contains(c, "pr edit 9 --add-label review:halted") {
+	if !strings.Contains(c, "api -X POST repos/{owner}/{repo}/issues/9/labels -f labels[]=review:halted") {
 		t.Errorf("the label was dropped because the comment failed:\n%s", c)
 	}
 	if !strings.Contains(diag.String(), "comment failed") {
@@ -1017,21 +1037,25 @@ func TestAFailedLabelRemovalIsReported(t *testing.T) {
 	dir := gitRepo(t)
 	shimGh(t, `case "$*" in
 	  "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';;
-	  *"--remove-label review:converged"*) echo "HTTP 403: Resource not accessible by integration" >&2; exit 1;;
-	  *"--remove-label review:capped"*) echo "'review:capped' not found" >&2; exit 1;;
+	  *"labels/review%3Aconverged"*) echo "HTTP 403: Resource not accessible by integration" >&2; exit 1;;
+	  *"labels/review%3Acapped"*) echo "gh: Label does not exist (HTTP 404)" >&2; exit 1;;
+	  *"labels/review%3Aunknown"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;;
 	  *) exit 0;;
 	esac`)
 	var diag strings.Builder
 	if _, err := Post(PostParams{Repo: dir, RunID: "post01", Branch: "feat/x",
-		Convergence: "halted", Body: postBody, Label: true, Diag: &diag}); err != nil {
+		Convergence: "halted", Body: postBody, Label: true, Diag: &diag}); ignoringReadBack(err) != nil {
 		t.Fatalf("Post: %v", err)
 	}
-	// gh's "'<label>' not found" means the REPO has no such label (it resolves names before
-	// removing), so the PR cannot carry it and nothing is left standing; a warning would only
-	// bury the real one. Measured on the first v0.2.2 post, where every run warned about
-	// review:unknown, a label applyLabel had never needed to create there.
+	// REST's 404 "Label does not exist" means the PR does not carry the label, so nothing is
+	// left standing; a warning would only bury the real one. Measured on the first v0.2.2 post,
+	// where every run warned about a label the PR had never carried.
 	if strings.Contains(diag.String(), "review:capped") {
 		t.Errorf("a label the PR does not carry was reported as a failed removal: %q", diag.String())
+	}
+	// A bare "Not Found" 404 is a repo or PR the token cannot see, not an absent label.
+	if !strings.Contains(diag.String(), "review:unknown not removed") {
+		t.Errorf("a 404 that is not about the label was taken for an absent label: %q", diag.String())
 	}
 	if !strings.Contains(diag.String(), "review:converged not removed") {
 		t.Errorf("a failed removal was silent, so a PR can carry two convergences at once: %q",
@@ -1052,18 +1076,18 @@ func TestOnlyALabelOnThePRIsRemovedOrWarnedAbout(t *testing.T) {
 	// is on the PR, so it is the only one that may warn.
 	gh := `case "$*" in
 	  "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';;
-	  "pr view 9 --json labels") %s;;
-	  *"--remove-label"*) echo "HTTP 502" >&2; exit 1;;
+	  "api repos/{owner}/{repo}/issues/9/labels?per_page=100") %s;;
+	  *"-X DELETE"*) echo "HTTP 502" >&2; exit 1;;
 	  *) exit 0;;
 	esac`
-	log := shimGh(t, fmt.Sprintf(gh, `echo '{"labels":[{"name":"review:converged"},{"name":"bug"}]}'`))
+	log := shimGh(t, fmt.Sprintf(gh, `echo '[{"name":"review:converged"},{"name":"bug"}]'`))
 	var diag strings.Builder
 	if _, err := Post(PostParams{Repo: dir, RunID: "post01", Branch: "feat/x",
-		Convergence: "halted", Body: postBody, Label: true, Diag: &diag}); err != nil {
+		Convergence: "halted", Body: postBody, Label: true, Diag: &diag}); ignoringReadBack(err) != nil {
 		t.Fatalf("Post: %v", err)
 	}
 	c, d := calls(t, log), diag.String()
-	if !strings.Contains(c, "pr edit 9 --remove-label review:converged") {
+	if !strings.Contains(c, "api -X DELETE repos/{owner}/{repo}/issues/9/labels/review%3Aconverged") {
 		t.Errorf("the label the PR carries was not removed:\n%s", c)
 	}
 	if !strings.Contains(d, "label review:converged not removed, so two may now stand at once: HTTP 502") {
@@ -1073,26 +1097,26 @@ func TestOnlyALabelOnThePRIsRemovedOrWarnedAbout(t *testing.T) {
 		if strings.Contains(d, absent) {
 			t.Errorf("%s is not on the PR, yet it was warned about: %q", absent, d)
 		}
-		if strings.Contains(c, "--remove-label "+absent) {
+		if strings.Contains(c, "labels/"+labelPath(absent)) {
 			t.Errorf("%s is not on the PR, yet its removal was asked for:\n%s", absent, c)
 		}
 	}
 
-	// Unreadable labels: the read failing, or answering without the key, falls back to trying
+	// Unreadable labels: the read failing, or answering with something other than a list, falls back to trying
 	// every removal and warning on each failure — and says the read is why.
 	for name, view := range map[string]string{
-		"the read fails":         `echo "HTTP 502" >&2; exit 1`,
-		"the key is missing":     `echo '{}'`,
-		"the answer is not JSON": `echo 'oops'`,
+		"the read fails":           `echo "HTTP 502" >&2; exit 1`,
+		"the answer is not a list": `echo '{}'`,
+		"the answer is not JSON":   `echo 'oops'`,
 		// A well-formed answer that omits a label the PR really carries, from a descendant
 		// holding the pipe: undrained, so it must not be believed.
-		"the answer is undrained": `(echo '{"labels":[]}'; sleep 5) &`,
+		"the answer is undrained": `(echo '[]'; sleep 5) &`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			shimGh(t, fmt.Sprintf(gh, view))
 			var diag strings.Builder
 			if _, err := Post(PostParams{Repo: dir, RunID: "post02", Branch: "feat/x",
-				Convergence: "halted", Body: postBody, Label: true, Diag: &diag}); err != nil {
+				Convergence: "halted", Body: postBody, Label: true, Diag: &diag}); ignoringReadBack(err) != nil {
 				t.Fatalf("Post: %v", err)
 			}
 			for _, l := range []string{"review:converged", "review:capped", "review:unknown"} {
@@ -1100,13 +1124,13 @@ func TestOnlyALabelOnThePRIsRemovedOrWarnedAbout(t *testing.T) {
 					t.Errorf("with the labels unreadable, the failed removal of %s was silent: %q", l, diag.String())
 				}
 			}
-			// Each cause names its own diag: a read that failed or was not drained "could not be
-			// read"; an answer gh gave but that is not a labels list "did not answer as" one.
+			// Each cause names its own reason after the same diag: gh's stderr for a failed read,
+			// and the cause itself for an answer that was not drained or is not a labels list.
 			why := map[string]string{
-				"the read fails":          "the PR's labels could not be read, so every removal is tried: HTTP 502",
-				"the key is missing":      "the PR's labels did not answer as a labels list",
-				"the answer is not JSON":  "the PR's labels did not answer as a labels list",
-				"the answer is undrained": "the PR's labels could not be read, so every removal is tried",
+				"the read fails":           "the PR's labels could not be read, so every removal is tried: HTTP 502",
+				"the answer is not a list": "every removal is tried: the answer was not a labels list",
+				"the answer is not JSON":   "every removal is tried: the answer was not a labels list",
+				"the answer is undrained":  "every removal is tried: gh's output was not fully read",
 			}[name]
 			if !strings.Contains(diag.String(), why) {
 				t.Errorf("the labels read failed without saying why (want %q): %q", why, diag.String())
@@ -1116,13 +1140,13 @@ func TestOnlyALabelOnThePRIsRemovedOrWarnedAbout(t *testing.T) {
 
 	// No labels at all is an answer, not an unreadable one: nothing is removed or warned about.
 	t.Run("a PR with no labels", func(t *testing.T) {
-		log := shimGh(t, fmt.Sprintf(gh, `echo '{"labels":[]}'`))
+		log := shimGh(t, fmt.Sprintf(gh, `echo '[]'`))
 		var diag strings.Builder
 		if _, err := Post(PostParams{Repo: dir, RunID: "post03", Branch: "feat/x",
-			Convergence: "halted", Body: postBody, Label: true, Diag: &diag}); err != nil {
+			Convergence: "halted", Body: postBody, Label: true, Diag: &diag}); ignoringReadBack(err) != nil {
 			t.Fatalf("Post: %v", err)
 		}
-		if c := calls(t, log); strings.Contains(c, "--remove-label") {
+		if c := calls(t, log); strings.Contains(c, "-X DELETE") {
 			t.Errorf("a PR with no labels had a removal asked for:\n%s", c)
 		}
 		if d := diag.String(); strings.Contains(d, "not removed") || strings.Contains(d, "the PR's labels") {
@@ -1133,13 +1157,13 @@ func TestOnlyALabelOnThePRIsRemovedOrWarnedAbout(t *testing.T) {
 	// The risk family follows the PR as well: a carried risk label is removed when the plan
 	// gives no level, and a failure there still warns.
 	t.Run("a carried risk label with no risk answer", func(t *testing.T) {
-		log := shimGh(t, fmt.Sprintf(gh, `echo '{"labels":[{"name":"risk:high"}]}'`))
+		log := shimGh(t, fmt.Sprintf(gh, `echo '[{"name":"risk:high"}]'`))
 		var diag strings.Builder
 		if _, err := Post(PostParams{Repo: dir, RunID: "post04", Branch: "feat/x",
-			Convergence: "halted", Body: postBody, Label: true, Diag: &diag}); err != nil {
+			Convergence: "halted", Body: postBody, Label: true, Diag: &diag}); ignoringReadBack(err) != nil {
 			t.Fatalf("Post: %v", err)
 		}
-		if c := calls(t, log); !strings.Contains(c, "pr edit 9 --remove-label risk:high") {
+		if c := calls(t, log); !strings.Contains(c, "api -X DELETE repos/{owner}/{repo}/issues/9/labels/risk%3Ahigh") {
 			t.Errorf("the risk label the PR carries was not removed:\n%s", c)
 		}
 		if d := diag.String(); !strings.Contains(d, "label risk:high not removed, so a stale level may still stand") {
@@ -1150,18 +1174,18 @@ func TestOnlyALabelOnThePRIsRemovedOrWarnedAbout(t *testing.T) {
 	// GitHub label names are case-insensitive, so a PR carrying Risk:Low carries risk:low:
 	// skipping it would leave the stale level standing beside the new one, silently.
 	t.Run("a carried label in another case", func(t *testing.T) {
-		log := shimGh(t, fmt.Sprintf(gh, `echo '{"labels":[{"name":"Risk:Low"},{"name":"Review:Converged"}]}'`))
+		log := shimGh(t, fmt.Sprintf(gh, `echo '[{"name":"Risk:Low"},{"name":"Review:Converged"}]'`))
 		if _, err := Post(PostParams{Repo: dir, RunID: "post05", Branch: "feat/x", Convergence: "halted",
-			Risk: "medium", Body: postBody, Label: true, Diag: &strings.Builder{}}); err != nil {
+			Risk: "medium", Body: postBody, Label: true, Diag: &strings.Builder{}}); ignoringReadBack(err) != nil {
 			t.Fatalf("Post: %v", err)
 		}
 		c := calls(t, log)
 		for _, l := range []string{"risk:low", "review:converged"} {
-			if !strings.Contains(c, "pr edit 9 --remove-label "+l) {
+			if !strings.Contains(c, "api -X DELETE repos/{owner}/{repo}/issues/9/labels/"+labelPath(l)) {
 				t.Errorf("the PR carries %s in another case, yet its removal was not asked for:\n%s", l, c)
 			}
 		}
-		if strings.Contains(c, "--remove-label risk:high") {
+		if strings.Contains(c, "labels/risk%3Ahigh") {
 			t.Errorf("risk:high is not on the PR, yet its removal was asked for:\n%s", c)
 		}
 	})
@@ -1188,5 +1212,243 @@ func mustGit(t *testing.T, dir string, args ...string) {
 func TestRenderRefusesARunIDThatCouldForgeTheMarker(t *testing.T) {
 	if b, err := Render(&record.Run{}, "a-->b", "", ""); err == nil {
 		t.Errorf("rendered:\n%s", b)
+	}
+}
+
+// labelShim is a gh that keeps PR 9's labels in a file, so a read-back sees what the adds and
+// removals did. seed is what the PR carries before the post; fail is a case arm, matched first,
+// for the call a test wants to break.
+func labelShim(t *testing.T, seed []string, fail string) string {
+	t.Helper()
+	st := filepath.Join(t.TempDir(), "labels")
+	if err := os.WriteFile(st, []byte(strings.Join(append(seed, ""), "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return shimGh(t, `st=`+st+`; a="$*"
+case "$a" in
+  `+fail+`
+  "api repos/{owner}/{repo}/pulls"*) echo '[{"number":9}]';;
+  "api repos/{owner}/{repo}/issues/9/labels?per_page=100")
+    printf '['; sep=; while read -r l; do [ -n "$l" ] && printf '%s{"name":"%s"}' "$sep" "$l" && sep=,; done < "$st"; echo ']';;
+  "api -X POST repos/{owner}/{repo}/issues/9/labels -f labels"*) echo "${a#*=}" >> "$st";;
+  "api -X DELETE repos/{owner}/{repo}/issues/9/labels/"*)
+    n=$(printf '%s' "${a##*/}" | sed 's/%3A/:/')
+    if grep -qx "$n" "$st"; then grep -vx "$n" "$st" > "$st.t"; mv "$st.t" "$st"
+    else echo "gh: Label does not exist (HTTP 404)" >&2; exit 1; fi;;
+esac`)
+}
+
+// The read-back is the last word on the labels. The moves above are best-effort, one gh call
+// at a time; what a reader of the PR sees is what is on it afterwards. On
+// PinePeakDigital/taskratchet#1558 every move failed (gh's GraphQL refused), the post was
+// done by hand, and nothing said the PR had no labels until a person noticed.
+func TestTheLabelsAreReadBack(t *testing.T) {
+	post := func(diag *strings.Builder) error {
+		_, err := Post(PostParams{Repo: gitRepo(t), RunID: "rb01", Branch: "feat/x",
+			Convergence: "converged", Risk: "medium", Body: postBody, Label: true, Diag: diag})
+		return err
+	}
+	const commentFails = `"api repos/{owner}/{repo}/issues/9/comments"*) echo "HTTP 502" >&2; exit 1;;`
+
+	t.Run("moved and confirmed", func(t *testing.T) {
+		labelShim(t, []string{"review:halted", "risk:low", "bug"}, "")
+		var diag strings.Builder
+		if err := post(&diag); err != nil {
+			t.Fatalf("labels that moved were not confirmed: %v", err)
+		}
+		if !strings.Contains(diag.String(), "labels confirmed on PR #9") {
+			t.Errorf("stderr does not say the labels were confirmed: %q", diag.String())
+		}
+	})
+
+	t.Run("an add that failed", func(t *testing.T) {
+		labelShim(t, nil, `*"labels[]=risk:medium") echo "HTTP 403" >&2; exit 1;;`)
+		err := post(&strings.Builder{})
+		if !errors.Is(err, ErrLabelsUnconfirmed) {
+			t.Fatalf("a missing risk label passed the read-back: %v", err)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "-f 'labels[]=risk:medium'") || strings.Contains(msg, "labels[]=review:converged") {
+			t.Errorf("the error does not name exactly the add still owed: %s", msg)
+		}
+		if !strings.Contains(msg, "do NOT re-run --post") {
+			t.Errorf("the error does not say the report is safe: %s", msg)
+		}
+	})
+
+	t.Run("a stale label left standing", func(t *testing.T) {
+		labelShim(t, []string{"review:halted"}, `*"labels/review%3Ahalted") echo "HTTP 502" >&2; exit 1;;`)
+		err := post(&strings.Builder{})
+		if !errors.Is(err, ErrLabelsUnconfirmed) {
+			t.Fatalf("two review labels standing at once passed the read-back: %v", err)
+		}
+		if !strings.Contains(err.Error(), "-X DELETE 'repos/{owner}/{repo}/issues/9/labels/review%3Ahalted'") {
+			t.Errorf("the error does not name the removal still owed: %s", err)
+		}
+	})
+
+	t.Run("a read-back that fails", func(t *testing.T) {
+		// The read fails every time, so the moves fall back to trying every removal; the
+		// shim then answers 404 for each, and the adds land. Only the read-back cannot vouch.
+		labelShim(t, nil, `*"labels?per_page=100") echo "HTTP 502" >&2; exit 1;;`)
+		err := post(&strings.Builder{})
+		if !errors.Is(err, ErrLabelsUnconfirmed) || !strings.Contains(err.Error(), "could not be read back") {
+			t.Fatalf("labels nobody could read were taken as confirmed: %v", err)
+		}
+		// gh's own reason, so the operator can tell a lost scope from a blip.
+		if !strings.Contains(err.Error(), "HTTP 502") {
+			t.Errorf("the read-back's failure does not say why: %v", err)
+		}
+		// With the labels unknown, the repair has to remove as well as add, or running it can
+		// leave a stale review:halted beside review:converged.
+		if !strings.Contains(err.Error(), "-X DELETE 'repos/{owner}/{repo}/issues/9/labels/review%3Ahalted'") ||
+			!strings.Contains(err.Error(), "labels/risk%3Alow'") ||
+			strings.Contains(err.Error(), "labels/review%3Aconverged'") {
+			t.Errorf("the repair for an unread PR does not list every other removal: %v", err)
+		}
+		if !strings.Contains(err.Error(), "remove any other review:* or risk:* label standing too") {
+			t.Errorf("the repair for an unread PR does not say that unknown labels cannot be listed: %v", err)
+		}
+	})
+
+	// looper removes a review:* or risk:* label it does not know, as it removes a stale known
+	// one, so the read-back that flags it does not leave every later run on exit 4.
+	t.Run("an unknown review or risk label is removed", func(t *testing.T) {
+		labelShim(t, []string{"risk:critical", "review:pending", "bug"}, "")
+		var diag strings.Builder
+		if err := post(&diag); err != nil {
+			t.Fatalf("an unknown prefixed label was not removed by the moves: %v\n%s", err, diag.String())
+		}
+	})
+
+	t.Run("an unknown review or risk label", func(t *testing.T) {
+		labelShim(t, []string{"risk:critical", "review:pending", "bug"}, `*"labels/risk%3Acritical"|*"labels/review%3Apending") echo "HTTP 502" >&2; exit 1;;`)
+		err := post(&strings.Builder{})
+		if !errors.Is(err, ErrLabelsUnconfirmed) {
+			t.Fatalf("a review:* or risk:* label looper does not know passed the read-back: %v", err)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "labels/risk%3Acritical'") || !strings.Contains(msg, "labels/review%3Apending'") ||
+			strings.Contains(msg, "labels/bug'") {
+			t.Errorf("the error does not name exactly the prefixed labels to remove: %s", msg)
+		}
+	})
+
+	t.Run("an add that answers success but does not stick", func(t *testing.T) {
+		labelShim(t, nil, `*"labels[]=risk:medium") exit 0;;`)
+		if err := post(&strings.Builder{}); !errors.Is(err, ErrLabelsUnconfirmed) ||
+			!strings.Contains(err.Error(), "labels[]=risk:medium") {
+			t.Fatalf("an add that reported success but left nothing passed the read-back: %v", err)
+		}
+	})
+
+	// The #1558 path: the comment failed too. The report is only kept, and the error says so.
+	t.Run("the comment failed and an add failed", func(t *testing.T) {
+		labelShim(t, nil, commentFails+`
+  *"labels[]=risk:medium") echo "HTTP 403" >&2; exit 1;;`)
+		path, err := Post(PostParams{Repo: gitRepo(t), RunID: "rb02", Branch: "feat/x",
+			Convergence: "converged", Risk: "medium", Body: postBody, Label: true, Diag: &strings.Builder{}})
+		if !errors.Is(err, ErrLabelsUnconfirmed) || path == "" {
+			t.Fatalf("a label miss after a failed comment was not loud, or the report was not kept: %q %v", path, err)
+		}
+		if !strings.Contains(err.Error(), "The comment FAILED") || !strings.Contains(err.Error(), "labels[]=risk:medium") {
+			t.Errorf("the error does not say the report is not on the PR, or which add is owed: %s", err)
+		}
+	})
+
+	t.Run("the comment failed and the labels moved", func(t *testing.T) {
+		labelShim(t, []string{"review:halted"}, commentFails)
+		var diag strings.Builder
+		path, err := Post(PostParams{Repo: gitRepo(t), RunID: "rb03", Branch: "feat/x",
+			Convergence: "converged", Risk: "medium", Body: postBody, Label: true, Diag: &diag})
+		if err != nil || path == "" || !strings.Contains(diag.String(), "labels confirmed on PR #9") {
+			t.Fatalf("labels that moved after a failed comment were not confirmed: %q %v %q", path, err, diag.String())
+		}
+	})
+
+	t.Run("a stale risk label left standing", func(t *testing.T) {
+		labelShim(t, []string{"risk:low"}, `*"labels/risk%3Alow") echo "HTTP 502" >&2; exit 1;;`)
+		err := post(&strings.Builder{})
+		if !errors.Is(err, ErrLabelsUnconfirmed) ||
+			!strings.Contains(err.Error(), "-X DELETE 'repos/{owner}/{repo}/issues/9/labels/risk%3Alow'") {
+			t.Fatalf("two risk labels standing at once passed the read-back: %v", err)
+		}
+	})
+
+	// No risk level and no convergence: review:unknown is owed and no risk label at all.
+	t.Run("no risk level", func(t *testing.T) {
+		none := func(diag *strings.Builder) error {
+			_, err := Post(PostParams{Repo: gitRepo(t), RunID: "rb04", Branch: "feat/x",
+				Body: postBody, Label: true, Diag: diag})
+			return err
+		}
+		labelShim(t, []string{"risk:high"}, "")
+		var diag strings.Builder
+		if err := none(&diag); err != nil || !strings.Contains(diag.String(), "labels confirmed on PR #9") {
+			t.Fatalf("review:unknown with no risk label was not confirmed: %v %q", err, diag.String())
+		}
+		labelShim(t, []string{"risk:high"}, `*"labels/risk%3Ahigh") echo "HTTP 502" >&2; exit 1;;`)
+		if err := none(&strings.Builder{}); !errors.Is(err, ErrLabelsUnconfirmed) ||
+			!strings.Contains(err.Error(), "labels/risk%3Ahigh") {
+			t.Fatalf("a risk label left on a run with no risk level passed the read-back: %v", err)
+		}
+	})
+
+	// A lookup that failed may hide a PR, so -label cannot say nothing.
+	// Every lookup that leaves whether a PR exists unknown is loud under -label, since a PR may
+	// exist and go unlabelled. Only an answered "no PR" stays quiet: the ordinary fresh branch.
+	for _, c := range []struct {
+		name, branch string
+		setup        func(t *testing.T, dir string)
+		loud         bool
+	}{
+		{name: "the PR lookup failed", branch: "feat/x", loud: true, setup: func(t *testing.T, _ string) {
+			labelShim(t, nil, `"api repos/{owner}/{repo}/pulls"*) echo "HTTP 502" >&2; exit 1;;`)
+		}},
+		{name: "gh could not be run", branch: "feat/x", loud: true, setup: func(t *testing.T, _ string) { noGh(t) }},
+		// A detached HEAD: there is no branch to ask by, so gh is never asked. Worded apart below.
+		{name: "no branch to look up by", loud: true, setup: func(t *testing.T, dir string) {
+			mustGit(t, dir, "-c", "core.hooksPath=/dev/null", "-c", "user.email=t@example.com",
+				"-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
+			mustGit(t, dir, "checkout", "-q", "--detach")
+			labelShim(t, nil, "")
+		}},
+		{name: "no PR yet", branch: "feat/x", setup: func(t *testing.T, _ string) {
+			labelShim(t, nil, `"api repos/{owner}/{repo}/pulls"*) echo '[]';;`)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := gitRepo(t)
+			c.setup(t, dir)
+			path, err := Post(PostParams{Repo: dir, RunID: "rb05", Branch: c.branch,
+				Convergence: "converged", Body: postBody, Label: true, Diag: &strings.Builder{}})
+			if path == "" {
+				t.Fatalf("the report was not kept: %v", err)
+			}
+			if !c.loud {
+				if err != nil {
+					t.Fatalf("no PR yet is the ordinary case and must stay quiet: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrLabelsUnconfirmed) {
+				t.Fatalf("a lookup that did not answer was silent under -label: %v", err)
+			}
+			wants := []string{"the PR lookup did not answer", "only kept, not posted", "do NOT re-run --post"}
+			// Step 0c posts a no-branch file only if the run recorded a branch, and nothing was
+			// posted, so the fix is a re-run with -branch; telling the operator not to re-run would
+			// strand it when the run recorded none.
+			if c.branch == "" {
+				if strings.Contains(err.Error(), "do NOT re-run") {
+					t.Errorf("no branch is told not to re-run, which strands it when the run recorded no branch: %v", err)
+				}
+				wants = []string{"no branch to look a PR up by", "re-run with -branch"}
+			}
+			for _, want := range wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the error does not say %q: %v", want, err)
+				}
+			}
+		})
 	}
 }

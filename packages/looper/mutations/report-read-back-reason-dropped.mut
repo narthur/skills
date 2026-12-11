@@ -1,0 +1,8 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestTheLabelsAreReadBack'
+expect: --- FAIL: TestTheLabelsAreReadBack
+why:    exit 4 for a failed read-back is only actionable when it says why the read failed (auth, rate limit, 502). Without gh's reason the operator cannot tell a retry from a missing scope.
+--- old
+		return labelsError(num, "could not be read back ("+why+"), so each other review:* and "+
+--- new
+		return labelsError(num, "could not be read back ("+why[:0]+"), so each other review:* and "+

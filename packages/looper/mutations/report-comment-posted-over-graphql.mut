@@ -1,0 +1,8 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestPostCommentsAndStillKeepsALocalCopy'
+expect: --- FAIL:
+why:    `gh pr comment` goes through gh's GraphQL endpoint, which some sandboxes refuse while REST works. On PinePeakDigital/taskratchet#1558 the PR was found over REST and the comment then failed, so the report was posted by hand.
+--- old
+	c := sh(p.Repo, "gh", "api", issueEndpoint(probe.Number, "comments"), "-f", "body="+p.Body)
+--- new
+	c := sh(p.Repo, "gh", "pr", "comment", probe.Number, "--body", p.Body)

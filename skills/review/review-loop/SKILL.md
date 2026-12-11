@@ -121,10 +121,10 @@ The push-gate forces the order `loop → push → create PR` for a fresh branch,
 
 The pending files live in the run dirs, which every repo, branch and linked worktree shares; one left at the old place, `<git-common-dir>/info/review-loop-pending-report.<run_id>.md`, is moved into its run dir by `record pending`. `pending --all` prints every one of this repo's, one per line as `<path>\t<branch>`, where the branch is the one its run was planned on, whatever is checked out (a detached HEAD included). **Flush each against its own branch's PR, never against this one:** posting another branch's file here would put that branch's report and convergence label on the wrong PR. (Plain `record pending` lists only this branch's files; it is what left a report deferred on a branch you then left unflushed for good, which is why this step no longer uses it.) A file with no run record, or whose run recorded no branch or a detached `HEAD`, is named on stderr and stays in place: list it in the report rather than guess its branch.
 
-For each listed branch, ask GitHub for its newest PR in any state, as a **lone** command (a `gh` that is chained, piped or captured runs inside the sandbox, where its TLS fails):
+For each listed branch, ask GitHub for its newest PR in any state, as a **lone** command (a `gh` that is chained, piped or captured runs inside the sandbox, where its TLS fails). It is REST, the route `looper` itself uses, because `gh pr list` is GraphQL and some sandboxes refuse GraphQL while REST works; write the colon as `%3A` and URL-escape a `#`, `&` or `+` in the branch name:
 
 ```bash
-gh pr list --head <branch> --state all --json number,state -q '.[0].number'
+gh api 'repos/{owner}/{repo}/pulls?state=all&head={owner}%3A<branch>' --jq '.[0].number'
 ```
 
 A branch name can be reused, so confirm that PR is this run's before using it. Its head (a lone `gh api 'repos/{owner}/{repo}/pulls/<n>' --jq .head.sha`) must be the run's head or a descendant of it. The run's head is `head_at_finish` from `~/.local/bin/looper record show --run-id <id> | jq -r '.head_at_finish // .head'` (`head`, the planned head, when no finish row carries one). Test descent with `git merge-base --is-ancestor <run head> <PR head>` after a `git fetch`: exit 0 means it is this run's PR, exit 1 means it is not (treat the branch as having no PR for this file), and any other exit, or an empty run head, means it could not be checked: leave the file and list it in the report.
@@ -668,6 +668,15 @@ honesty rule, and the full "when NOT to auto-push" spec.
      --findings '{"auto_fix":N,"asked":N,"recommended_applied":N,"recommended_skipped":N,"skipped":N}' --asks <questions still owed to the user>
    ```
 
+   **Close it only once the loop has exited**: after the last cycle's `record cycle` row, which
+   on a clean exit is the zero-fix row of the cycle that reviewed the previous cycle's fixes. A
+   cycle that applied fixes is never the last one on a clean exit: its fixes get their own review
+   cycle first (Step 4, step b). `record finish` refuses `--outcome clean` while the cycle rows
+   derive halted or capped, or the record cannot be read (a run with no cycle rows at all only
+   gets a warning), and a finish is final, so a finish written early leaves that
+   review unrecordable: on PinePeakDigital/taskratchet#1558 the second cycle found nothing, and
+   the record and the PR's label still said `halted`.
+
    **Pick the outcome by what stopped the run, broken tree first.** A Step 9 failure is
    `test-failure`, and a tree you know is broken is `blocked`, even with asks still open: pass the
    open count as `--asks` anyway, and never let `asks-open` stand in for a broken tree, since
@@ -681,7 +690,7 @@ honesty rule, and the full "when NOT to auto-push" spec.
    **A finish is final.** `looper record finish` refuses, writes nothing and exits 1 on any of: an
    `--escalations` that is not a list of `{"gate":"…","reason":"…"}` objects with both strings
    non-blank (a non-empty object such as `{"security":"why"}` is refused; with nothing to escalate, pass `[]` or leave the flag out); `--outcome clean` with `--asks`
-   above zero (unresolved asks are a halted run, not a clean one: pick the outcome as above); `--outcome asks-open` with no `--asks` above zero;
+   above zero (unresolved asks are a halted run, not a clean one: pick the outcome as above); `--outcome clean` while the cycle rows derive halted or capped, or the record cannot be read (record the cycle that reviewed the last fixes first, or, when capped, `cycle-limit`); `--outcome asks-open` with no `--asks` above zero;
    a second finish for the same run id (a wrong finish is fixed by starting a new run, never by
    finishing again); and a row its own readers could not decode, which it checks before appending,
    so a refused finish leaves the run open rather than poisoned. Show its stderr and fix the input.
@@ -763,7 +772,58 @@ honesty rule, and the full "when NOT to auto-push" spec.
    (or removes any `risk:*` label when they give no level), and writes the pending-report file by itself when there is no PR — or
    when the post *fails*, so a transient GitHub error cannot destroy the report. It keeps that
    local copy after a *successful* post too, and labels the PR whenever one exists, even if the
-   comment failed.
+   comment failed. Every call it makes to GitHub is REST (`gh api`), never `gh pr comment`,
+   `gh pr edit` or `gh pr view`, which are GraphQL: some sandboxes refuse GraphQL while REST works.
+
+   With a PR, it then reads the labels back. **Exit 4 means the report is safe but the PR's labels
+   are not this run's, or could not be read, or the PR lookup did not answer: do not run `--post`
+   again, unless stderr says there was no branch to look a PR up by (below).** Exit 1 is the only answer that means the report itself could not be kept.
+
+   - When stderr says the PR lookup did not answer, the report was only kept, not posted, and no
+     PR number is known, so there are no label commands to run. Say in the final report that the
+     report and its labels wait for the next Step 0c.
+   - When stderr says there was no branch to look a PR up by, nothing was posted, so re-run
+     `pr-report` with `-branch` and the run's recorded branch (`~/.local/bin/looper record show
+     --run-id <run_id> | jq -r .branch`). A recorded `HEAD` or empty branch leaves none to pass:
+     name the kept file in the final report instead.
+   - Otherwise a PR was found. When stderr says the comment FAILED, the report is not on the PR
+     yet, so say that in the final report (the next Step 0c posts it). Stderr gives gh's reason
+     for a failed read and lists the lone `gh api` commands that put the labels right; those are
+     the fallback route, since the GraphQL route is the one that fails. Run them, then confirm as
+     below.
+
+   **Then confirm the labels, as a step of its own — on every terminal exit with a PR, after a
+   Step 0c flush, and whenever a report reached a PR any other way, such as by hand.** The
+   labels are the at-a-glance half of the report, and they were missed on
+   PinePeakDigital/taskratchet#1558: `pr-report --post` failed on GraphQL, the report was posted
+   by hand, and that comment carried no labels. Read them as a lone command:
+
+   ```bash
+   gh api 'repos/{owner}/{repo}/issues/<n>/labels?per_page=100' --jq '.[].name'
+   ```
+
+   It must list exactly one `review:*` label, `review:<convergence>` (`looper record convergence
+   --run-id <run_id>` prints the word, and exits 1 when the run is not converged while still
+   printing it; an exit with nothing on stdout means the word could not be read, so say so
+   rather than guess the label), and the `risk:*` level `pr-report` owed: the one its pending note names
+   (`label risk:<level> also owed`, or `no risk label`), which comes from Step 0b's answers. For
+   a plan written by `looper plan` that is `high` when `--attacker-reachable` was yes, else
+   `medium` when `--logic` or `--runtime-change` was yes, else `low`. For each one
+   missing, and each other `review:*` or `risk:*` label standing, run a lone REST call, writing the
+   colon as `%3A` in a removal's path:
+
+   ```bash
+   gh api -X POST 'repos/{owner}/{repo}/issues/<n>/labels' -f 'labels[]=review:<convergence>'
+   ```
+
+   ```bash
+   gh api -X DELETE 'repos/{owner}/{repo}/issues/<n>/labels/review%3A<other>'
+   ```
+
+   Then read them again. If they still are not right, say so in the final report, naming the
+   labels that are missing or extra, rather than reporting the PR labelled. A label miss does
+   not hold up steps 2 and 3: carry on with `push-check` and `record-reviewed.sh`, since the push
+   gate reads the report, not the labels.
 
    **This is not optional, and not on your honour.** Step 2 refuses the push until this run's
    report is actually present — in a PR comment or in the pending file, matched by the

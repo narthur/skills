@@ -1147,6 +1147,34 @@ func cmdFinish(s *sub, out, errOut io.Writer) error {
 			"--asks with the number of questions still owed to the user, or record the outcome " +
 			"the run did end with.")
 	}
+	// `clean` over cycle rows that derive anything but converged is refused here, before the
+	// row is written. It was a warning printed AFTER the append, which is too late to act on: a
+	// finish is final and a cycle row after one is refused, so the review of the last fixes
+	// could no longer be recorded. On PinePeakDigital/taskratchet#1558 (2026-12-11) the finish
+	// went in after cycle 1 applied three fixes, cycle 2 then found nothing, and the record and
+	// the PR said halted for a review that had converged. No cycle rows at all (unknown) still
+	// only warns below, since that run has no derivation to contradict. A record that cannot be
+	// read is refused too: every consumer reads it as unknown, so `clean` would contradict it.
+	if *s.strs["outcome"] == "clean" {
+		conv, cerr := storedConvergence(id)
+		if cerr != nil {
+			return fail("runlog: refusing to finish as 'clean' — this run's record cannot be read, "+
+				"so its convergence is unknown and the push gate will read it that way: %v. Record "+
+				"the outcome the run did end with.", cerr)
+		}
+		if conv == Capped {
+			return fail("runlog: refusing to finish as 'clean' — the cycle rows derive 'capped': " +
+				"the agent cap was reached with work no later cycle reviewed. Record " +
+				"--outcome cycle-limit.")
+		}
+		if conv != Converged && conv != Unknown {
+			return fail("runlog: refusing to finish as 'clean' — the cycle rows derive %s, so "+
+				"the last cycle left work no later cycle reviewed (fixes applied, asks, analysis "+
+				"changes, or a row with no applied count). Run the next cycle over that work and "+
+				"record its row first: a cycle row after the finish is refused. If the run really "+
+				"stopped there, record the outcome it did end with.", pyRepr(conv))
+		}
+	}
 	planned := plannedGates(plan)
 	var unexplained []string
 	for _, g := range executed.keys {
@@ -1199,7 +1227,8 @@ func cmdFinish(s *sub, out, errOut io.Writer) error {
 	if err := appendChecked(rec, reasonsIn(nil, executed, asList(escalations), rec), readableFinish(id)); err != nil {
 		return err
 	}
-	// Said at finish, where it can still be fixed, rather than at the push gate.
+	// Said at finish rather than at the push gate. The row is written by now and a finish is
+	// final, so these disclose what the push gate will read; they cannot be fixed in this run.
 	conv, cerr := storedConvergence(id)
 	hasCycles := false
 	if cy, ok := store.get(id)["cycles"].([]any); ok && len(cy) > 0 {
@@ -1213,11 +1242,9 @@ func cmdFinish(s *sub, out, errOut io.Writer) error {
 		fmt.Fprintln(errOut, "runlog: WARNING — no cycle rows for this run, so convergence is "+
 			"unknown, which every consumer reads as 'did not converge'. Record each cycle with "+
 			"`looper record cycle`.")
-	case outcome == "clean" && conv != Converged:
-		fmt.Fprintf(errOut, "runlog: WARNING — outcome 'clean' but the cycle rows derive %s. "+
-			"The derivation is what the PR and the push gate read; `clean` here is a self-report "+
-			"that contradicts it. Record the missing cycle or fix the outcome.\n", pyRepr(conv))
 	}
+	// No "clean but not converged" case: the refusal before the append rules it out, since the
+	// finish row changes the derivation only through its asks, which clean refuses.
 	fmt.Fprintf(out, "runlog: finished %s (%s; convergence: %s)\n", id, outcome, conv)
 	return nil
 }

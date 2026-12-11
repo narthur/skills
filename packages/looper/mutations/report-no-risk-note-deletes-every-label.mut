@@ -1,0 +1,8 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestThePendingNoteNamesTheRiskLabel'
+expect: --- FAIL: TestThePendingNoteNamesTheRiskLabel
+why:    Step 0c runs the no-risk note's command as written, and a DELETE on the bare labels endpoint removes every label on the PR, not one stale risk level.
+--- old
+			removeCommand("<n>", "risk%3A<level>"))
+--- new
+			removeCommand("<n>", ""))

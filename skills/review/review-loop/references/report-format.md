@@ -127,7 +127,8 @@ no PR there was nothing to label, so on a fresh branch — the common case, sinc
 loop-then-push-then-PR — the deferring run never applied it. Post the file **as it is**, because it
 carries the narrative and a re-render would not (`looper pr-report` re-renders the record but reads
 the narrative only from `--findings-file` or the run dir's `narrative.md`, which a later session cannot vouch for). Then apply the label by hand,
-as the note says: from looper v0.2.4 it names `gh pr edit <n> --add-label review:<convergence>`.
+as the note says. Notes from looper v0.2.4 name `gh pr edit <n> --add-label review:<convergence>`,
+which is GraphQL; newer ones name the REST call below. Use the REST calls whatever the note says.
 Notes written by looper v0.2.3 or earlier suggest `looper pr-report --run-id <id> --label` instead,
 which does not do this: `--label` takes effect only with `--post`, and `--post` would add a second
 comment. Read only the label from those.
@@ -159,26 +160,38 @@ or its description was not reconciled.
    ```
 
    Repeat `--attach` per file, up to 50. On GHES, or if the upload is rejected, follow the fallback
-   in `references/evidence-gate.md` 13c. Then label it with the convergence the note names (`label review:<convergence> still owed`).
+   in `references/evidence-gate.md` 13c. `gh pr comment` is GraphQL: where it is refused while
+   REST works, post the body over REST instead (`-F` reads the file; the attachments then take
+   13c's fallback). When the file references evidence, upload those files with 13c's fallback
+   first and replace each absolute path in the file with its returned URL, since only `--attach`
+   rewrites them, and a comment posted with local paths shows broken images:
+
+   ```bash
+   gh api 'repos/{owner}/{repo}/issues/<n>/comments' -F 'body=@<run dir>/pending-report.md'
+   ```
+
+   Then label it with the convergence the note names (`label review:<convergence> still owed`).
    Notes written by the retired Python name `pr-report.py` in their suggested command; read only
-   the label from them. Create the label first, since `gh pr edit` will not add one the repo does
-   not have, and remove the other three so two cannot stand at once:
+   the label from them. Create the label first, so it gets its colour (a REST add would create it
+   plain), and remove the other three so two cannot stand at once. The add and the removal are
+   REST, the calls `looper` itself makes, because `gh pr edit` is GraphQL; write the colon as
+   `%3A` in a removal's path:
 
    ```bash
    gh label create review:<convergence> --color <colour>
    ```
 
    ```bash
-   gh pr edit <n> --add-label review:<convergence>
+   gh api -X POST 'repos/{owner}/{repo}/issues/<n>/labels' -f 'labels[]=review:<convergence>'
    ```
 
    ```bash
-   gh pr edit <n> --remove-label review:<other>
+   gh api -X DELETE 'repos/{owner}/{repo}/issues/<n>/labels/review%3A<other>'
    ```
 
    The create fails harmlessly when the label already exists. Run the removal once for each of
    `converged`, `capped`, `halted`, `unknown` that is not this convergence, each as its own command,
-   and read a failure there as harmless only when its error says the label does not exist.
+   and read a failure there as harmless only when its error says `Label does not exist`.
 
    Colours match what `looper pr-report` uses: converged `0e8a16`, capped `fbca04`, halted
    `d93f0b`, unknown `b60205`.
@@ -194,11 +207,11 @@ or its description was not reconciled.
    ```
 
    ```bash
-   gh pr edit <n> --add-label risk:<level>
+   gh api -X POST 'repos/{owner}/{repo}/issues/<n>/labels' -f 'labels[]=risk:<level>'
    ```
 
    ```bash
-   gh pr edit <n> --remove-label risk:<other>
+   gh api -X DELETE 'repos/{owner}/{repo}/issues/<n>/labels/risk%3A<other>'
    ```
 
    The removal runs once for each of `high`, `medium`, `low` that is not this level, each as its
@@ -206,6 +219,9 @@ or its description was not reconciled.
    the removal runs, once for each of the three.
 
    Colours: high `d93f0b`, medium `fbca04`, low `0e8a16`.
+
+   Then confirm the labels as SKILL.md Step 14 says: both families, or only `review:*` for a note
+   with no risk line.
 2. This branch's file only: reconcile the PR description (Step 14), which the no-PR exit couldn't
    do. Do **not** re-run the evidence or measurement gate: both ran before the push, and step 1
    posted what they produced. Run one now only if it **never ran** for that run, which is the case

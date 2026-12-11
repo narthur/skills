@@ -1,0 +1,8 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestAFailedLabelRemovalIsReported'
+expect: a 404 that is not about the label was taken for an absent label
+why:    only "Label does not exist" means the PR does not carry the label. A bare "Not Found (HTTP 404)" is a repo or PR the token cannot see, so silencing every 404 hides a removal that really failed and can leave two convergences standing with nothing said, the failure removeFamily's warning exists for.
+--- old
+			if strings.Contains(r.Err, "Label does not exist") {
+--- new
+			if strings.Contains(r.Err, "HTTP 404") {
