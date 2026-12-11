@@ -1085,3 +1085,42 @@ func TestAsksOpenNeedsAsks(t *testing.T) {
 		t.Errorf("asks-open run derived %q (err %v), want %q", conv, err, Halted)
 	}
 }
+
+// `clean` over cycle rows that derive anything but converged is refused before it is written,
+// because a finish is final and the next cycle's row is refused after it. The incident: on
+// PinePeakDigital/taskratchet#1558 the finish went in after cycle 1 applied three fixes, cycle
+// 2 found nothing, and the record and the PR's label said halted for a review that converged.
+func TestCleanBeforeTheLastFixesAreReviewedIsRefused(t *testing.T) {
+	repo, _ := scenarioRepo(t, wscenario{})
+	t.Chdir(repo)
+	setEnv(t, nil)
+	store := filepath.Join(t.TempDir(), "runs.jsonl")
+	t.Setenv("REVIEW_LOOP_RUNS", store)
+	var out, errb bytes.Buffer
+	run := func(args ...string) int {
+		errb.Reset()
+		return Command(args, &out, &errb)
+	}
+	if c := run("plan", "--tier", "fast", "--model", "m", "--run-id", "cf"); c != 0 {
+		t.Fatalf("plan: %d %s", c, errb.String())
+	}
+	if c := run("cycle", "--run-id", "cf", "--n", "1", "--applied", "3", "--agents", "4"); c != 0 {
+		t.Fatalf("cycle 1: %d %s", c, errb.String())
+	}
+	before, _ := os.ReadFile(store)
+	if c := run("finish", "--run-id", "cf", "--outcome", "clean", "--tier", "fast"); c != 1 ||
+		!strings.Contains(errb.String(), "refusing to finish as 'clean' — the cycle rows derive 'halted'") {
+		t.Errorf("clean after a cycle that applied fixes was not refused: exit %d, stderr %q", c, errb.String())
+	}
+	if after, _ := os.ReadFile(store); !bytes.Equal(before, after) {
+		t.Errorf("a refused finish wrote to the store:\n%s", after)
+	}
+	// The run is still open, so the review of those fixes can be recorded, and then clean is
+	// what it is.
+	if c := run("cycle", "--run-id", "cf", "--n", "2", "--applied", "0", "--agents", "1"); c != 0 {
+		t.Fatalf("cycle 2 after the refused finish: %d %s", c, errb.String())
+	}
+	if c := run("finish", "--run-id", "cf", "--outcome", "clean", "--tier", "fast"); c != 0 {
+		t.Errorf("clean after a zero-fix cycle was refused: exit %d, stderr %q", c, errb.String())
+	}
+}

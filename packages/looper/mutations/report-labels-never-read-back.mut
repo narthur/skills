@@ -1,0 +1,11 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestTheLabelsAreReadBack'
+expect: --- FAIL: TestTheLabelsAreReadBack/an_add_that_failed
+why:    the moves are best-effort one gh call at a time, so only the read-back says what a reader of the PR sees. On PinePeakDigital/taskratchet#1558 every move failed, the report was posted by hand, and the PR carried no review or risk label until a person noticed; a post that answers success without reading the labels back cannot catch that.
+--- old
+	on := prLabels(p, num, func(string, ...any) {})
+	var add, remove []string
+--- new
+	return nil
+	on := prLabels(p, num, func(string, ...any) {})
+	var add, remove []string

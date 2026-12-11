@@ -1147,6 +1147,22 @@ func cmdFinish(s *sub, out, errOut io.Writer) error {
 			"--asks with the number of questions still owed to the user, or record the outcome " +
 			"the run did end with.")
 	}
+	// `clean` over cycle rows that derive anything but converged is refused here, before the
+	// row is written. It was a warning printed AFTER the append, which is too late to act on: a
+	// finish is final and a cycle row after one is refused, so the review of the last fixes
+	// could no longer be recorded. On PinePeakDigital/taskratchet#1558 (2026-12-11) the finish
+	// went in after cycle 1 applied three fixes, cycle 2 then found nothing, and the record and
+	// the PR said halted for a review that had converged. No cycle rows at all (unknown) still
+	// only warns below, since that run has no derivation to contradict.
+	if *s.strs["outcome"] == "clean" {
+		if conv, cerr := storedConvergence(id); cerr == nil && conv != Converged && conv != Unknown {
+			return fail("runlog: refusing to finish as 'clean' — the cycle rows derive %s, so "+
+				"the last cycle left work no later cycle reviewed (fixes applied, asks, or "+
+				"analysis changes). Run the next cycle over that work and record its row first: "+
+				"a cycle row after the finish is refused. If the run really stopped there, "+
+				"record the outcome it did end with.", pyRepr(conv))
+		}
+	}
 	planned := plannedGates(plan)
 	var unexplained []string
 	for _, g := range executed.keys {

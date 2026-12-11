@@ -59,7 +59,10 @@ pr-report renders the Step 14 disclosure from the record. Without -post it write
 body to stdout. With -post it comments on this branch's PR, and otherwise keeps the
 body in the run dir for Step 0c to flush. Without -findings-file the narrative is the run
 dir's narrative.md when there is one — stderr says which, and names the cause when
-gh could not answer rather than asserting there is no PR.
+gh could not answer rather than asserting there is no PR. With -label it then reads the
+PR's labels back and exits 4 when they are not this run's review:* and risk:* labels, or
+could not be read: the report is safe either way, so do not post again; stderr names the
+commands that fix the labels.
 
 stats reads the run record: the cadence report, or with --alarm the repeat-offender
 gates plan.py prints at Step 0 (silent when there are none). See README.md.
@@ -154,6 +157,10 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	}
 	if errors.Is(err, errPushRefused) {
 		return exitPushRefused
+	}
+	if errors.Is(err, report.ErrLabelsUnconfirmed) {
+		fmt.Fprintln(errOut, err)
+		return exitLabelsUnconfirmed
 	}
 	if err != nil {
 		fmt.Fprintln(errOut, err)
@@ -341,6 +348,11 @@ func runDocs(args []string, out io.Writer) error {
 	fmt.Fprintf(out, "every flag the docs under %s name exists\n", dir)
 	return nil
 }
+
+// exitLabelsUnconfirmed is pr-report's exit status when the report is safe but the PR's
+// labels, read back, are not the run's. Distinct from 1, which means the report itself could
+// not be preserved: an operator who read 1 here would post the report a second time.
+const exitLabelsUnconfirmed = 4
 
 // errPushRefused is push-check's refusal: the JSON answer is already on stdout, and run maps
 // this to exitPushRefused without printing anything, so stderr carries no error for it.

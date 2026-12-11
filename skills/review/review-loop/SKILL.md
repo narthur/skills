@@ -668,6 +668,14 @@ honesty rule, and the full "when NOT to auto-push" spec.
      --findings '{"auto_fix":N,"asked":N,"recommended_applied":N,"recommended_skipped":N,"skipped":N}' --asks <questions still owed to the user>
    ```
 
+   **Close it only once the loop has exited**: after the last cycle's `record cycle` row, which
+   on a clean exit is the zero-fix row of the cycle that reviewed the previous cycle's fixes. A
+   cycle that applied fixes is never the last one on a clean exit: its fixes get their own review
+   cycle first (Step 4, step b). `record finish` refuses `--outcome clean` while the cycle rows
+   derive anything but converged, and a finish is final, so a finish written early leaves that
+   review unrecordable: on PinePeakDigital/taskratchet#1558 the second cycle found nothing, and
+   the record and the PR's label still said `halted`.
+
    **Pick the outcome by what stopped the run, broken tree first.** A Step 9 failure is
    `test-failure`, and a tree you know is broken is `blocked`, even with asks still open: pass the
    open count as `--asks` anyway, and never let `asks-open` stand in for a broken tree, since
@@ -763,7 +771,41 @@ honesty rule, and the full "when NOT to auto-push" spec.
    (or removes any `risk:*` label when they give no level), and writes the pending-report file by itself when there is no PR — or
    when the post *fails*, so a transient GitHub error cannot destroy the report. It keeps that
    local copy after a *successful* post too, and labels the PR whenever one exists, even if the
-   comment failed.
+   comment failed. Every call it makes to GitHub is REST (`gh api`), never `gh pr comment`,
+   `gh pr edit` or `gh pr view`, which are GraphQL: some sandboxes refuse GraphQL while REST works.
+
+   With a PR, it then reads the labels back. **Exit 4 means the report is safe but the PR's labels
+   are not this run's, or could not be read: do not run `--post` again.** Its stderr lists the
+   lone `gh api` commands that put them right; run those, then confirm as below. Exit 1 is the
+   only answer that means the report itself could not be kept.
+
+   **Then confirm the labels, as a step of its own — on every terminal exit with a PR, after a
+   Step 0c flush, and whenever a report reached a PR any other way, such as by hand.** The
+   labels are the at-a-glance half of the report, and they were missed on
+   PinePeakDigital/taskratchet#1558: `pr-report --post` failed on GraphQL, the report was posted
+   by hand, and that comment carried no labels. Read them as a lone command:
+
+   ```bash
+   gh api 'repos/{owner}/{repo}/issues/<n>/labels' --jq '.[].name'
+   ```
+
+   It must list exactly one `review:*` label, `review:<convergence>` (`looper record convergence
+   --run-id <run_id>` prints the word), and the `risk:*` level Step 0b's answers give: `high` when
+   `--attacker-reachable` was yes, else `medium` when `--logic` or `--runtime-change` was yes,
+   else `low` (none at all for a plan that lacks those answers). For each one
+   missing, and each other `review:*` or `risk:*` label standing, run a lone REST call, writing the
+   colon as `%3A` in a removal's path:
+
+   ```bash
+   gh api -X POST 'repos/{owner}/{repo}/issues/<n>/labels' -f 'labels[]=review:<convergence>'
+   ```
+
+   ```bash
+   gh api -X DELETE 'repos/{owner}/{repo}/issues/<n>/labels/review%3A<other>'
+   ```
+
+   Then read them again. If they still are not right, the run is not done: say so in the final
+   report, naming the labels that are missing or extra, rather than reporting the PR labelled.
 
    **This is not optional, and not on your honour.** Step 2 refuses the push until this run's
    report is actually present — in a PR comment or in the pending file, matched by the

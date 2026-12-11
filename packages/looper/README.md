@@ -342,8 +342,19 @@ two cannot stand at once — the at-a-glance half of the signal, so a reader nee
 a comment to learn whether the review finished. The convergence is derived from the same
 read as the disclosure in the body, not taken as a flag. A label failure never fails a
 publish that already succeeded, and the label is applied whenever a PR was found — including
-when the comment itself failed, since nothing about `gh pr edit` depends on the comment having
-landed. Every local copy carries a note saying the label is still owed, the successful-post
+when the comment itself failed, since nothing about the label calls depends on the comment having
+landed. The comment and every label call are REST (`gh api` on `issues/<n>/comments` and
+`issues/<n>/labels`), as the PR lookup above is: `gh pr comment`, `gh pr view` and `gh pr edit`
+are GraphQL, and on PinePeakDigital/taskratchet#1558 a sandbox that refused GraphQL let the
+lookup succeed and then failed the comment and every label call after it.
+
+**The labels are read back, and a miss is exit 4.** Moving them is best-effort, one call at a
+time; what counts is what the PR carries afterwards. With a PR found, `-label` reads its labels
+back and exits 4 unless they are exactly this run's `review:<convergence>` and risk level (or no
+risk label), with no other member of either family standing — or when they could not be read.
+The report is safe on exit 4 (posted, or kept), so it is never posted again; stderr names the
+lone `gh api` commands that put the labels right. Exit 1 still means only that the report could
+not be kept. Asserted by `TestTheLabelsAreReadBack`. Every local copy carries a note saying the label is still owed, the successful-post
 copy included; that is what the Python wrote and Step 0c reads, and narrowing it to the
 deferred case would be a divergence rather than a fix.
 

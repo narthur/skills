@@ -3,10 +3,10 @@ verify: go test ./internal/report/ -count=1 -run 'TestOnlyALabelOnThePRIsRemoved
 expect: --- FAIL: TestOnlyALabelOnThePRIsRemovedOrWarnedAbout/the_answer_is_undrained
 why:    a labels answer from a descendant holding gh's pipe is believed, so a label the PR really carries can be skipped and left standing beside the new one
 --- old
-	r := sh(p.Repo, "gh", "pr", "view", num, "--json", "labels")
+	r := sh(p.Repo, "gh", "api", issueEndpoint(num, "labels?per_page=100"))
 	// Drained too: Out is read, and a descendant's bytes in it would be believed.
 	if !r.Runnable || r.Code != 0 || !r.Drained {
 --- new
-	r := sh(p.Repo, "gh", "pr", "view", num, "--json", "labels")
+	r := sh(p.Repo, "gh", "api", issueEndpoint(num, "labels?per_page=100"))
 	// Drained too: Out is read, and a descendant's bytes in it would be believed.
 	if !r.Runnable || r.Code != 0 {

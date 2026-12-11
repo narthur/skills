@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -338,7 +340,8 @@ func Post(p PostParams) (pending string, err error) {
 		return path, nil
 	}
 
-	c := sh(p.Repo, "gh", "pr", "comment", probe.Number, "--body", p.Body)
+	// REST, not `gh pr comment`, which goes through gh's GraphQL endpoint: see issueEndpoint.
+	c := sh(p.Repo, "gh", "api", issueEndpoint(probe.Number, "comments"), "-f", "body="+p.Body)
 	if !c.Runnable || c.Code != 0 {
 		// A transient GitHub error — 502, a rate limit, expired auth, the keychain TLS
 		// failure this repo has already hit while `git push` worked — used to discard the
@@ -358,6 +361,7 @@ func Post(p PostParams) (pending string, err error) {
 		// whose comment failed.
 		if p.Label {
 			applyLabels(p, probe.Number, diag)
+			return path, checkLabels(p, probe.Number, diag)
 		}
 		return path, nil
 	}
@@ -376,8 +380,102 @@ func Post(p PostParams) (pending string, err error) {
 
 	if p.Label {
 		applyLabels(p, probe.Number, diag)
+		return pending, checkLabels(p, probe.Number, diag)
 	}
 	return pending, nil
+}
+
+// issueEndpoint is the `gh api` endpoint for part of PR num's issue side: "comments" or
+// "labels", with any further path appended.
+//
+// REST for every call that posts or labels, not `gh pr comment`, `gh pr view` and `gh pr edit`,
+// which go through gh's GraphQL endpoint. FindPR already moved for the reason
+// evidence.PRsForBranch gives, and these did not, so a sandbox that refuses GraphQL found the
+// PR and then failed at everything after it. Measured on PinePeakDigital/taskratchet#1558
+// (2026-12-11): the comment failed, the labels failed with it, the operator posted the report
+// by hand, and the PR went unlabelled until someone noticed.
+func issueEndpoint(num, part string) string {
+	return "repos/{owner}/{repo}/issues/" + num + "/" + part
+}
+
+// labelPath escapes a label name for a REST path. The colon is sent encoded as well, for the
+// reason evidence.PRsForBranch gives: gh rewrites the legacy `:owner`, `:repo` and `:branch`
+// spellings anywhere in an endpoint, so a label whose suffix started with one would be changed.
+func labelPath(name string) string {
+	return strings.ReplaceAll(url.PathEscape(name), ":", "%3A")
+}
+
+// ErrLabelsUnconfirmed is Post's answer when the report is safe (posted, or kept in the pending
+// file) but the PR's labels, read back after labelling, are not the ones this run owes, or could
+// not be read. A label is best-effort while it is being moved and NOT after: the review:* and
+// risk:* labels are the at-a-glance signal, and a run that ends without them reads, to anyone
+// scanning PRs, like a run that never happened. So the read-back is the last word, and a miss
+// is loud. The report is never posted again on this: the error says so, and its text names the
+// commands that put the labels right.
+var ErrLabelsUnconfirmed = errors.New("labels not confirmed on the PR")
+
+// checkLabels reads PR num's labels back and answers nil when they are exactly what this run
+// owes: the review label for its convergence, its risk level (or no risk label when it has
+// none), and no other member of either family.
+func checkLabels(p PostParams, num string, diag func(string, ...any)) error {
+	var want []Label
+	conv := p.Convergence
+	if conv == "" {
+		conv = "unknown"
+	}
+	if l, ok := Labels[conv]; ok {
+		want = append(want, l)
+	}
+	if l, ok := Risks[p.Risk]; ok {
+		want = append(want, l)
+	}
+	on := prLabels(p, num, func(string, ...any) {})
+	var add, remove []string
+	if on == nil {
+		for _, l := range want {
+			add = append(add, l.Name)
+		}
+		return labelsError(num, "could not be read back", add, nil)
+	}
+	for _, l := range want {
+		if !on[strings.ToLower(l.Name)] {
+			add = append(add, l.Name)
+		}
+	}
+	for _, fam := range []map[string]Label{Labels, Risks} {
+		for _, l := range fam {
+			wanted := false
+			for _, w := range want {
+				wanted = wanted || w.Name == l.Name
+			}
+			if !wanted && on[strings.ToLower(l.Name)] {
+				remove = append(remove, l.Name)
+			}
+		}
+	}
+	if len(add) == 0 && len(remove) == 0 {
+		diag("labels confirmed on PR #%s", num)
+		return nil
+	}
+	return labelsError(num, "are not what this run owes", add, remove)
+}
+
+// labelsError says what is wrong and the lone commands that fix it, one per line, so the
+// operator runs them rather than re-running --post.
+func labelsError(num, what string, add, remove []string) error {
+	sort.Strings(add)
+	sort.Strings(remove)
+	var b strings.Builder
+	fmt.Fprintf(&b, "PR #%s's labels %s. The report itself is safe, so do "+
+		"NOT re-run --post. Run each of these as its own command, then read the labels back with "+
+		"`gh api '%s'`:", num, what, issueEndpoint(num, "labels"))
+	for _, n := range add {
+		fmt.Fprintf(&b, "\n  gh api -X POST '%s' -f 'labels[]=%s'", issueEndpoint(num, "labels"), n)
+	}
+	for _, n := range remove {
+		fmt.Fprintf(&b, "\n  gh api -X DELETE '%s'", issueEndpoint(num, "labels/"+labelPath(n)))
+	}
+	return fmt.Errorf("pr-report: %w: %s", ErrLabelsUnconfirmed, b.String())
 }
 
 // applyLabels moves the review label and the risk label.
@@ -418,26 +516,25 @@ func applyLabels(p PostParams, num string, diag func(string, ...any)) {
 // A nil answer is said on diag, so the warnings the fallback may then raise for labels the PR
 // never carried come with the reason they were not filtered.
 func prLabels(p PostParams, num string, diag func(string, ...any)) map[string]bool {
-	r := sh(p.Repo, "gh", "pr", "view", num, "--json", "labels")
+	r := sh(p.Repo, "gh", "api", issueEndpoint(num, "labels?per_page=100"))
 	// Drained too: Out is read, and a descendant's bytes in it would be believed.
 	if !r.Runnable || r.Code != 0 || !r.Drained {
 		diag("the PR's labels could not be read, so every removal is tried: %s", firstLine(r.Err))
 		return nil
 	}
-	var v struct {
-		// A pointer, so an answer without the key reads as unknown rather than as no labels.
-		Labels *[]struct {
-			Name string `json:"name"`
-		} `json:"labels"`
+	// A pointer, so an answer that is not a list (null, an object) reads as unknown rather
+	// than as no labels. A PR has at most 100 labels, so one page is all of them.
+	var v *[]struct {
+		Name string `json:"name"`
 	}
-	if json.Unmarshal([]byte(r.Out), &v) != nil || v.Labels == nil {
+	if json.Unmarshal([]byte(r.Out), &v) != nil || v == nil {
 		diag("the PR's labels did not answer as a labels list, so every removal is tried")
 		return nil
 	}
 	// Keyed in lower case, because GitHub's label names are case-insensitive: a PR carrying
 	// Risk:Low carries risk:low, and skipping it would leave a stale level standing.
 	on := map[string]bool{}
-	for _, l := range *v.Labels {
+	for _, l := range *v {
 		on[strings.ToLower(l.Name)] = true
 	}
 	return on
@@ -456,7 +553,8 @@ func moveLabel(p PostParams, num string, want Label, family map[string]Label, on
 		diag("label %s not created (it may already exist): %s", want.Name, firstLine(r.Err))
 	}
 	removeFamily(p, num, want, family, onPR, "so two may now stand at once", diag)
-	if r := sh(p.Repo, "gh", "pr", "edit", num, "--add-label", want.Name); !r.Runnable || r.Code != 0 {
+	if r := sh(p.Repo, "gh", "api", "-X", "POST", issueEndpoint(num, "labels"),
+		"-f", "labels[]="+want.Name); !r.Runnable || r.Code != 0 {
 		diag("label %s failed: %s", want.Name, firstLine(r.Err))
 		return
 	}
@@ -483,12 +581,12 @@ func removeFamily(p PostParams, num string, keep Label, family map[string]Label,
 		if onPR != nil && !onPR[strings.ToLower(l.Name)] {
 			continue
 		}
-		if r := sh(p.Repo, "gh", "pr", "edit", num, "--remove-label", l.Name); !r.Runnable || r.Code != 0 {
-			// gh resolves names against the REPO's labels first and answers "'<name>' not found"
-			// for one the repo does not have (cli/cli api/queries_repo.go, LabelsToIDs). Only
-			// the applied label is ever created, so that is most of them on most repos, and a
-			// label the repo lacks cannot be on the PR: nothing is left standing.
-			if strings.Contains(r.Err, "'"+l.Name+"' not found") {
+		if r := sh(p.Repo, "gh", "api", "-X", "DELETE",
+			issueEndpoint(num, "labels/"+labelPath(l.Name))); !r.Runnable || r.Code != 0 {
+			// REST answers 404 for a label that is not on the PR, whether or not the repo has
+			// it (gh prints "Label does not exist (HTTP 404)"). Only the applied label is ever
+			// created, so that is most of them on most repos: nothing is left standing.
+			if strings.Contains(r.Err, "HTTP 404") {
 				continue
 			}
 			diag("label %s not removed, %s: %s", l.Name, harm, firstLine(r.Err))

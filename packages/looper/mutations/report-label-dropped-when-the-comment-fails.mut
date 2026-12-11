@@ -5,6 +5,7 @@ why:    the Python's `if a.label:` sits AFTER both the posted and the comment-fa
 --- old
 		if p.Label {
 			applyLabels(p, probe.Number, diag)
+			return path, checkLabels(p, probe.Number, diag)
 		}
 		return path, nil
 	}
