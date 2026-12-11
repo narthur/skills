@@ -1306,6 +1306,19 @@ func TestTheLabelsAreReadBack(t *testing.T) {
 			strings.Contains(err.Error(), "labels/review%3Aconverged'") {
 			t.Errorf("the repair for an unread PR does not list every other removal: %v", err)
 		}
+		if !strings.Contains(err.Error(), "remove any other review:* or risk:* label standing too") {
+			t.Errorf("the repair for an unread PR does not say that unknown labels cannot be listed: %v", err)
+		}
+	})
+
+	// looper removes a review:* or risk:* label it does not know, as it removes a stale known
+	// one, so the read-back that flags it does not leave every later run on exit 4.
+	t.Run("an unknown review or risk label is removed", func(t *testing.T) {
+		labelShim(t, []string{"risk:critical", "review:pending", "bug"}, "")
+		var diag strings.Builder
+		if err := post(&diag); err != nil {
+			t.Fatalf("an unknown prefixed label was not removed by the moves: %v\n%s", err, diag.String())
+		}
 	})
 
 	t.Run("an unknown review or risk label", func(t *testing.T) {

@@ -469,23 +469,42 @@ func owedLabels(p PostParams) []Label {
 	return want
 }
 
+// strayLabels are the review:* and risk:* labels on the PR that this run does not owe,
+// known to looper or not: a risk:critical or review:pending from elsewhere contradicts the
+// run's at-a-glance signal as much as a stale known level. Unrelated labels are left alone.
+// applyLabels removes these and checkLabels flags them, so the two cannot disagree. Names come
+// back lower-cased, as prLabels keys them; GitHub matches label names case-insensitively.
+func strayLabels(p PostParams, onPR map[string]bool) []string {
+	wanted := map[string]bool{}
+	for _, l := range owedLabels(p) {
+		wanted[strings.ToLower(l.Name)] = true
+	}
+	var stray []string
+	for name := range onPR {
+		if !wanted[name] && (strings.HasPrefix(name, "review:") || strings.HasPrefix(name, "risk:")) {
+			stray = append(stray, name)
+		}
+	}
+	sort.Strings(stray)
+	return stray
+}
+
 // checkLabels reads PR num's labels back and answers nil when they are exactly what this run
 // owes: the review label for its convergence, its risk level (or no risk label when it has
-// none), and no other member of either family. report says where the report is, for the
-// error's text.
+// none), and no other review:* or risk:* label, known to looper or not (strayLabels).
+// report says where the report is, for the error's text.
 func checkLabels(p PostParams, num, report string, diag func(string, ...any)) error {
 	want := owedLabels(p)
 	onPR, why := prLabels(p, num)
 	var add, remove []string
-	wanted := map[string]bool{}
-	for _, l := range want {
-		wanted[strings.ToLower(l.Name)] = true
-	}
 	if onPR == nil {
-		// Unknown, so any other member of either family may still stand: the repair lists
-		// every removal too, or running it could leave two labels standing at once.
+		// Unknown, so any other label looper knows may still stand: the repair lists those
+		// removals too, or running it could leave two labels standing at once. A label looper
+		// does not know cannot be listed unread, so the text says to look for one.
+		wanted := map[string]bool{}
 		for _, l := range want {
 			add = append(add, l.Name)
+			wanted[l.Name] = true
 		}
 		for _, members := range []map[string]Label{Labels, Risks} {
 			for _, l := range members {
@@ -494,23 +513,17 @@ func checkLabels(p PostParams, num, report string, diag func(string, ...any)) er
 				}
 			}
 		}
-		return labelsError(num, "could not be read back ("+why+"), so every other review:* "+
-			"and risk:* removal is listed; one that answers \"Label does not exist\" is harmless",
-			report, add, remove)
+		return labelsError(num, "could not be read back ("+why+"), so each other review:* and "+
+			"risk:* label looper knows is listed for removal (one that answers \"Label does not "+
+			"exist\" is harmless); when you read them back, remove any other review:* or risk:* "+
+			"label standing too", report, add, remove)
 	}
 	for _, l := range want {
 		if !onPR[strings.ToLower(l.Name)] {
 			add = append(add, l.Name)
 		}
 	}
-	// Every review:* and risk:* label on the PR, not only the four and three looper knows: a
-	// risk:critical or review:pending from elsewhere contradicts this run's at-a-glance signal
-	// just as much. Unrelated labels are left alone.
-	for name := range onPR {
-		if !wanted[name] && (strings.HasPrefix(name, "review:") || strings.HasPrefix(name, "risk:")) {
-			remove = append(remove, name)
-		}
-	}
+	remove = strayLabels(p, onPR)
 	if len(add) == 0 && len(remove) == 0 {
 		diag("labels confirmed on PR #%s", num)
 		return nil
@@ -577,12 +590,27 @@ func applyLabels(p PostParams, num string, diag func(string, ...any)) {
 	}
 	if want, ok := Risks[p.Risk]; ok {
 		moveLabel(p, num, want, Risks, onPR, diag)
-		return
+	} else {
+		// No answer removes every risk label rather than leaving one standing: a risk:low from
+		// an earlier run would claim a safety this run's plan can no longer vouch for.
+		diag("no risk label: the plan's inputs do not give a risk level (risk %q)", p.Risk)
+		removeFamily(p, num, Label{}, Risks, onPR, "so a stale level may still stand", diag)
 	}
-	// No answer removes every risk label rather than leaving one standing: a risk:low from an
-	// earlier run would claim a safety this run's plan can no longer vouch for.
-	diag("no risk label: the plan's inputs do not give a risk level (risk %q)", p.Risk)
-	removeFamily(p, num, Label{}, Risks, onPR, "so a stale level may still stand", diag)
+	// Then any review:* or risk:* label looper does not know, which the families above cannot
+	// name. Only from a read: unread, there is nothing to name them by.
+	for _, name := range strayLabels(p, onPR) {
+		if _, known := Labels[strings.TrimPrefix(name, "review:")]; known && strings.HasPrefix(name, "review:") {
+			continue
+		}
+		if _, known := Risks[strings.TrimPrefix(name, "risk:")]; known && strings.HasPrefix(name, "risk:") {
+			continue
+		}
+		if r := sh(p.Repo, "gh", "api", "-X", "DELETE",
+			issueEndpoint(num, "labels/"+labelPath(name))); !r.Runnable || r.Code != 0 &&
+			!strings.Contains(r.Err, "Label does not exist") {
+			diag("label %s not removed, so it contradicts this run's labels: %s", name, firstLine(r.Err))
+		}
+	}
 }
 
 // prLabels answers the names of the labels PR num carries now, or nil when they cannot be

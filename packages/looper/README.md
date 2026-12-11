@@ -353,8 +353,9 @@ lookup succeed and then failed the comment and every label call after it.
 time; what counts is what the PR carries afterwards. With a PR found, `-label` reads its labels
 back and exits 4 unless they are exactly this run's `review:<convergence>` and risk level (or no
 risk label), with no other `review:*` or `risk:*` label standing, including ones looper does not
-know (unrelated labels are left alone) — or when they could not be read; then the printed repair
-lists every other removal too, since any may stand.
+know, which it also tries to remove (unrelated labels are left alone) — or when they could not be
+read; then the printed repair lists the removal of every other label looper knows, since any may
+stand, and says to remove any other `review:*` or `risk:*` label the read shows.
 A PR lookup that did not answer under `-label` (gh failed, gh could not run, or no branch to ask
 by) exits 4 too, since a PR may exist and go unlabelled; only an answered "no PR" stays exit 0,
 and the pending note carries the labels. The report is safe on exit 4 (posted, or kept, and
