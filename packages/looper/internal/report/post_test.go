@@ -1299,6 +1299,26 @@ func TestTheLabelsAreReadBack(t *testing.T) {
 		if !strings.Contains(err.Error(), "HTTP 502") {
 			t.Errorf("the read-back's failure does not say why: %v", err)
 		}
+		// With the labels unknown, the repair has to remove as well as add, or running it can
+		// leave a stale review:halted beside review:converged.
+		if !strings.Contains(err.Error(), "-X DELETE 'repos/{owner}/{repo}/issues/9/labels/review%3Ahalted'") ||
+			!strings.Contains(err.Error(), "labels/risk%3Alow'") ||
+			strings.Contains(err.Error(), "labels/review%3Aconverged'") {
+			t.Errorf("the repair for an unread PR does not list every other removal: %v", err)
+		}
+	})
+
+	t.Run("an unknown review or risk label", func(t *testing.T) {
+		labelShim(t, []string{"risk:critical", "review:pending", "bug"}, `*"labels/risk%3Acritical"|*"labels/review%3Apending") echo "HTTP 502" >&2; exit 1;;`)
+		err := post(&strings.Builder{})
+		if !errors.Is(err, ErrLabelsUnconfirmed) {
+			t.Fatalf("a review:* or risk:* label looper does not know passed the read-back: %v", err)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "labels/risk%3Acritical'") || !strings.Contains(msg, "labels/review%3Apending'") ||
+			strings.Contains(msg, "labels/bug'") {
+			t.Errorf("the error does not name exactly the prefixed labels to remove: %s", msg)
+		}
 	})
 
 	t.Run("an add that answers success but does not stick", func(t *testing.T) {

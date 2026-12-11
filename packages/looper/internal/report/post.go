@@ -477,24 +477,38 @@ func checkLabels(p PostParams, num, report string, diag func(string, ...any)) er
 	want := owedLabels(p)
 	onPR, why := prLabels(p, num)
 	var add, remove []string
+	wanted := map[string]bool{}
+	for _, l := range want {
+		wanted[strings.ToLower(l.Name)] = true
+	}
 	if onPR == nil {
+		// Unknown, so any other member of either family may still stand: the repair lists
+		// every removal too, or running it could leave two labels standing at once.
 		for _, l := range want {
 			add = append(add, l.Name)
 		}
-		return labelsError(num, "could not be read back ("+why+")", report, add, nil)
+		for _, members := range []map[string]Label{Labels, Risks} {
+			for _, l := range members {
+				if !wanted[l.Name] {
+					remove = append(remove, l.Name)
+				}
+			}
+		}
+		return labelsError(num, "could not be read back ("+why+"), so every other review:* "+
+			"and risk:* removal is listed; one that answers \"Label does not exist\" is harmless",
+			report, add, remove)
 	}
-	wanted := map[string]bool{}
 	for _, l := range want {
-		wanted[l.Name] = true
 		if !onPR[strings.ToLower(l.Name)] {
 			add = append(add, l.Name)
 		}
 	}
-	for _, members := range []map[string]Label{Labels, Risks} {
-		for _, l := range members {
-			if !wanted[l.Name] && onPR[strings.ToLower(l.Name)] {
-				remove = append(remove, l.Name)
-			}
+	// Every review:* and risk:* label on the PR, not only the four and three looper knows: a
+	// risk:critical or review:pending from elsewhere contradicts this run's at-a-glance signal
+	// just as much. Unrelated labels are left alone.
+	for name := range onPR {
+		if !wanted[name] && (strings.HasPrefix(name, "review:") || strings.HasPrefix(name, "risk:")) {
+			remove = append(remove, name)
 		}
 	}
 	if len(add) == 0 && len(remove) == 0 {
