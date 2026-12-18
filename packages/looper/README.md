@@ -340,10 +340,34 @@ retired Python conflated them.
 With `-label` it applies `review:<convergence>` to the PR and removes the other three, so
 two cannot stand at once — the at-a-glance half of the signal, so a reader need not open
 a comment to learn whether the review finished. The convergence is derived from the same
-read as the disclosure in the body, not taken as a flag. A label failure never fails a
-publish that already succeeded, and the label is applied whenever a PR was found — including
-when the comment itself failed, since nothing about `gh pr edit` depends on the comment having
-landed. Every local copy carries a note saying the label is still owed, the successful-post
+read as the disclosure in the body, not taken as a flag. A label failure never un-posts or
+re-posts a report that already succeeded (it ends in exit 4, below), and the label is applied
+whenever a PR was found — including
+when the comment itself failed, since nothing about the label calls depends on the comment having
+landed. The comment and every label call are REST (`gh api` on `issues/<n>/comments` and
+`issues/<n>/labels`), as the PR lookup above is: `gh pr comment`, `gh pr view` and `gh pr edit`
+are GraphQL, and on PinePeakDigital/taskratchet#1558 a sandbox that refused GraphQL let the
+lookup succeed and then failed the comment and every label call after it.
+
+**The labels are read back, and a miss is exit 4.** Moving them is best-effort, one call at a
+time; what counts is what the PR carries afterwards. With a PR found, `-label` reads its labels
+back and exits 4 unless they are exactly this run's `review:<convergence>` and risk level (or no
+risk label), with no other `review:*` or `risk:*` label standing, including ones looper does not
+know, which it also tries to remove (unrelated labels are left alone) — or when they could not be
+read; then the printed repair lists the removal of every other label looper knows, since any may
+stand, and says to remove any other `review:*` or `risk:*` label the read shows.
+A PR lookup that did not answer under `-label` (gh failed, gh could not run, or no branch to ask
+by) exits 4 too, since a PR may exist and go unlabelled; only an answered "no PR" stays exit 0,
+and the pending note carries the labels. The report is safe on exit 4 (posted, or kept, and
+stderr says which), so it is never posted again. With a PR number, stderr names gh's reason for
+a failed read and the lone `gh api` commands that put the labels right, the same commands the
+pending note names for Step 0c. A lookup that did not answer has no number, so it names no
+commands: the report and its labels wait for Step 0c. The exception is no branch to ask by: Step
+0c posts that file only if the run recorded a branch, and nothing was posted, so stderr says to
+re-run with `-branch`. Those printed commands are the fallback route: there is no
+second automatic route, since the GraphQL one is the one that fails. Exit 1 still means only
+that the report could not be kept. Asserted by `TestTheLabelsAreReadBack` and
+`TestPrReportLabelMissExitsFour`. Every local copy carries a note saying the label is still owed, the successful-post
 copy included; that is what the Python wrote and Step 0c reads, and narrowing it to the
 deferred case would be a divergence rather than a fix.
 
@@ -401,7 +425,13 @@ first, so the newest run's labels are the ones left standing. For each:
   `<!-- review-loop:run=<id> evidence -->` and posted once; anything else is named on stderr.
 - **The labels the file's notes owe** move as `pr-report -label` moves them: one `review:*`
   label standing, and the risk label owed, or every `risk:*` removed for a `no risk label`
-  note. A file from before v0.2.9 has no risk note, and its risk labels are left alone.
+  note. A file from before v0.2.9 has no risk note, and its risk labels are left alone,
+  including ones looper does not know; a `review:*` label it does not know still comes off.
+  The label calls are REST, the ones `pr-report` makes. Unlike `pr-report -label`, the labels
+  are not read back: a failed call keeps the file instead.
+- **The comments are `gh pr comment`**, which is GraphQL, because only it takes `--attach`.
+  Where a sandbox refuses GraphQL while REST works, the comment fails and the file is kept;
+  `references/report-format.md` gives the REST route by hand.
 - **The file is deleted** only once the post succeeded and every label add and removal did.
   A failed `gh label create` is only noted, since the add after it is what has to work.
   Anything that failed keeps the file, and the next flush retries; the landed marker then
@@ -471,7 +501,7 @@ directory's HEAD. A branch that no longer resolves, that no longer descends from
 with no repo records the planned head instead, when the plan recorded one (`TestFinishOnAGoneOrRecutBranchRecordsThePlannedHead`). The parity scenarios finish in the checkout they planned in, where the two
 answers agree, so their goldens are unchanged.
 
-`finish` refuses four things `runlog.py` recorded, and writes nothing when it does:
+`finish` refuses five things `runlog.py` recorded, and writes nothing when it does:
 
 - **`--escalations` that is not a list of `{"gate": "<gate>", "reason": "<why>"}` objects** —
   an object, a string, a non-object element, or an element whose `gate` or `reason` is
@@ -484,6 +514,11 @@ answers agree, so their goldens are unchanged.
   gate and the report for good, since a later row cannot clear a run's decode error.
 - **`--outcome clean` with `--asks` above zero.** The convergence derivation reads unresolved
   asks as halted, so the row would contradict itself; it used to be written with a warning.
+- **`--outcome clean` while the cycle rows derive halted or capped, or the record cannot be
+  read.** The last cycle left work no later cycle reviewed, and a cycle row after a finish is
+  refused, so the warning it used to get, printed after the append, came too late to act on.
+  No cycle rows at all (unknown) still only warns. Asserted by
+  `TestCleanBeforeTheLastFixesAreReviewedIsRefused` and `TestAnUnreadableFinishSaysWhy`.
 - **A second finish for the same run.** A finish is final, as it already was for `cycle` and
   `abandon`: the outcome first recorded may be on a PR and may have cleared a push. A wrong
   finish is fixed by starting a new run.

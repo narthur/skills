@@ -1,0 +1,8 @@
+target: internal/record/write.go
+verify: go test ./internal/record/ -count=1 -run 'TestCleanOverACappedRunNamesCycleLimit'
+expect: --- FAIL: TestCleanOverACappedRunNamesCycleLimit
+why:    a capped run has spent its agent cap, so the generic refusal's advice (run the next cycle) is the one thing it cannot do. Its own refusal names --outcome cycle-limit.
+--- old
+		if conv == Capped {
+--- new
+		if false && conv == Capped {

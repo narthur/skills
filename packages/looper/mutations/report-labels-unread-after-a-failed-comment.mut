@@ -1,0 +1,11 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestTheLabelsAreReadBack'
+expect: --- FAIL: TestTheLabelsAreReadBack/the_comment_failed_and_an_add_failed
+why:    the comment-failed path is the one PinePeakDigital/taskratchet#1558 took: the comment failed and the labels failed with it. Without the read-back there, a label miss on exactly the run whose report is hardest to find exits 0 with an unlabelled PR.
+--- old
+			applyLabels(p, probe.Number, diag)
+			return path, checkLabels(p, probe.Number, "The comment FAILED, so the report is not on "+
+				"the PR yet: it is kept at "+path+" and Step 0c posts it", diag)
+--- new
+			applyLabels(p, probe.Number, diag)
+			return path, nil

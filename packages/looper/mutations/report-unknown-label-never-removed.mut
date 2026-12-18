@@ -1,0 +1,8 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestTheLabelsAreReadBack'
+expect: --- FAIL: TestTheLabelsAreReadBack/an_unknown_review_or_risk_label_is_removed
+why:    the read-back flags a review:* or risk:* label looper does not know; if the moves never remove one, every later run on that PR exits 4 until a person runs the DELETE by hand.
+--- old
+	for _, name := range strayLabels(p, onPR) {
+--- new
+	for _, name := range strayLabels(p, nil) {

@@ -87,7 +87,7 @@ case "$*" in
   "api user --jq .login") echo me ;;
   "api repos/{owner}/{repo}/pulls/7") echo '{"number":7,"head":{"sha":"%s","ref":"feat"}}' ;;
   "api --paginate repos/{owner}/{repo}/issues/7/comments --jq .[] | {login: .user.login, body} | @json") printf '%%s\n' '%s' ;;
-  "pr view 7 --json labels") echo '{"labels":[{"name":"review:halted"},{"name":"risk:low"}]}' ;;
+  "api repos/{owner}/{repo}/issues/7/labels?per_page=100") echo '[{"name":"review:halted"},{"name":"risk:low"}]' ;;
 esac`, failOn, f.tip, comments))
 }
 
@@ -136,8 +136,8 @@ func TestFlushPostsAPendingReportToThePR(t *testing.T) {
 		"pr comment 7 --body-file " + path + " --attach " + filepath.Join(ev, "after.png") + "\n",
 		"pr comment 7 --body <!-- review-loop:run=r1 evidence -->",
 		"<code>curl.txt</code>", "````text\n$ curl x\n```\nok\n````",
-		"pr edit 7 --add-label review:converged", "pr edit 7 --remove-label review:halted",
-		"pr edit 7 --add-label risk:medium", "pr edit 7 --remove-label risk:low",
+		"api -X POST repos/{owner}/{repo}/issues/7/labels -f labels[]=review:converged", "api -X DELETE repos/{owner}/{repo}/issues/7/labels/review%3Ahalted",
+		"api -X POST repos/{owner}/{repo}/issues/7/labels -f labels[]=risk:medium", "api -X DELETE repos/{owner}/{repo}/issues/7/labels/risk%3Alow",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("gh was not called with %q:\n%s", want, got)
@@ -170,7 +170,7 @@ func TestFlushDoesNotRepostALandedReport(t *testing.T) {
 		t.Errorf("a landed report was posted again:\n%s", got)
 	}
 	// "" risk wrote the no-risk note, which removes every risk label the PR carries.
-	if !strings.Contains(got, "pr edit 7 --add-label review:converged") || !strings.Contains(got, "pr edit 7 --remove-label risk:low") {
+	if !strings.Contains(got, "api -X POST repos/{owner}/{repo}/issues/7/labels -f labels[]=review:converged") || !strings.Contains(got, "api -X DELETE repos/{owner}/{repo}/issues/7/labels/risk%3Alow") {
 		t.Errorf("the owed labels were not applied:\n%s", got)
 	}
 	if !strings.HasPrefix(out, "r2\tlanded\t") || exists(path) {
@@ -223,7 +223,7 @@ func TestFlushSkipsARunThatIsNotThePRs(t *testing.T) {
 	if !strings.HasPrefix(out, "r3\tskipped\t") || !exists(path) {
 		t.Errorf("stdout %q, file kept: %v", out, exists(path))
 	}
-	if got := calls(t, log); strings.Contains(got, "pr comment") || strings.Contains(got, "pr edit") {
+	if got := calls(t, log); strings.Contains(got, "pr comment") || strings.Contains(got, "issues/7/labels") {
 		t.Errorf("another PR's run was posted or labelled here:\n%s", got)
 	}
 }
@@ -251,7 +251,7 @@ func TestFlushNeedsTheBranchOrTheFinishHead(t *testing.T) {
 func TestFlushKeepsTheFileWhenALabelFails(t *testing.T) {
 	f := newFlushFixture(t)
 	path := f.run(t, "r4", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "high")
-	f.gh(t, "", "--add-label risk:high")
+	f.gh(t, "", "labels[]=risk:high")
 	out, _, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
 	if !errors.Is(err, ErrFlushKept) {
 		t.Errorf("err %v, want ErrFlushKept", err)
@@ -266,7 +266,7 @@ func TestFlushKeepsTheFileWhenALabelFails(t *testing.T) {
 	if err != nil || !strings.HasPrefix(out, "r4\tlanded\t") || exists(path) {
 		t.Errorf("retry: err %v, stdout %q, file kept: %v\n%s", err, out, exists(path), diag)
 	}
-	if got := calls(t, log); strings.Contains(got, "pr comment") || !strings.Contains(got, "--add-label risk:high") {
+	if got := calls(t, log); strings.Contains(got, "pr comment") || !strings.Contains(got, "labels[]=risk:high") {
 		t.Errorf("retry reposted, or did not relabel:\n%s", got)
 	}
 }
@@ -280,7 +280,7 @@ func TestFlushKeepsTheFileWhenThePostFails(t *testing.T) {
 	if !errors.Is(err, ErrFlushKept) || !strings.HasPrefix(out, "r5\tkept\t") || !exists(path) {
 		t.Errorf("err %v, stdout %q, file kept: %v", err, out, exists(path))
 	}
-	if strings.Contains(calls(t, log), "pr edit") {
+	if strings.Contains(calls(t, log), "issues/7/labels") {
 		t.Errorf("labelled a PR whose report did not post:\n%s", calls(t, log))
 	}
 }
@@ -362,9 +362,9 @@ func TestOwedLabels(t *testing.T) {
 		{"<!-- review-loop: label review:converged still owed for run x -->", "converged", "", true},
 		{"no notes", "", "", true},
 	} {
-		conv, risk, keep := owedLabels(c.body)
+		conv, risk, keep := noteLabels(c.body)
 		if conv != c.conv || risk != c.risk || keep != c.keep {
-			t.Errorf("owedLabels(%q) = %q %q %v, want %q %q %v", c.body, conv, risk, keep, c.conv, c.risk, c.keep)
+			t.Errorf("noteLabels(%q) = %q %q %v, want %q %q %v", c.body, conv, risk, keep, c.conv, c.risk, c.keep)
 		}
 	}
 }
@@ -448,7 +448,7 @@ func TestFlushRetriesAFailedEvidenceCommentWithoutReposting(t *testing.T) {
 	if !errors.Is(err, ErrFlushKept) || !strings.HasPrefix(out, "r10\tkept\tthe report posted, but the text-evidence") || !exists(path) {
 		t.Errorf("err %v, stdout %q, file kept: %v", err, out, exists(path))
 	}
-	if got := calls(t, log); !strings.Contains(got, "--body-file") || strings.Contains(got, "pr edit") {
+	if got := calls(t, log); !strings.Contains(got, "--body-file") || strings.Contains(got, "issues/7/labels") {
 		t.Errorf("want the report posted and no labels yet:\n%s", got)
 	}
 	m, _ := evidence.Marker("r10")
@@ -477,8 +477,36 @@ func TestFlushLeavesRiskLabelsAloneForAnOldReport(t *testing.T) {
 		t.Fatalf("err %v, stdout %q\n%s", err, out, diag)
 	}
 	got := calls(t, log)
-	if !strings.Contains(got, "--add-label review:converged") || strings.Contains(got, "label risk:") {
+	if !strings.Contains(got, "labels[]=review:converged") || strings.Contains(got, "risk:") || strings.Contains(got, "risk%3A") {
 		t.Errorf("want the review label and no risk label call:\n%s", got)
+	}
+}
+
+// Leaving an old report's risk labels alone must not skip the removal of a review:* label
+// looper does not know, and must not reach a risk:* label looper does not know either: the
+// run decided no risk, so every risk:* label stands.
+func TestFlushOldReportStillRemovesAnUnknownReviewLabel(t *testing.T) {
+	f := newFlushFixture(t)
+	path := f.run(t, "r12", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	m, _ := evidence.Marker("r12")
+	if err := os.WriteFile(path, []byte(m+"\n## Review summary for r12\n<!-- review-loop: label review:converged also owed -->\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log := shimGh(t, fmt.Sprintf(`case "$*" in
+  "api user --jq .login") echo me ;;
+  "api repos/{owner}/{repo}/pulls/7") echo '{"number":7,"head":{"sha":"%s","ref":"feat"}}' ;;
+  "api repos/{owner}/{repo}/issues/7/labels?per_page=100") echo '[{"name":"review:pending"},{"name":"risk:critical"},{"name":"risk:low"}]' ;;
+esac`, f.tip))
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if err != nil || !strings.HasPrefix(out, "r12\tposted\t") {
+		t.Fatalf("err %v, stdout %q\n%s", err, out, diag)
+	}
+	got := calls(t, log)
+	if !strings.Contains(got, "api -X DELETE repos/{owner}/{repo}/issues/7/labels/review%3Apending") {
+		t.Errorf("the unknown review label was not removed:\n%s", got)
+	}
+	if strings.Contains(got, "risk%3A") || strings.Contains(got, "labels[]=risk:") {
+		t.Errorf("a risk label was touched for a report that names no risk:\n%s", got)
 	}
 }
 

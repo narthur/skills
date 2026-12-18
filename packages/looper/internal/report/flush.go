@@ -288,7 +288,7 @@ func flushOne(p FlushParams, id string, run map[string]any, repoID string, num i
 		diag("run %s: posted %d text evidence file(s) to PR #%d", id, len(text), num)
 	}
 
-	conv, risk, keepRisk := owedLabels(string(body))
+	conv, risk, keepRisk := noteLabels(string(body))
 	if conv == "" {
 		conv = "unknown"
 		if rs, err := record.Load(p.Store, 0); err == nil && rs[id] != nil {
@@ -378,10 +378,10 @@ var (
 	noRiskNoteRe = regexp.MustCompile(`<!-- review-loop: no risk label`)
 )
 
-// owedLabels reads the labels a pending report's trailing notes say are still owed (WritePending
+// noteLabels reads the labels a pending report's trailing notes say are still owed (WritePending
 // writes them). No risk note at all is a report from before looper v0.2.9, which leaves the
 // risk labels alone.
-func owedLabels(body string) (conv, risk string, keepRisk bool) {
+func noteLabels(body string) (conv, risk string, keepRisk bool) {
 	if m := reviewNoteRe.FindAllStringSubmatch(body, -1); len(m) > 0 {
 		conv = m[len(m)-1][1]
 	}

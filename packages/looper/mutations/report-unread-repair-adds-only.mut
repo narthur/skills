@@ -1,0 +1,10 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestTheLabelsAreReadBack'
+expect: --- FAIL: TestTheLabelsAreReadBack/a_read-back_that_fails
+why:    when the labels cannot be read, a repair that only adds leaves a stale review:halted beside review:converged; the printed commands must remove every other member too.
+--- old
+				if !wanted[l.Name] {
+					remove = append(remove, l.Name)
+				}
+--- new
+				_ = l

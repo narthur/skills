@@ -1,0 +1,8 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestTheLabelsAreReadBack'
+expect: --- FAIL: TestTheLabelsAreReadBack/no_PR_yet
+why:    no PR is the ordinary case on a fresh branch, since the push gate forces loop-then-push-then-PR, and the pending note carries the labels. Exit 4 there would make every first run look like a label failure and teach the operator to ignore exit 4.
+--- old
+		if p.Label && probe.State != NoPR {
+--- new
+		if p.Label {

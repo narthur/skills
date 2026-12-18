@@ -1,0 +1,8 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushOldReportStillRemovesAnUnknownReviewLabel'
+expect: --- FAIL:
+why:    a pending report from before v0.2.9 decided no risk level, so every risk:* label stands; counting an unknown one such as risk:critical as stray removed it anyway.
+--- old
+		if p.KeepRisk && strings.HasPrefix(name, "risk:") {
+--- new
+		if false {

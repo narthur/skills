@@ -1,0 +1,9 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestPostMovesTheLabel$'
+expect: the label was not applied
+why:    `gh pr edit --add-label` goes through gh's GraphQL endpoint, which some sandboxes refuse while REST works. On PinePeakDigital/taskratchet#1558 FindPR (already REST) found the PR, and the comment and every label call after it failed, so the PR went unlabelled.
+--- old
+	if r := sh(p.Repo, "gh", "api", "-X", "POST", issueEndpoint(num, "labels"),
+		"-f", "labels[]="+want.Name); !r.Runnable || r.Code != 0 {
+--- new
+	if r := sh(p.Repo, "gh", "pr", "edit", num, "--add-label", want.Name); !r.Runnable || r.Code != 0 {

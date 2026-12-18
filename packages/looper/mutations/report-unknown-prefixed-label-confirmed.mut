@@ -1,0 +1,8 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestTheLabelsAreReadBack'
+expect: --- FAIL: TestTheLabelsAreReadBack/an_unknown_review_or_risk_label
+why:    a risk:critical or review:pending that looper does not know contradicts the run's at-a-glance signal as much as a stale known one; checking only the known members confirmed a PR showing two risk levels.
+--- old
+		if !wanted[name] && (strings.HasPrefix(name, "review:") || strings.HasPrefix(name, "risk:")) {
+--- new
+		if !wanted[name] && (Labels[strings.TrimPrefix(name, "review:")].Name == name || Risks[strings.TrimPrefix(name, "risk:")].Name == name) {

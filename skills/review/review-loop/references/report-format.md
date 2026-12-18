@@ -127,7 +127,11 @@ nothing to label, so on a fresh branch — the common case, since the push gate 
 loop-then-push-then-PR — the deferring run never applied them. The file is posted **as it is**,
 because it carries the narrative and a re-render would not (`looper pr-report` re-renders the
 record but reads the narrative only from `--findings-file` or the run dir's `narrative.md`,
-which a later session cannot vouch for).
+which a later session cannot vouch for). `pr-flush` reads only the label names from the notes, so
+the command a note suggests does not matter: notes from looper v0.2.4 name
+`gh pr edit <n> --add-label review:<convergence>`, which is GraphQL, and notes from v0.2.3 or
+earlier name `looper pr-report --run-id <id> --label`, which would add a second comment. Run
+neither; `pr-flush` makes the label calls over REST, as `looper pr-report` does.
 
 Reached when `~/.local/bin/looper record pending --all` lists a file **and** a PR now exists for
 the branch printed beside it. `<n>` below is that branch's PR, which is not this branch's PR
@@ -158,13 +162,33 @@ reconciled.
    appended to the comment rather than in place.
 
    It then moves the labels the notes owe, as `looper pr-report --label` does: creates the
-   `review:<convergence>` label, adds it, and removes the other three, so one stands. From looper
+   `review:<convergence>` label, adds it, and removes the other three and any `review:*` label
+   looper does not know, so one stands. From looper
    v0.2.9 a second note moves the risk label the same way, or, reading `no risk label`, removes
    every `risk:*` label. Notes written before v0.2.9 have no risk line, and their risk labels are
    left alone. A file whose notes name no review label takes the convergence from the run record.
 
    On GHES, or if the upload is rejected, the line for that run reads `kept`: follow the fallback
    in `references/evidence-gate.md` 13c by hand.
+
+   `pr-flush` posts with `gh pr comment`, which is GraphQL, because only it takes `--attach`; its
+   label calls are REST. Where GraphQL is refused while REST works, the line reads `kept` with
+   `the comment failed`. Then post the body over REST yourself. When the file references
+   evidence, upload those files with 13c's fallback first and replace each absolute path in the
+   file with its returned URL, since only `--attach` rewrites them, and a comment posted with
+   local paths shows broken images:
+
+   ```bash
+   gh api 'repos/{owner}/{repo}/issues/<n>/comments' -F 'body=@<run dir>/pending-report.md'
+   ```
+
+   Then run `pr-flush` again: the landed marker skips the repost, and it moves the labels. Its
+   text-evidence comment is also `gh pr comment`, so a run with text files in `evidence/` stays
+   `kept` there; post those files the same way, by hand, under the marker
+   `<!-- review-loop:run=<id> evidence -->` as the first line, and run `pr-flush` once more.
+
+   `pr-flush` does not read the labels back. Confirm them as SKILL.md Step 14 says: both
+   families, or only `review:*` for a note with no risk line.
 2. This branch's file only: reconcile the PR description (Step 14), which the no-PR exit couldn't
    do. Do **not** re-run the evidence or measurement gate: both ran before the push, and step 1
    posted what they produced. Run one now only if it **never ran** for that run, which is the case
