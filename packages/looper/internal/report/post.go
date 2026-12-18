@@ -435,8 +435,9 @@ func Post(p PostParams) (pending string, err error) {
 // issueEndpoint is the `gh api` endpoint for part of PR num's issue side: "comments" or
 // "labels", with any further path appended.
 //
-// REST for every call that posts or labels, not `gh pr comment`, `gh pr view` and `gh pr edit`,
-// which go through gh's GraphQL endpoint. FindPR already moved for the reason
+// REST for every call Post makes and every label call, not `gh pr comment`, `gh pr view` and
+// `gh pr edit`, which go through gh's GraphQL endpoint. pr-flush's comments are the exception:
+// flushOne posts them with `gh pr comment`, the only command that takes --attach. FindPR already moved for the reason
 // evidence.PRsForBranch gives, and these did not, so a sandbox that refuses GraphQL found the
 // PR and then failed at everything after it. Measured on PinePeakDigital/taskratchet#1558
 // (2026-12-11): the comment failed, the labels failed with it, the operator posted the report
@@ -598,6 +599,9 @@ func applyLabels(p PostParams, num string, diag func(string, ...any)) {
 	onPR, why := prLabels(p, num)
 	if onPR == nil {
 		diag("the PR's labels could not be read, so every removal is tried: %s", why)
+		// Unread, the unknown review:* and risk:* labels below cannot be named, so they stay.
+		// Post's checkLabels reports that; under Flush this keeps the file for a retry.
+		p.failLabel()
 	}
 	if want, ok := Labels[conv]; ok {
 		moveLabel(p, num, want, Labels, onPR, diag)
@@ -677,7 +681,8 @@ func prLabels(p PostParams, num string) (map[string]bool, string) {
 
 // moveLabel moves one at-a-glance signal, removing the rest of its family so two cannot
 // stand at once. Every call is best-effort and never fails the publish, so a missing `labels`
-// scope cannot lose a posted report: checkLabels' read-back afterwards is what decides.
+// scope cannot lose a posted report. What decides is Post's checkLabels read-back afterwards,
+// and under Flush, which reads nothing back, failLabel: a failed call keeps the pending file.
 func moveLabel(p PostParams, num string, want Label, family map[string]Label, onPR map[string]bool, diag func(string, ...any)) {
 	// Create, remove the rest of the family, then add. Every call is checked; removeFamily
 	// says why that matters for the removals.

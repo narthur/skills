@@ -416,6 +416,9 @@ jobs:
       # (narthur/skills#34) added 19 entries without raising the floor, and the merge added
       # flush-keep-risk-skips-unknown-review-labels and flush-keep-risk-removes-unknown-risk-labels,
       # for an old report's labels under main's removal of unknown review:*/risk:* labels.
+      # Then 520 -> 522: flush-unread-labels-deletes-the-file and
+      # flush-stray-removal-failure-deletes-the-file, so a stray label pr-flush could not read or
+      # remove keeps the pending file.
       - name: no catalog entry has gone missing
         run: |
           # A glob array, not `ls | wc -l`: wc counts LINES, so one filename containing a
@@ -428,7 +431,7 @@ jobs:
           # Zero is a different failure from n-1: the directory or the glob is gone, not one
           # file, and "was one deleted?" would name the wrong cause.
           [ "$n" -gt 0 ] || { echo "mutations/ has no .mut files at all"; exit 1; }
-          [ "$n" -ge 520 ] || { echo "only $n mutations, expected at least 520 — was one deleted?"; ls mutations/; exit 1; }
+          [ "$n" -ge 522 ] || { echo "only $n mutations, expected at least 522 — was one deleted?"; ls mutations/; exit 1; }
           echo "$n mutations present"
 
       # The suite passing says nothing on its own. This reintroduces each defect in

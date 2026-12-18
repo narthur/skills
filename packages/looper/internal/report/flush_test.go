@@ -510,6 +510,36 @@ esac`, f.tip))
 	}
 }
 
+// A stray label that cannot be removed, or labels that cannot be read so no stray can be named,
+// keeps the file: deleting it would leave the stray on the PR with nothing left to retry.
+func TestFlushKeepsTheFileWhenAStrayLabelMayStand(t *testing.T) {
+	f := newFlushFixture(t)
+	for name, shim := range map[string]string{
+		"removal fails": `case "$*" in
+  *"labels/review%%3Apending"*) echo "boom" >&2; exit 1 ;;
+  "api user --jq .login") echo me ;;
+  "api repos/{owner}/{repo}/pulls/7") echo '{"number":7,"head":{"sha":"%s","ref":"feat"}}' ;;
+  "api repos/{owner}/{repo}/issues/7/labels?per_page=100") echo '[{"name":"review:pending"}]' ;;
+esac`,
+		"read fails": `case "$*" in
+  *"per_page=100"*) echo "boom" >&2; exit 1 ;;
+  "api user --jq .login") echo me ;;
+  "api repos/{owner}/{repo}/pulls/7") echo '{"number":7,"head":{"sha":"%s","ref":"feat"}}' ;;
+esac`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := "r13" + strings.ReplaceAll(name, " ", "")
+			path := f.run(t, id, "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+			shimGh(t, fmt.Sprintf(shim, f.tip))
+			out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+			if !errors.Is(err, ErrFlushKept) || !strings.HasPrefix(out, id+"\tkept\t") || !exists(path) {
+				t.Errorf("err %v, stdout %q, file kept: %v\n%s", err, out, exists(path), diag)
+			}
+			_ = os.Remove(path)
+		})
+	}
+}
+
 // What cannot be checked is kept, not guessed: a run with no recorded head, a PR head the local
 // repo lacks and cannot fetch, a named run with no record. Another repo's run is skipped.
 func TestFlushKeepsWhatItCannotCheck(t *testing.T) {
