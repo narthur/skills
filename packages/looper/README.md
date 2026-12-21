@@ -442,7 +442,8 @@ first, so the newest run's labels are the ones left standing. For each:
   Anything that failed keeps the file, and the next flush retries; the landed marker then
   skips the repost. Once one run is kept, every newer run's file is kept too, though it is
   posted and labelled: deleting it would leave the older file to be retried alone, and its
-  labels would then replace the newer run's.
+  labels would then replace the newer run's. Only a run already known to be this PR's holds
+  the rest: one kept for having no head, no record or no run dir would never label this PR.
 
 A `-pr` URL points every `gh` call at its repo through `GH_REPO`. One line per run on stdout,
 `<run id>`, a tab, then `posted`, `landed`, `skipped`, `kept` or `none`, a tab and why. Exit 1

@@ -391,6 +391,7 @@ func TestFlushOrdersRunsByInstantNotString(t *testing.T) {
 	f.run(t, "later", "feat", f.planned, f.tip, "2026-11-01T01:10:00-05:00", "low")
 	f.run(t, "earlier", "feat", f.planned, f.tip, "2026-11-01T01:50:00-04:00", "low")
 	f.run(t, "undated", "feat", f.planned, f.tip, "", "low")
+	f.run(t, "garbled", "feat", f.planned, f.tip, "yesterday", "low")
 	f.gh(t, "", "no-such-failure")
 	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
 	if err != nil {
@@ -400,8 +401,9 @@ func TestFlushOrdersRunsByInstantNotString(t *testing.T) {
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		order = append(order, strings.SplitN(line, "\t", 2)[0])
 	}
-	if strings.Join(order, " ") != "undated earlier later" {
-		t.Errorf("flush order %v, want [undated earlier later]", order)
+	// Two unparseable values keep their string order: "" before "yesterday".
+	if strings.Join(order, " ") != "undated garbled earlier later" {
+		t.Errorf("flush order %v, want [undated garbled earlier later]", order)
 	}
 }
 
@@ -436,6 +438,22 @@ func TestFlushKeepsNewerRunsBehindAKeptOlderOne(t *testing.T) {
 	}
 	if exists(older) || exists(newer) {
 		t.Errorf("retry left files: older %v newer %v", exists(older), exists(newer))
+	}
+}
+
+// A run kept before it is known to be this PR's (here, one with no head) would never label
+// this PR, so it must not hold newer files: they would stay on every flush for good.
+func TestFlushDoesNotHoldBehindARunOfUnknownPR(t *testing.T) {
+	f := newFlushFixture(t)
+	older := f.run(t, "older", "feat", "", "", "2026-12-01T10:00:00-05:00", "high")
+	newer := f.run(t, "newer", "feat", f.planned, f.tip, "2026-12-02T10:00:00-05:00", "low")
+	f.gh(t, "", "no-such-failure")
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if !errors.Is(err, ErrFlushKept) || !strings.HasPrefix(out, "older\tkept\tthe run records no head") || !strings.Contains(out, "\nnewer\tposted\t") {
+		t.Errorf("err %v, stdout %q\n%s", err, out, diag)
+	}
+	if !exists(older) || exists(newer) {
+		t.Errorf("files: older %v (want kept) newer %v (want deleted)", exists(older), exists(newer))
 	}
 }
 

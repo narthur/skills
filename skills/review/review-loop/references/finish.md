@@ -80,8 +80,8 @@ and follow step 2 of its *Backfilling a deferred report* section: reconcile the 
 (SKILL.md Step 14), and run any evidence or measurement gate that never ran. `pr-flush` has
 deleted the pending file by then, so a later Step 0c finds nothing that would prompt either.
 Reconcile only for a clean exit, as above: `looper record show --run-id <id> | jq -r .outcome`
-reads `clean`. A line reading `kept` leaves the file, and both wait for
-the retry.
+reads `clean`. A line reading `kept` leaves the file, and the reconcile and any gate run wait
+for the retry.
 
 When this session ends with no PR, say in the final report that the report is pending, with its
 run id and this command, and that the description reconcile follows it, so whoever opens the PR

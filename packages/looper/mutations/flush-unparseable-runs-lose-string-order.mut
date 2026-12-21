@@ -1,0 +1,8 @@
+target: internal/report/flush.go
+verify: go test ./internal/report -run 'TestFlushOrdersRunsByInstantNotString$' -count=1
+expect: --- FAIL:
+why: two runs with no parseable planned_at must still flush in a fixed order (their string order), or which one's labels stand depends on the order the run dirs were read in.
+--- old
+		return as < bs
+--- new
+		return false

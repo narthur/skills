@@ -48,7 +48,7 @@ const (
 	FlushPosted  = "posted"  // posted now, labelled, pending file deleted
 	FlushLanded  = "landed"  // the marker was already on the PR: labelled, pending file deleted
 	FlushSkipped = "skipped" // not this PR's run, or another repo's: file left for its own PR
-	FlushKept    = "kept"    // something failed or could not be checked: file left for a retry
+	FlushKept    = "kept"    // something failed or could not be checked, or an older run of this PR was kept: file left for a retry
 	FlushNone    = "none"    // the run has no pending report
 )
 
@@ -171,17 +171,22 @@ func Flush(p FlushParams) error {
 	// keptBy is the oldest run kept so far. Every newer run's file is kept with it, though it
 	// posts and labels: deleting it would leave the older file alone on disk, and the next flush
 	// would then apply the older run's labels last, over the newer run's. Kept, both are retried
-	// together, oldest first, and the newest labels stand.
-	keptBy := ""
+	// together, oldest first, and the newest labels stand. Only a run confirmed to be this PR's
+	// holds the rest: one kept before that check (no run dir, no record, no head) would never
+	// label this PR, and holding behind it would keep every newer file for good.
+	keptBy, anyKept := "", false
 	for _, id := range ids {
-		outcome, detail := flushOne(p, id, runs[id], repoID, num, pr, commentsRead, own, keptBy, diag)
+		ours := false
+		outcome, detail := flushOne(p, id, runs[id], repoID, num, pr, commentsRead, own, keptBy, &ours, diag)
 		fmt.Fprintf(out, "%s\t%s\t%s\n", id, outcome, detail)
-		if outcome == FlushKept && keptBy == "" {
-			keptBy = id
+		if outcome == FlushKept {
+			anyKept = true
+			if ours && keptBy == "" {
+				keptBy = id
+			}
 		}
 	}
-	kept := keptBy != ""
-	if kept {
+	if anyKept {
 		return ErrFlushKept
 	}
 	return nil
@@ -273,7 +278,7 @@ func otherRepo(run map[string]any, repo string) bool {
 }
 
 func flushOne(p FlushParams, id string, run map[string]any, repoID string, num int, pr prHead,
-	commentsRead bool, own []string, keptBy string, diag func(string, ...any)) (string, string) {
+	commentsRead bool, own []string, keptBy string, ours *bool, diag func(string, ...any)) (string, string) {
 	path, ok := evidence.PendingPath(id)
 	if !ok {
 		return FlushKept, "no run dir for this id"
@@ -297,6 +302,7 @@ func flushOne(p FlushParams, id string, run map[string]any, repoID string, num i
 		}
 		return FlushSkipped, fmt.Sprintf("not PR #%d's run: its reviewed commits are not in the PR's head %s", num, short(pr.Head.SHA))
 	}
+	*ours = true
 	if !commentsRead {
 		return FlushKept, "the PR's comments could not be read"
 	}
