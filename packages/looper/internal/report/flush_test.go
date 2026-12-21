@@ -319,6 +319,28 @@ func TestFlushTakesThePRBranchesReportsOldestFirst(t *testing.T) {
 	}
 }
 
+// planned_at carries the local UTC offset, so the order is by instant, not by string: across a
+// DST change 01:50-04:00 is the older run though its string sorts after 01:10-05:00. A run with
+// no usable planned_at goes first, as the oldest.
+func TestFlushOrdersRunsByInstantNotString(t *testing.T) {
+	f := newFlushFixture(t)
+	f.run(t, "later", "feat", f.planned, f.tip, "2026-11-01T01:10:00-05:00", "low")
+	f.run(t, "earlier", "feat", f.planned, f.tip, "2026-11-01T01:50:00-04:00", "low")
+	f.run(t, "undated", "feat", f.planned, f.tip, "", "low")
+	f.gh(t, "", "no-such-failure")
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if err != nil {
+		t.Fatalf("flush: %v\n%s", err, diag)
+	}
+	var order []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		order = append(order, strings.SplitN(line, "\t", 2)[0])
+	}
+	if strings.Join(order, " ") != "undated earlier later" {
+		t.Errorf("flush order %v, want [undated earlier later]", order)
+	}
+}
+
 // A URL points gh at its repo through GH_REPO, which gh uses for {owner}/{repo} too.
 func TestFlushTakesAPRURL(t *testing.T) {
 	f := newFlushFixture(t)

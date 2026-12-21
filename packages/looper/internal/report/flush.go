@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/narthur/skills/packages/looper/internal/evidence"
@@ -156,9 +157,7 @@ func Flush(p FlushParams) error {
 	}
 	// Oldest first, so the newest run's labels are the ones left standing.
 	sort.SliceStable(ids, func(i, j int) bool {
-		a, _ := runs[ids[i]]["planned_at"].(string)
-		b, _ := runs[ids[j]]["planned_at"].(string)
-		return a < b
+		return plannedBefore(runs[ids[i]], runs[ids[j]])
 	})
 
 	// Every comment once: which markers have already landed. Unreadable means no run can be
@@ -222,6 +221,25 @@ func posted(own []string, marker string) bool {
 		}
 	}
 	return false
+}
+
+// plannedBefore orders runs by when they were planned. planned_at carries the local UTC offset,
+// so the strings alone misorder runs either side of a DST change or a time-zone move: 01:50-04:00
+// is before 01:10-05:00. A run whose planned_at is missing or does not parse sorts first, as the
+// oldest, so a run that can be placed in time always labels after it; two such runs keep their
+// string order.
+func plannedBefore(a, b map[string]any) bool {
+	as, _ := a["planned_at"].(string)
+	bs, _ := b["planned_at"].(string)
+	at, aerr := time.Parse(time.RFC3339, as)
+	bt, berr := time.Parse(time.RFC3339, bs)
+	switch {
+	case aerr != nil && berr != nil:
+		return as < bs
+	case aerr != nil || berr != nil:
+		return aerr != nil
+	}
+	return at.Before(bt)
 }
 
 func otherRepo(run map[string]any, repo string) bool {
