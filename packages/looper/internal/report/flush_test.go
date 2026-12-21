@@ -509,6 +509,30 @@ func TestEvidenceBodyIsCutToTheBudget(t *testing.T) {
 	}
 }
 
+// The budget is the rendered comment's, not the files' content alone: a file of backticks needs
+// fences as long as itself, and the files after the budget is spent are named, not wrapped.
+func TestEvidenceBodyBudgetsTheWholeComment(t *testing.T) {
+	dir := t.TempDir()
+	var files []string
+	for i, body := range []string{strings.Repeat("`", 25000), strings.Repeat("x", evidenceBudget), "small", "smaller"} {
+		f := filepath.Join(dir, fmt.Sprintf("%d.log", i))
+		if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, f)
+	}
+	b, err := evidenceBody("r", files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > evidenceBudget {
+		t.Errorf("body is %d bytes, over the %d budget", len(b), evidenceBudget)
+	}
+	if !strings.Contains(b, "<code>0.log</code>") || !strings.Contains(b, "more file(s) not shown") || strings.Contains(b, "<code>3.log</code>") {
+		t.Errorf("want the first file in, and the rest named by count:\n%s", b[len(b)-600:])
+	}
+}
+
 // An evidence file that cannot be read is not dropped silently: nothing posts and the pending
 // file stays, so the next flush, with the file fixed, posts it whole.
 func TestFlushKeepsTheFileWhenEvidenceCannotBeRead(t *testing.T) {

@@ -423,6 +423,8 @@ first, so the newest run's labels are the ones left standing. For each:
   Otherwise the file is posted as it is, with `--attach` for every image and video in the run
   dir's `evidence/`. Text files there go in a second comment, each in a `<details>`, marked
   `<!-- review-loop:run=<id> evidence -->` and posted once; anything else is named on stderr.
+  That comment is kept under GitHub's body limit as rendered, fences and wrappers included: a
+  file past the budget is cut, and once no room is left the remaining files are named by count.
   A landed report whose body still holds an image's or video's absolute path went up without
   it (`pr-report` posts over REST, which cannot attach), so those files are attached in a
   comment of their own, marked `<!-- review-loop:run=<id> media -->` and posted once.

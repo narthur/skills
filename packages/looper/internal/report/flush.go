@@ -513,38 +513,53 @@ const evidenceBudget = 60000
 var backticksRe = regexp.MustCompile("`+")
 
 // evidenceBody is the second comment: each text file in a collapsed <details>, fenced with
-// one more backtick than the longest run inside it. A file past the budget is cut, and says
-// where the whole of it is.
+// one more backtick than the longest run inside it. The whole rendered body stays under the
+// budget: each file's wrapper, name, fences and cut notice count against it, a file past it is
+// cut and says where the whole of it is, and once no room is left the rest are named by count.
 func evidenceBody(id string, files []string) (string, error) {
+	const section = "\n<details><summary><code>%s</code></summary>\n\n%stext\n%s\n%s\n%s</details>\n"
 	var b strings.Builder
 	b.WriteString(evidenceMarker(id) + "\n### Text evidence for run " + id + "\n")
-	for _, f := range files {
+	for i, f := range files {
 		raw, err := os.ReadFile(f)
 		if err != nil {
 			return "", err
 		}
 		content := string(raw)
-		left := evidenceBudget - b.Len() - 300
-
+		name := html.EscapeString(filepath.Base(f))
+		fence := fenceFor(content)
+		cutNote := func(n int) string {
+			return fmt.Sprintf("\n\n_Cut at %d of %d bytes; the whole file is %s on the machine that ran the review._\n", n, len(raw), f)
+		}
+		omitted := fmt.Sprintf("\n_%d more file(s) not shown, for GitHub's comment limit; they are in %s on the machine that ran the review._\n",
+			len(files)-i, filepath.Dir(f))
+		// Everything but the content, at its longest, plus room to say the rest were left out.
+		left := evidenceBudget - b.Len() - len(fmt.Sprintf(section, name, fence, "", fence, cutNote(len(raw)))) - len(omitted)
+		if left <= 0 {
+			b.WriteString(omitted)
+			break
+		}
 		cut := ""
 		if left < len(content) {
-			if left < 0 {
-				left = 0
-			}
 			for left > 0 && !utf8.RuneStart(content[left]) {
 				left--
 			}
-			cut = fmt.Sprintf("\n\n_Cut at %d of %d bytes; the whole file is %s on the machine that ran the review._\n", left, len(raw), f)
+			cut = cutNote(left)
 			content = content[:left]
+			fence = fenceFor(content) // never longer than the whole file's
 		}
-		fence := "```"
-		for _, m := range backticksRe.FindAllString(content, -1) {
-			if len(m) >= len(fence) {
-				fence = strings.Repeat("`", len(m)+1)
-			}
-		}
-		fmt.Fprintf(&b, "\n<details><summary><code>%s</code></summary>\n\n%stext\n%s\n%s\n%s</details>\n",
-			html.EscapeString(filepath.Base(f)), fence, strings.TrimRight(content, "\n"), fence, cut)
+		fmt.Fprintf(&b, section, name, fence, strings.TrimRight(content, "\n"), fence, cut)
 	}
 	return b.String(), nil
+}
+
+// fenceFor is a code fence one backtick longer than the longest run of them in content.
+func fenceFor(content string) string {
+	fence := "```"
+	for _, m := range backticksRe.FindAllString(content, -1) {
+		if len(m) >= len(fence) {
+			fence = strings.Repeat("`", len(m)+1)
+		}
+	}
+	return fence
 }
