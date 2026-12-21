@@ -341,6 +341,40 @@ func TestFlushOrdersRunsByInstantNotString(t *testing.T) {
 	}
 }
 
+// The older run's label fails and the newer run's succeeds. Deleting the newer file would leave
+// the older one alone, and the retry would apply its labels last, over the newer run's. So the
+// newer file is kept too, and the retry relabels both, oldest first.
+func TestFlushKeepsNewerRunsBehindAKeptOlderOne(t *testing.T) {
+	f := newFlushFixture(t)
+	older := f.run(t, "older", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "high")
+	newer := f.run(t, "newer", "feat", f.planned, f.tip, "2026-12-02T10:00:00-05:00", "low")
+	log := f.gh(t, "", "labels[]=risk:high")
+	out, _, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if !errors.Is(err, ErrFlushKept) || !strings.HasPrefix(out, "older\tkept\t") || !strings.Contains(out, "\nnewer\tkept\tposted and labelled, but older run older was kept") {
+		t.Errorf("err %v, stdout %q", err, out)
+	}
+	if !exists(older) || !exists(newer) {
+		t.Errorf("files kept: older %v newer %v", exists(older), exists(newer))
+	}
+	if got := calls(t, log); !strings.Contains(got, "labels[]=risk:low") {
+		t.Errorf("the newer run was not labelled:\n%s", got)
+	}
+	mo, _ := evidence.Marker("older")
+	mn, _ := evidence.Marker("newer")
+	log = f.gh(t, by("me", mo+"\n")+"\n"+by("me", mn+"\n"), "no-such-failure")
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if err != nil || out != "older\tlanded\talready on PR #7; labelled, pending file deleted\nnewer\tlanded\talready on PR #7; labelled, pending file deleted\n" {
+		t.Errorf("retry: err %v, stdout %q\n%s", err, out, diag)
+	}
+	got := calls(t, log)
+	if hi, lo := strings.LastIndex(got, "labels[]=risk:high"), strings.LastIndex(got, "labels[]=risk:low"); hi < 0 || lo < hi {
+		t.Errorf("retry did not leave the newer run's risk label last:\n%s", got)
+	}
+	if exists(older) || exists(newer) {
+		t.Errorf("retry left files: older %v newer %v", exists(older), exists(newer))
+	}
+}
+
 // A URL points gh at its repo through GH_REPO, which gh uses for {owner}/{repo} too.
 func TestFlushTakesAPRURL(t *testing.T) {
 	f := newFlushFixture(t)

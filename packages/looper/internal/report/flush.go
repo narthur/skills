@@ -168,14 +168,19 @@ func Flush(p FlushParams) error {
 		diag("PR #%d's comments could not be read, so no report is posted: %v", num, err)
 	}
 
-	kept := false
+	// keptBy is the oldest run kept so far. Every newer run's file is kept with it, though it
+	// posts and labels: deleting it would leave the older file alone on disk, and the next flush
+	// would then apply the older run's labels last, over the newer run's. Kept, both are retried
+	// together, oldest first, and the newest labels stand.
+	keptBy := ""
 	for _, id := range ids {
-		outcome, detail := flushOne(p, id, runs[id], repoID, num, pr, commentsRead, own, diag)
+		outcome, detail := flushOne(p, id, runs[id], repoID, num, pr, commentsRead, own, keptBy, diag)
 		fmt.Fprintf(out, "%s\t%s\t%s\n", id, outcome, detail)
-		if outcome == FlushKept {
-			kept = true
+		if outcome == FlushKept && keptBy == "" {
+			keptBy = id
 		}
 	}
+	kept := keptBy != ""
 	if kept {
 		return ErrFlushKept
 	}
@@ -248,7 +253,7 @@ func otherRepo(run map[string]any, repo string) bool {
 }
 
 func flushOne(p FlushParams, id string, run map[string]any, repoID string, num int, pr prHead,
-	commentsRead bool, own []string, diag func(string, ...any)) (string, string) {
+	commentsRead bool, own []string, keptBy string, diag func(string, ...any)) (string, string) {
 	path, ok := evidence.PendingPath(id)
 	if !ok {
 		return FlushKept, "no run dir for this id"
@@ -321,6 +326,10 @@ func flushOne(p FlushParams, id string, run map[string]any, repoID string, num i
 		labelFailed: &failed}, strconv.Itoa(num), diag)
 	if failed {
 		return FlushKept, "a label command failed; the next flush retries the labels without reposting"
+	}
+	if keptBy != "" {
+		return FlushKept, fmt.Sprintf("posted and labelled, but older run %s was kept, so this file stays: "+
+			"the retry applies both runs' labels again, oldest first, so this run's stand", keptBy)
 	}
 	if err := os.Remove(path); err != nil {
 		return FlushKept, fmt.Sprintf("posted and labelled, but the pending file could not be deleted: %v", err)
