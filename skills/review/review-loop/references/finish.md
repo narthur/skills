@@ -73,9 +73,19 @@ the PR exists, run, with the sandbox off since it runs `gh` itself:
 from any checkout of the repo. It posts every pending report of the runs planned on the PR's head
 branch that belong to the PR (SKILL.md Step 0c gives the check), with its evidence and owed labels, and deletes each file it flushed (SKILL.md Step 0c
 says what each output line means). Before it existed, a report waited for the next review-loop
-run's Step 0c, and a PR opened after the last run never got its summary or labels. When this
-session ends with no PR, say in the final report that the report is pending, with its run id and
-this command, so whoever opens the PR knows to run it.
+run's Step 0c, and a PR opened after the last run never got its summary or labels.
+
+Then, for each run whose line reads `posted` or `landed`, **Read `references/report-format.md`**
+and follow step 2 of its *Backfilling a deferred report* section: reconcile the PR description
+(SKILL.md Step 14), and run any evidence or measurement gate that never ran. `pr-flush` has
+deleted the pending file by then, so a later Step 0c finds nothing that would prompt either.
+Reconcile only for a clean exit, as above: `looper record show --run-id <id> | jq -r .outcome`
+reads `clean`. A line reading `kept` leaves the file, and both wait for
+the retry.
+
+When this session ends with no PR, say in the final report that the report is pending, with its
+run id and this command, and that the description reconcile follows it, so whoever opens the PR
+knows to do both.
 
 ## 2. Record the reviewed commit
 
