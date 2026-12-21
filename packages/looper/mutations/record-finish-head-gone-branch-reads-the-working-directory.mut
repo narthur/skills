@@ -1,0 +1,10 @@
+target: internal/record/write.go
+verify: go test ./internal/record/ -count=1 -run 'TestFinishOnAGoneOrRecutBranchRecordsThePlannedHead'
+expect: --- FAIL:
+why:    a branch deleted after its merge no longer resolves; falling back to the working directory instead of the planned head records whatever checkout the shell sits in.
+--- old
+	if planned != "" {
+		return planned
+--- new
+	if false {
+		return planned

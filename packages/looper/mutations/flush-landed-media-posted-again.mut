@@ -1,0 +1,8 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushAttachesTheMediaALandedReportLacks'
+expect: --- FAIL:
+why:    the media comment's own marker is what stops a retry posting the same images again, on every flush that a later step keeps.
+--- old
+	if unsent := localRefs(landedBody, attach); landed && len(unsent) > 0 && !posted(own, mediaMarker(id)) {
+--- new
+	if unsent := localRefs(landedBody, attach); landed && len(unsent) > 0 {

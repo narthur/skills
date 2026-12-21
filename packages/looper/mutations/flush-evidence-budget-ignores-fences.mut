@@ -1,0 +1,8 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestEvidenceBodyBudgetsTheWholeComment'
+expect: --- FAIL:
+why:    a file of 25,000 backticks needs two 25,001-backtick fences; a budget on the content alone renders a 75,000-character body that GitHub refuses on every retry.
+--- old
+		left := evidenceBudget - b.Len() - len(fmt.Sprintf(section, name, fence, "", fence, cutNote(len(raw)))) - len(omitted)
+--- new
+		left := evidenceBudget - b.Len() - len(fmt.Sprintf(section, name, "", "", "", cutNote(len(raw)))) - len(omitted)

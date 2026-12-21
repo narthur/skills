@@ -1,0 +1,9 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushKeepsTheFileWhenAStrayLabelMayStand'
+expect: --- FAIL:
+why:    an unknown review:* label whose removal failed still contradicts the run's labels; not marking that let pr-flush delete the file and report it posted.
+--- old
+			diag("label %s not removed, so it contradicts this run's labels: %s", name, firstLine(r.Err))
+			p.failLabel()
+--- new
+			diag("label %s not removed, so it contradicts this run's labels: %s", name, firstLine(r.Err))

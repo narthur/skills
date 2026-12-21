@@ -122,106 +122,76 @@ Remaining <50 findings (low confidence, not surfaced):
 
 ## Backfilling a deferred report (Step 0c)
 
-The deferred file ends with an HTML comment naming the `review:<convergence>` label still owed: with
-no PR there was nothing to label, so on a fresh branch — the common case, since the push gate forces
-loop-then-push-then-PR — the deferring run never applied it. Post the file **as it is**, because it
-carries the narrative and a re-render would not (`looper pr-report` re-renders the record but reads
-the narrative only from `--findings-file` or the run dir's `narrative.md`, which a later session cannot vouch for). Then apply the label by hand,
-as the note says. Notes from looper v0.2.4 name `gh pr edit <n> --add-label review:<convergence>`,
-which is GraphQL; newer ones name the REST call below. Use the REST calls whatever the note says.
-Notes written by looper v0.2.3 or earlier suggest `looper pr-report --run-id <id> --label` instead,
-which does not do this: `--label` takes effect only with `--post`, and `--post` would add a second
-comment. Read only the label from those.
+The deferred file ends with HTML comments naming the labels still owed: with no PR there was
+nothing to label, so on a fresh branch — the common case, since the push gate forces
+loop-then-push-then-PR — the deferring run never applied them. The file is posted **as it is**,
+because it carries the narrative and a re-render would not (`looper pr-report` re-renders the
+record but reads the narrative only from `--findings-file` or the run dir's `narrative.md`,
+which a later session cannot vouch for). `pr-flush` reads only the label names from the notes, so
+the command a note suggests does not matter: notes from looper v0.2.4 name
+`gh pr edit <n> --add-label review:<convergence>`, which is GraphQL, and notes from v0.2.3 or
+earlier name `looper pr-report --run-id <id> --label`, which would add a second comment. Run
+neither; `pr-flush` makes the label calls over REST, as `looper pr-report` does.
 
 Reached when `~/.local/bin/looper record pending --all` lists a file **and** a PR now exists for
 the branch printed beside it. `<n>` below is that branch's PR, which is not this branch's PR
 unless the listed branch is the one checked out. (Pending file but still no PR for its branch →
 leave it in place, continue the run, and list it in the report.)
 
-Run each `gh` below as its own command, with nothing chained, piped or redirected onto it: `gh`
-is excluded from the sandbox only when it runs alone, and inside the sandbox its TLS fails.
-
 **A file from another branch gets steps 1 and 3 only.** Its evidence and measurement plan are
 already in the file, and its screenshots are in its own run dir, so step 1 posts them as for this
-branch. Step 2 belongs to that branch's checkout, and its PR may already be merged; post it, label
-it, delete it, and say in this run's report if a gate never ran for it (step 2 says how to tell)
-or its description was not reconciled.
+branch. Step 2 belongs to that branch's checkout, and its PR may already be merged; say in this
+run's report if a gate never ran for it (step 2 says how to tell) or its description was not
+reconciled.
 
-1. Post the file's contents as a PR comment, attaching every file in the same run dir's
-   `evidence/` (the Step 13 screenshots and recordings; skip the flags when there is none). The
-   body references each by the same absolute path the `--attach` gives (`references/evidence-gate.md`
-   13c), so gh matches it whatever directory the command runs from, and rewrites it to the uploaded
-   asset. Write `<run dir>` with `~` expanded: the single quotes stop the shell expanding it, and a
-   `~/…` attach never matches a `/Users/…` reference. A file from before this rule references
-   `./evidence/…`; rewrite those references to the absolute path before posting:
+1. Post and label, with the sandbox off (it runs `gh` itself, and a sandboxed `gh` fails on TLS):
 
    ```bash
-   gh pr comment <n> -R <owner>/<repo> --body-file <run dir>/pending-report.md --attach '/Users/<you>/.claude/review-loop/run/<run_id>/evidence/after.png#Rows rendered after the fix'
+   ~/.local/bin/looper pr-flush -pr <n> -branch <branch>
    ```
 
-   Repeat `--attach` per file, up to 50. On GHES, or if the upload is rejected, follow the fallback
-   in `references/evidence-gate.md` 13c. `gh pr comment` is GraphQL: where it is refused while
-   REST works, post the body over REST instead (`-F` reads the file; the attachments then take
-   13c's fallback). When the file references evidence, upload those files with 13c's fallback
-   first and replace each absolute path in the file with its returned URL, since only `--attach`
-   rewrites them, and a comment posted with local paths shows broken images:
+   For each of the branch's runs that belongs to the PR (SKILL.md Step 0c gives the rule), it
+   posts the file unless its `<!-- review-loop:run=<id> -->` marker already opens a PR comment
+   written by gh's own user (another user's comment carrying the marker does not count),
+   attaching every image and video in the run dir's `evidence/`. The body references each by its
+   absolute path (`references/evidence-gate.md` 13c), and gh rewrites the reference to the
+   uploaded asset. Text files in `evidence/` go in a second comment, each in a `<details>`, under
+   the marker `<!-- review-loop:run=<id> evidence -->`, and that comment too is posted once. A
+   report that had already landed with an image's or video's absolute path still in its body
+   went up without that file, since `looper pr-report` posts over REST, so those files are
+   attached in a comment of their own under `<!-- review-loop:run=<id> media -->`, also once. Any
+   other file is named on stderr and not posted. A file from before the absolute-path rule
+   references `./evidence/…`: it is still posted as it is, so its images come out as attachments
+   appended to the comment rather than in place.
+
+   It then moves the labels the notes owe, as `looper pr-report --label` does: creates the
+   `review:<convergence>` label, adds it, and removes the other three and any `review:*` label
+   looper does not know, so one stands. From looper
+   v0.2.9 a second note moves the risk label the same way, or, reading `no risk label`, removes
+   every `risk:*` label. Notes written before v0.2.9 have no risk line, and their risk labels are
+   left alone. A file whose notes name no review label takes the convergence from the run record.
+
+   On GHES, or if the upload is rejected, the line for that run reads `kept`: follow the fallback
+   in `references/evidence-gate.md` 13c by hand.
+
+   `pr-flush` posts with `gh pr comment`, which is GraphQL, because only it takes `--attach`; its
+   label calls are REST. Where GraphQL is refused while REST works, the line reads `kept` with
+   `the comment failed`. Then post the body over REST yourself. When the file references
+   evidence, upload those files with 13c's fallback first and replace each absolute path in the
+   file with its returned URL, since only `--attach` rewrites them, and a comment posted with
+   local paths shows broken images:
 
    ```bash
    gh api 'repos/{owner}/{repo}/issues/<n>/comments' -F 'body=@<run dir>/pending-report.md'
    ```
 
-   Then label it with the convergence the note names (`label review:<convergence> still owed`).
-   Notes written by the retired Python name `pr-report.py` in their suggested command; read only
-   the label from them. Create the label first, so it gets its colour (a REST add would create it
-   plain), and remove the other three so two cannot stand at once. The add and the removal are
-   REST, the calls `looper` itself makes, because `gh pr edit` is GraphQL; write the colon as
-   `%3A` in a removal's path:
+   Then run `pr-flush` again: the landed marker skips the repost, and it moves the labels. Its
+   text-evidence comment is also `gh pr comment`, so a run with text files in `evidence/` stays
+   `kept` there; post those files the same way, by hand, under the marker
+   `<!-- review-loop:run=<id> evidence -->` as the first line, and run `pr-flush` once more.
 
-   ```bash
-   gh label create review:<convergence> --color <colour>
-   ```
-
-   ```bash
-   gh api -X POST 'repos/{owner}/{repo}/issues/<n>/labels' -f 'labels[]=review:<convergence>'
-   ```
-
-   ```bash
-   gh api -X DELETE 'repos/{owner}/{repo}/issues/<n>/labels/review%3A<other>'
-   ```
-
-   The create fails harmlessly when the label already exists. Run the removal once for each of
-   `converged`, `capped`, `halted`, `unknown` that is not this convergence, each as its own command,
-   and read a failure there as harmless only when its error says `Label does not exist`.
-
-   Colours match what `looper pr-report` uses: converged `0e8a16`, capped `fbca04`, halted
-   `d93f0b`, unknown `b60205`.
-
-   From looper v0.2.9 a second line moves the risk label the same way. Either it names
-   `label risk:<level> also owed` with its create and add commands, or it says `no risk label`
-   because the plan's inputs cannot say, and then every `risk:*` label comes off rather than one
-   left standing from an earlier run. Notes written before v0.2.9 have no risk line; leave the
-   risk labels alone for those.
-
-   ```bash
-   gh label create risk:<level> --color <colour>
-   ```
-
-   ```bash
-   gh api -X POST 'repos/{owner}/{repo}/issues/<n>/labels' -f 'labels[]=risk:<level>'
-   ```
-
-   ```bash
-   gh api -X DELETE 'repos/{owner}/{repo}/issues/<n>/labels/risk%3A<other>'
-   ```
-
-   The removal runs once for each of `high`, `medium`, `low` that is not this level, each as its
-   own command, as for the review label. For `no risk label`, there is no level to add, so only
-   the removal runs, once for each of the three.
-
-   Colours: high `d93f0b`, medium `fbca04`, low `0e8a16`.
-
-   Then confirm the labels as SKILL.md Step 14 says: both families, or only `review:*` for a note
-   with no risk line.
+   `pr-flush` does not read the labels back. Confirm them as SKILL.md Step 14 says: both
+   families, or only `review:*` for a note with no risk line.
 2. This branch's file only: reconcile the PR description (Step 14), which the no-PR exit couldn't
    do. Do **not** re-run the evidence or measurement gate: both ran before the push, and step 1
    posted what they produced. Run one now only if it **never ran** for that run, which is the case
@@ -239,11 +209,12 @@ or its description was not reconciled.
    - the plan's or the finish's reason gives a missing PR or a deferral to Step 0c as the cause
      (`no PR to attach evidence to — deferred, not dropped (Step 0c)`, say);
    - the finish entry is status `failed` with reason exactly `unaccounted at finish`, which is what
-     `--allow-unaccounted` writes, and the file step 1 posted has no `## Manual testing evidence`
+     `--allow-unaccounted` writes, and the report step 1 posted (read it on the PR: the file is gone
+     once its `pr-flush` line read `posted` or `landed`) has no `## Manual testing evidence`
      (or, for the measurement gate, `## Impact measurement`) section. With the section there, the
      gate ran and only its record is missing.
 
    For one that never ran, run it now against the pushed branch, with the PR existing, and post its
    result.
-3. Delete the pending file, but only once the post (or, for a file whose marker had already landed, nothing) and every label command in step 1 succeeded. If any failed, keep it: the next Step 0c retries, and the landed marker then skips the repost.
+3. `pr-flush` deletes the pending file itself, but only once the post (or, for a file whose marker had already landed, nothing) and every label call succeeded. If any failed, its line reads `kept` and the file stays. So does a newer run's file whose post and labels succeeded while an older run of the same PR was kept (`older run <id> was kept`): fix the older run's reason, and the next flush clears both. The next Step 0c retries, and the landed marker then skips the repost. If a line keeps reading `kept` with `a label command failed`, move the labels by hand over REST. The stderr diag names the call that failed, or says the PR's labels could not be read; then read them with `gh api 'repos/{owner}/{repo}/issues/<n>/labels?per_page=100'`. Add with `gh api -X POST 'repos/{owner}/{repo}/issues/<n>/labels' -f 'labels[]=<label>'`, as the pending note's add line shows. Remove the other labels of each family, and any `review:*` or `risk:*` label looper does not know, with `gh api -X DELETE 'repos/{owner}/{repo}/issues/<n>/labels/<family>%3A<word>'`. For a file with no risk note at all (written before looper v0.2.9), leave every `risk:*` label as it stands; for one whose note says `no risk label`, remove every `risk:*` label. Confirm the labels as SKILL.md Step 14 says, then delete the file: the comment landed before any label call ran.
 4. This branch's file only: if HEAD still equals the reviewed sha the deferral was recorded at (nothing changed since), this backfill **was** the reason to run — report what you posted and exit without re-reviewing. Otherwise continue into the loop normally to review the new commits.

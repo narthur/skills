@@ -79,6 +79,8 @@ func TestExitCodes(t *testing.T) {
 	}{
 		{"no arguments", nil, 2, "usage"},
 		{"unknown command", []string{"frobnicate"}, 2, "unknown command"},
+		{"pr-flush with no PR", []string{"pr-flush"}, 1, "-pr is required"},
+		{"pr-flush with a bad run id", []string{"pr-flush", "-pr", "7", "-run-id", "../x"}, 1, "not a usable run id"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, _, errOut := doRun(t, tc.args...)

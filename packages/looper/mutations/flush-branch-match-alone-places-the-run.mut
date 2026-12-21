@@ -1,0 +1,9 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushNeedsTheBranchOrTheFinishHead'
+expect: --- FAIL:
+why:    without a matching branch, head_at_finish is the second witness that a run is this PR's; dropping it accepts any run whose planned head is in the PR, such as an earlier branch's run that this branch was cut from.
+--- old
+	in, why = isAncestor(repo, finished, pr.Head.SHA)
+	return in && why == "", why
+--- new
+	return true, ""

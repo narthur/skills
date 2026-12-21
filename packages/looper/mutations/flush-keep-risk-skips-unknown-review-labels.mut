@@ -1,0 +1,15 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushOldReportStillRemovesAnUnknownReviewLabel'
+expect: --- FAIL:
+why:    a pending report from before v0.2.9 leaves the risk labels alone; returning early for it also skipped the removal of unknown review:* labels, so a stray review:pending stood beside the run's own review label.
+--- old
+	if p.KeepRisk {
+		// Not a return: the unknown review:* labels below still come off. strayLabels leaves
+		// every risk:* label out under KeepRisk.
+		diag("risk labels left as they stand: the report's notes name no risk level")
+	} else if want, ok := Risks[p.Risk]; ok {
+--- new
+	if p.KeepRisk {
+		diag("risk labels left as they stand: the report's notes name no risk level")
+		return
+	} else if want, ok := Risks[p.Risk]; ok {

@@ -1,0 +1,9 @@
+target: internal/report/post.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushKeepsTheFileWhenAStrayLabelMayStand'
+expect: --- FAIL:
+why:    with the PR's labels unread no stray review:* or risk:* label can be named or removed; not marking that let pr-flush delete the file and leave the stray with nothing to retry.
+--- old
+		// Post's checkLabels reports that; under Flush this keeps the file for a retry.
+		p.failLabel()
+--- new
+		// Post's checkLabels reports that; under Flush this keeps the file for a retry.

@@ -1,0 +1,8 @@
+target: internal/record/write.go
+verify: go test ./internal/record/ -count=1 -run 'TestFinishOnAGoneOrRecutBranchRecordsThePlannedHead'
+expect: --- FAIL:
+why:    a branch deleted and cut again from main still resolves, so taking its tip without checking it descends from the planned head records main's HEAD, which is narthur/skills#31 again.
+--- old
+			if planned == "" || run.Run(dir, 10*time.Second, "git", "merge-base", "--is-ancestor", planned, tip).Code == 0 {
+--- new
+			if true {

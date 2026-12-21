@@ -1,0 +1,8 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushAttachesTheMediaALandedReportLacks'
+expect: --- FAIL:
+why:    a report flushed with --attach had its local paths rewritten to uploads; treating every evidence image as missing posts a second copy of each.
+--- old
+		if body != "" && strings.Contains(body, f) {
+--- new
+		if body != "" {

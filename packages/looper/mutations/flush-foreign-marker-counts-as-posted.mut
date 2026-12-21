@@ -1,0 +1,8 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushIgnoresAMarkerItDidNotPost'
+expect: --- FAIL:
+why:    anyone who can comment on the PR can paste a run's marker; counting their comment as the post skips the report and deletes the pending file, its only copy, unposted.
+--- old
+		if cm.Login == login {
+--- new
+		if true {

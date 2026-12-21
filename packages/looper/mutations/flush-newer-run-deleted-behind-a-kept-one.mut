@@ -1,0 +1,10 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushKeepsNewerRunsBehindAKeptOlderOne'
+expect: --- FAIL:
+why:    an older run kept for a retry while a newer run's file is deleted leaves the older file alone on disk, so the next flush applies its labels last and replaces the newer run's review and risk labels.
+--- old
+	if keptBy != "" {
+		return FlushKept,
+--- new
+	if keptBy == "never" {
+		return FlushKept,

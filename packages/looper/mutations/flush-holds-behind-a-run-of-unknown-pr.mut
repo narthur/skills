@@ -1,0 +1,8 @@
+target: internal/report/flush.go
+verify: go test ./internal/report -run 'TestFlushDoesNotHoldBehindARunOfUnknownPR$' -count=1
+expect: --- FAIL:
+why: A run kept before belongs() confirms it is this PR's (no head, no record, no run dir) never labels the PR, so holding newer files behind it keeps them on every flush for good. Only a confirmed run may hold the rest.
+--- old
+			if ours && keptBy == "" {
+--- new
+			if keptBy == "" {

@@ -1,0 +1,13 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestEvidenceBodyBudgetsTheWholeComment'
+expect: --- FAIL:
+why:    once the budget is spent, a wrapper and cut notice for every remaining file still push the body past GitHub's limit.
+--- old
+		if left <= 0 {
+			b.WriteString(omitted)
+			break
+		}
+--- new
+		if left <= 0 {
+			left = 0
+		}

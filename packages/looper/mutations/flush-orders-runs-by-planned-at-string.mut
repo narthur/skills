@@ -1,0 +1,9 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushOrdersRunsByInstantNotString'
+expect: --- FAIL:
+why:    planned_at carries the local UTC offset, so comparing the strings misorders runs either side of a DST change; the older run then labels last and its labels replace the newer run's.
+--- old
+	return at.Before(bt)
+--- new
+	_, _ = at, bt
+	return as < bs
