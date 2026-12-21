@@ -1,0 +1,8 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushAttachesTheMediaALandedReportLacks'
+expect: --- FAIL:
+why:    pr-report posts over REST, with no --attach, so a report that landed that way has its images as local paths; skipping them deletes the pending file and the run's media never reaches the PR.
+--- old
+	if unsent := localRefs(landedBody, attach); landed && len(unsent) > 0 && !posted(own, mediaMarker(id)) {
+--- new
+	if unsent := localRefs(landedBody, attach); landed && len(unsent) > 0 && false {

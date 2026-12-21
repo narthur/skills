@@ -1,0 +1,8 @@
+target: internal/report/flush.go
+verify: go test ./internal/report/ -count=1 -run 'TestFlushAttachesTheMediaALandedReportLacks'
+expect: --- FAIL:
+why:    a failed media comment that still deletes the pending file leaves no retry, and the run's images stay only on the machine that ran the review.
+--- old
+			return FlushKept, "the report had landed without its media, and the media comment failed: " + firstLine(r.Err)
+--- new
+			diag("the report had landed without its media, and the media comment failed: " + firstLine(r.Err))

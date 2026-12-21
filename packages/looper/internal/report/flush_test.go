@@ -178,6 +178,70 @@ func TestFlushDoesNotRepostALandedReport(t *testing.T) {
 	}
 }
 
+// `pr-report` posts over REST, with no --attach, so a report can land with its images still
+// local paths. pr-flush attaches those in a comment of their own, once; a landed body whose
+// references gh already rewrote gets none.
+func TestFlushAttachesTheMediaALandedReportLacks(t *testing.T) {
+	f := newFlushFixture(t)
+	path := f.run(t, "r12", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	ev := filepath.Join(filepath.Dir(path), "evidence")
+	if err := os.MkdirAll(ev, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	png := filepath.Join(ev, "after.png")
+	if err := os.WriteFile(png, []byte("\x89PNG\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := evidence.Marker("r12")
+	log := f.gh(t, by("me", m+"\n![after]("+png+")\n"), "no-such-failure")
+	out, diag, err := flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store})
+	if err != nil || !strings.HasPrefix(out, "r12\tlanded\t") || exists(path) {
+		t.Fatalf("err %v, stdout %q, file kept: %v\n%s", err, out, exists(path), diag)
+	}
+	got := calls(t, log)
+	if !strings.Contains(got, "pr comment 7 --body "+mediaMarker("r12")) || !strings.Contains(got, "--attach "+png+"\n") || strings.Contains(got, "--body-file") {
+		t.Errorf("want the media attached under its own marker and no repost:\n%s", got)
+	}
+
+	// Its media comment failing keeps the file; the retry, with that comment landed, posts nothing.
+	path = f.run(t, "r13", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	ev = filepath.Join(filepath.Dir(path), "evidence")
+	if err := os.MkdirAll(ev, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	png = filepath.Join(ev, "after.png")
+	if err := os.WriteFile(png, []byte("\x89PNG\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = evidence.Marker("r13")
+	f.gh(t, by("me", m+"\n![after]("+png+")\n"), "media -->")
+	out, _, err = flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store, RunIDs: []string{"r13"}})
+	if !errors.Is(err, ErrFlushKept) || !strings.HasPrefix(out, "r13\tkept\tthe report had landed without its media") || !exists(path) {
+		t.Errorf("err %v, stdout %q, file kept: %v", err, out, exists(path))
+	}
+	log = f.gh(t, by("me", m+"\n![after]("+png+")\n")+"\n"+by("me", mediaMarker("r13")+"\n"), "no-such-failure")
+	out, _, err = flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store, RunIDs: []string{"r13"}})
+	if err != nil || !strings.HasPrefix(out, "r13\tlanded\t") || strings.Contains(calls(t, log), "pr comment") {
+		t.Errorf("retry: err %v, stdout %q\n%s", err, out, calls(t, log))
+	}
+
+	// gh rewrote the reference when the report went up with --attach: nothing to add.
+	path = f.run(t, "r14", "feat", f.planned, f.tip, "2026-12-01T10:00:00-05:00", "low")
+	ev = filepath.Join(filepath.Dir(path), "evidence")
+	if err := os.MkdirAll(ev, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ev, "after.png"), []byte("\x89PNG\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = evidence.Marker("r14")
+	log = f.gh(t, by("me", m+"\n![after](https://github.com/user-attachments/assets/x)\n"), "no-such-failure")
+	out, _, err = flush(t, FlushParams{Repo: f.repo, PR: "7", Store: f.store, RunIDs: []string{"r14"}})
+	if err != nil || !strings.HasPrefix(out, "r14\tlanded\t") || strings.Contains(calls(t, log), "pr comment") {
+		t.Errorf("uploaded media posted again: err %v, stdout %q\n%s", err, out, calls(t, log))
+	}
+}
+
 // Anyone who can comment can paste a run's marker. Another user's comment carrying it, or the
 // user's own comment quoting it below its first line, is not the post: the report still posts,
 // and the file goes only after that.

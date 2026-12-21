@@ -247,6 +247,31 @@ func plannedBefore(a, b map[string]any) bool {
 	return at.Before(bt)
 }
 
+// firstPosted is the first of own that opens with marker, or "".
+func firstPosted(own []string, marker string) string {
+	for _, b := range own {
+		if strings.HasPrefix(b, marker) {
+			return b
+		}
+	}
+	return ""
+}
+
+// localRefs is the files of attach whose absolute path body still contains: not uploaded.
+func localRefs(body string, attach []string) []string {
+	var out []string
+	for _, f := range attach {
+		if body != "" && strings.Contains(body, f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func mediaMarker(id string) string {
+	return fmt.Sprintf("<!-- review-loop:run=%s media -->", id)
+}
+
 func otherRepo(run map[string]any, repo string) bool {
 	r, ok := run["repo"].(string)
 	return ok && r != repo
@@ -283,6 +308,7 @@ func flushOne(p FlushParams, id string, run map[string]any, repoID string, num i
 
 	marker, _ := evidence.Marker(id)
 	landed := posted(own, marker)
+	landedBody := firstPosted(own, marker)
 	attach, text, other, werr := evidenceFiles(id)
 	if werr != nil {
 		return FlushKept, "its evidence could not be read: " + werr.Error()
@@ -299,6 +325,22 @@ func flushOne(p FlushParams, id string, run map[string]any, repoID string, num i
 			return FlushKept, "the comment failed: " + firstLine(r.Err)
 		}
 		diag("run %s: posted to PR #%d", id, num)
+	}
+	// A report that landed without its media: `pr-report` posts over REST, which has no
+	// --attach, so a PR opened between the evidence gate and Step 14 got a body whose images
+	// are still local paths. gh rewrites each path it uploads, so a path still in the body is
+	// one that never went up. Those go in a comment of their own, under their own marker, so a
+	// retry does not post them twice; until it lands, the file is kept.
+	if unsent := localRefs(landedBody, attach); landed && len(unsent) > 0 && !posted(own, mediaMarker(id)) {
+		args := []string{"pr", "comment", strconv.Itoa(num), "--body", mediaMarker(id) + "\n### Media evidence for run " + id +
+			"\n\nThe report above was posted without these, so its references to them are local paths.\n"}
+		for _, f := range unsent {
+			args = append(args, "--attach", f)
+		}
+		if r := sh(p.Repo, "gh", args...); !r.Runnable || r.Code != 0 {
+			return FlushKept, "the report had landed without its media, and the media comment failed: " + firstLine(r.Err)
+		}
+		diag("run %s: posted %d image or video file(s) the landed report lacked to PR #%d", id, len(unsent), num)
 	}
 	if len(text) > 0 && !posted(own, evidenceMarker(id)) {
 		eb, err := evidenceBody(id, text)

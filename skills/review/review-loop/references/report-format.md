@@ -156,7 +156,10 @@ reconciled.
    attaching every image and video in the run dir's `evidence/`. The body references each by its
    absolute path (`references/evidence-gate.md` 13c), and gh rewrites the reference to the
    uploaded asset. Text files in `evidence/` go in a second comment, each in a `<details>`, under
-   the marker `<!-- review-loop:run=<id> evidence -->`, and that comment too is posted once. Any
+   the marker `<!-- review-loop:run=<id> evidence -->`, and that comment too is posted once. A
+   report that had already landed with an image's or video's absolute path still in its body
+   went up without that file, since `looper pr-report` posts over REST, so those files are
+   attached in a comment of their own under `<!-- review-loop:run=<id> media -->`, also once. Any
    other file is named on stderr and not posted. A file from before the absolute-path rule
    references `./evidence/…`: it is still posted as it is, so its images come out as attachments
    appended to the comment rather than in place.
