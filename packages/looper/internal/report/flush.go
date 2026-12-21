@@ -220,12 +220,7 @@ func ownComments(repo string, num int) ([]string, error) {
 // posted reports whether one of own opens with marker, as every body looper posts does; a
 // comment quoting the marker further down is not the post.
 func posted(own []string, marker string) bool {
-	for _, b := range own {
-		if strings.HasPrefix(b, marker) {
-			return true
-		}
-	}
-	return false
+	return firstPosted(own, marker) != ""
 }
 
 // plannedBefore orders runs by when they were planned. planned_at carries the local UTC offset,
