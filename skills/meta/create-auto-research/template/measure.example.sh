@@ -11,4 +11,5 @@ BUILD_PERF=1 pnpm build >&2   # instrumentation only runs with BUILD_PERF set
 end=$(now)
 
 echo "build_time=$(awk -v a="$start" -v b="$end" 'BEGIN { printf "%.3f", b - a }')"
-echo "fetch_calls=$(cat .build-perf-requests.txt)"
+fetch_calls=$(cat .build-perf-requests.txt)  # own line, so a missing file fails the script
+echo "fetch_calls=$fetch_calls"

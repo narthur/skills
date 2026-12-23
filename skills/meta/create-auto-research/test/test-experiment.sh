@@ -130,7 +130,7 @@ code run
 case "$(tr_ Verdict HEAD~1)" in "reverted (score gain 0.5 not past noise 1)") ok "reverted reason recorded" ;; *) bad "reason: $(tr_ Verdict HEAD~1)" ;; esac
 
 experiment "perf: loosen noise" score=2
-sed -i.bak 's/^NOISE=1$/NOISE=100/' "$d/auto-research.conf" && mv "$d/auto-research.conf.bak" "$TMPDIR/conf.bak.$$"
+sed -i.bak 's/^NOISE=1$/NOISE=100/' "$d/auto-research.conf" && mv "$d/auto-research.conf.bak" "${TMPDIR:-/tmp}/conf.bak.$$"
 git add -A && git commit --quiet --amend --no-edit
 code run
 [ $rc -eq 3 ] && ok "edited conf refused" || bad "conf tamper rc=$rc $out"
@@ -141,6 +141,21 @@ code run
 [ $rc -eq 5 ] && grep -q 'ignored measure.sh line' <<<"$out" && ok "missing metric is exit 5, odd line reported" || bad "missing rc=$rc $out"
 code revert "measurement broke"
 [ $rc -eq 1 ] && [ "$(cat score)" = 3 ] && ok "revert after exit 5" || bad "revert2 rc=$rc $out"
+
+experiment "perf: malformed number" score=.
+code run
+[ $rc -eq 5 ] && ok "malformed number is exit 5" || bad "malformed rc=$rc $out"
+code revert "malformed"
+
+experiment "perf: inside noise" score=2.9
+code run
+git reset --quiet --hard HEAD~1   # as if the revert never ran
+code run
+r1=$rc o1=$out
+experiment "perf: stacked" score=2
+code run
+[ $r1 -eq 2 ] && grep -q 'revert never happened' <<<"$o1" && [ $rc -eq 2 ] && ok "unfinished revert blocks the next run" || bad "unfinished revert r1=$r1 rc=$rc $o1 $out"
+git reset --quiet --hard HEAD~1 && git revert --no-edit --quiet HEAD >/dev/null
 
 sed -i.bak 's/^MAIN_DIRECTION=lower$/MAIN_DIRECTION=Lower/' "$d/auto-research.conf"
 code history

@@ -60,7 +60,8 @@ GUARDS=${GUARDS:-}
 CHECK_CMD=${CHECK_CMD:-}
 PROTECT=${PROTECT:-}
 
-num_re='^-?[0-9.]+(e[-+]?[0-9]+)?$'
+# A number: digits with at most one point, at least one digit, optional exponent.
+num_re='^-?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][-+]?[0-9]+)?$'
 case "$MAIN_DIRECTION" in lower | higher) ;; *) die "MAIN_DIRECTION must be lower or higher, not '$MAIN_DIRECTION'" ;; esac
 for spec in $GUARDS; do
   IFS=: read -r gname gdir glimit <<<"$spec"
@@ -84,9 +85,13 @@ collect() { # $1 = runs; runs measure.sh that many times, prints only metric lin
     rc=0
     out=$(bash "$here/measure.sh") || rc=$?
     [ "$rc" -eq 0 ] || die "measure.sh exited $rc on run $i/$n" 5
-    printf '%s\n' "$out" | awk -v i="$i" '
-      /^[A-Za-z_][A-Za-z0-9_]*=-?[0-9.]+(e[-+]?[0-9]+)?$/ { print; next }
-      NF { print "ignored measure.sh line (run " i "): " $0 > "/dev/stderr" }'
+    printf '%s\n' "$out" | awk -v i="$i" -v re="${num_re#^}" '
+      $0 ~ "^[A-Za-z_][A-Za-z0-9_]*=" re {
+        k = $0; sub(/=.*/, "", k)
+        if (seen[k]++) { print "error: " k " printed twice in run " i > "/dev/stderr"; exit 5 }
+        print; next
+      }
+      NF { print "ignored measure.sh line (run " i "): " $0 > "/dev/stderr" }' || die "measure.sh output rejected on run $i/$n" 5
     echo "measure run $i/$n done" >&2
   done
 }
@@ -99,13 +104,20 @@ measure_avg() { # $1 = number of runs; prints a metric set of means
     END {
       for (k in c) if (c[k] != n) { print "error: " k " printed in " c[k] " of " n " runs" > "/dev/stderr"; exit 5 }
       sep = ""
-      for (k in s) { v = sprintf("%.4f", s[k] / c[k]); sub(/\.?0+$/, "", v); out = out sep k "=" v; sep = ";" }
+      for (k in s) { out = out sep k "=" sprintf("%.10g", s[k] / c[k]); sep = ";" }
       print out
     }' || exit 5
 }
 
 val() { # $1 = metric set, $2 = name
   printf '%s\n' "$1" | tr ';' '\n' | awk -F= -v k="$2" '$1 == k { print $2; f = 1 } END { exit !f }'
+}
+
+need_metrics() { # $1 = newline-separated metric names; exit 5 unless main and every guard are there
+  local m spec
+  for m in "$MAIN_METRIC" $(for spec in $GUARDS; do echo "${spec%%:*}"; done); do
+    printf '%s\n' "$1" | grep -qx -- "$m" || die "measure.sh never printed $m (got: $(printf '%s\n' "$1" | tr '\n' ' '))" 5
+  done
 }
 
 gain() { # $1 = direction, $2 = reference, $3 = new; positive means better
@@ -146,14 +158,15 @@ metric_trailers() { # $1 = metric set -> one "Metric: k=v" per line
   printf '%s\n' "$1" | tr ';' '\n' | sed 's/^/Metric: /'
 }
 
-settled() { # $1 = commit; true if it has a verdict or reverts one that does
-  [ -n "$(trailer "$1" Verdict)" ] && return 0
+settled() { # $1 = commit; true if it is a baseline, kept, or the revert of a judged commit
+  case "$(trailer "$1" Verdict)" in reverted*) return 1 ;; ?*) return 0 ;; esac
   case "$(git log -1 --format=%B "$1")" in *"This reverts commit"*) [ -n "$(trailer "$1^" Verdict)" ] ;; *) return 1 ;; esac
 }
 
 need_experiment_head() { # sets global start
   start=$(run_start)
   [ -n "$start" ] || die "no run in progress on this branch; use: experiment.sh start"
+  case "$(trailer HEAD Verdict)" in reverted*) die "HEAD was judged reverted but the revert never happened; run: git revert --no-edit HEAD" ;; esac
   ! settled HEAD || die "HEAD is already settled (baseline, verdict or revert); commit the next experiment first"
   settled HEAD^ || die "HEAD must be exactly one experiment commit on top of the last verdict or revert; squash, or run the earlier one first"
   ! git diff --quiet HEAD^ HEAD || die "HEAD changes nothing; commit a real change"
@@ -174,16 +187,17 @@ streak_hint() { # failures in a row since the last kept experiment or baseline
 cmd_calibrate() {
   local n=${1:-10} all
   [[ $n =~ ^[0-9]+$ ]] && [ "$n" -ge 2 ] || die "calibrate needs N >= 2 to measure a spread"
+  run_checks || die "CHECK_CMD fails on unchanged code; fix that before calibrating" 4
   all=$(collect "$n") || exit $?
+  need_metrics "$(printf '%s\n' "$all" | cut -d= -f1 | sort -u)"
   # NOISE = 2 standard errors of the mean at the suggested RUNS (about 95%).
   printf '%s\n' "$all" | awk -F= -v main="$MAIN_METRIC" -v n="$n" '
-    /^[A-Za-z_][A-Za-z0-9_]*=-?[0-9.]+(e[-+]?[0-9]+)?$/ {
+    {
       k = $1; v = $2 + 0; s[k] += v; q[k] += v * v; c[k]++
       if (!(k in lo) || v < lo[k]) lo[k] = v
       if (!(k in hi) || v > hi[k]) hi[k] = v
     }
     END {
-      if (!(main in s)) { print "error: measure.sh never printed " main > "/dev/stderr"; exit 5 }
       for (k in c) if (c[k] != n) { print "error: " k " printed in " c[k] " of " n " runs" > "/dev/stderr"; exit 5 }
       runs = 1
       for (k in s) { m = s[k] / c[k]; var = q[k] / c[k] - m * m; sd[k] = var > 0 ? sqrt(var * c[k] / (c[k] - 1)) : 0; if (sd[k] > 0) runs = 5 }
@@ -203,7 +217,7 @@ cmd_start() {
   run_checks || die "CHECK_CMD fails on unchanged code; fix that before starting" 4
   local base
   base=$(measure_avg "$RUNS") || exit $?
-  val "$base" "$MAIN_METRIC" >/dev/null || die "measure.sh did not print $MAIN_METRIC (got: $base)" 5
+  need_metrics "$(printf '%s\n' "$base" | tr ';' '\n' | cut -d= -f1)"
   [ -z "$(git status --porcelain)" ] || die "CHECK_CMD or measure.sh left untracked files; gitignore them, or run will refuse every experiment: $(git status --porcelain | tr '\n' ' ')"
   local branch
   branch="auto-research/$NAME-$(date +%Y%m%d-%H%M%S)"
@@ -216,8 +230,15 @@ cmd_start() {
   echo "baseline: $base"
 }
 
+unchanged_since() { # $1 = HEAD when evaluation began; refuse to record if checks or measuring changed anything
+  [ "$(git rev-parse HEAD)" = "$1" ] || die "HEAD moved during evaluation; nothing recorded"
+  [ -z "$(git status --porcelain)" ] || die "CHECK_CMD or measure.sh changed files during evaluation; nothing recorded. Gitignore or stop generating them: $(git status --porcelain | tr '\n' ' ')"
+}
+
 cmd_run() {
   need_experiment_head
+  local head
+  head=$(git rev-parse HEAD)
   # PROTECT is a space-separated path list: splitting is intended.
   # shellcheck disable=SC2086
   if ! git diff --quiet "$start" HEAD -- "$skill_rel" $PROTECT; then
@@ -259,6 +280,7 @@ cmd_run() {
     fi
   done
 
+  unchanged_since "$head"
   local trailers=() line
   while IFS= read -r line; do trailers+=("$line"); done < <(metric_trailers "$new")
   if [ "$verdict" = kept ]; then

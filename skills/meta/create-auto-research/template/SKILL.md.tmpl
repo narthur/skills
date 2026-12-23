@@ -13,6 +13,8 @@ An agent tries one change at a time, measures it, and keeps it only if **{{MAIN_
 
 Argument: number of experiments, default 10.
 
+Paths below are relative to the repository root, except `scripts/`, which is this skill's own folder: `.claude/skills/{{NAME}}/scripts/`.
+
 ## Rules
 
 - Measure only through `scripts/experiment.sh`. Never edit `scripts/`, `auto-research.conf`{{, PROTECT paths}} during a run: `run` refuses to record a result if they changed since the baseline. Changing how something is measured happens between runs, and starts a new baseline.
