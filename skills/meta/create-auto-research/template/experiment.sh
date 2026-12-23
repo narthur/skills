@@ -9,9 +9,10 @@ usage() {
   cat <<'EOF'
 Usage: experiment.sh <command>
 
-  calibrate [N]  Measure the current code N times (default 10, at least 2).
-                 Prints the spread of each metric, suggested RUNS and NOISE, and
-                 each metric's noise@RUNS to size guard limits from. Changes
+  calibrate [N]  Run CHECK_CMD once (exit 4 if it fails), then measure the
+                 current code N times (default 10, at least 2). Prints the
+                 spread of each metric, suggested RUNS and NOISE, and each
+                 metric's noise@RUNS to size guard limits from. Records
                  nothing.
   start          Run CHECK_CMD, measure the baseline, and record it in an empty
                  commit on a new branch auto-research/<NAME>-<timestamp>.
@@ -21,7 +22,9 @@ Usage: experiment.sh <command>
                  (untracked files included). Verify
                  protected files are untouched since start, run CHECK_CMD,
                  measure RUNS times, record the verdict as trailers on HEAD, and
-                 revert HEAD if it lost.
+                 revert HEAD if it lost. Refuses (exit 2) when an earlier
+                 verdict was reverted but its revert is missing, or when the
+                 checks or measuring move HEAD or leave files changed.
   revert REASON  Give up on HEAD without measuring (e.g. it breaks checks and
                  adjusting the tests would not be legitimate). Records the
                  verdict and reverts.
@@ -34,7 +37,7 @@ Usage: experiment.sh <command>
 
 Exit codes: 0 kept / ok, 1 reverted, 2 usage or state error,
 3 protected files changed since start, 4 CHECK_CMD failed,
-5 measure.sh failed or a metric is missing.
+5 measure.sh failed, or a metric is missing or printed twice.
 
 On exit 4 there are two ways forward. If the failing test was tied to the old
 implementation and behaviour is unchanged, fix the test, amend the experiment
@@ -66,10 +69,10 @@ case "$MAIN_DIRECTION" in lower | higher) ;; *) die "MAIN_DIRECTION must be lowe
 for spec in $GUARDS; do
   IFS=: read -r gname gdir glimit <<<"$spec"
   case "$gdir" in lower | higher) ;; *) die "guard '$spec': direction must be lower or higher" ;; esac
-  [[ $glimit =~ $num_re ]] || die "guard '$spec': limit must be a number"
+  [[ $glimit =~ $num_re && $glimit != -* ]] || die "guard '$spec': limit must be a number, 0 or more"
 done
 [[ $RUNS =~ ^[1-9][0-9]*$ ]] || die "RUNS must be a positive integer"
-[[ $NOISE =~ $num_re ]] || die "NOISE must be a number"
+[[ $NOISE =~ $num_re && $NOISE != -* ]] || die "NOISE must be a number, 0 or more"
 
 top=$(cd "$(git -C "$skill_dir" rev-parse --show-toplevel)" && pwd -P)
 cd "$top"
@@ -104,7 +107,11 @@ measure_avg() { # $1 = number of runs; prints a metric set of means
     END {
       for (k in c) if (c[k] != n) { print "error: " k " printed in " c[k] " of " n " runs" > "/dev/stderr"; exit 5 }
       sep = ""
-      for (k in s) { out = out sep k "=" sprintf("%.10g", s[k] / c[k]); sep = ";" }
+      for (k in s) {
+        v = sprintf("%.15g", s[k] / c[k])
+        if (v ~ /inf|nan/) { print "error: " k " averaged to " v > "/dev/stderr"; exit 5 }
+        out = out sep k "=" v; sep = ";"
+      }
       print out
     }' || exit 5
 }
@@ -116,12 +123,12 @@ val() { # $1 = metric set, $2 = name
 need_metrics() { # $1 = newline-separated metric names; exit 5 unless main and every guard are there
   local m spec
   for m in "$MAIN_METRIC" $(for spec in $GUARDS; do echo "${spec%%:*}"; done); do
-    printf '%s\n' "$1" | grep -qx -- "$m" || die "measure.sh never printed $m (got: $(printf '%s\n' "$1" | tr '\n' ' '))" 5
+    printf '%s\n' "$1" | grep -Fqx -- "$m" || die "measure.sh never printed $m (got: $(printf '%s\n' "$1" | tr '\n' ' '))" 5
   done
 }
 
 gain() { # $1 = direction, $2 = reference, $3 = new; positive means better
-  awk -v d="$1" -v r="$2" -v n="$3" 'BEGIN { g = (d == "higher") ? n - r : r - n; printf "%.10g\n", g }'
+  awk -v d="$1" -v r="$2" -v n="$3" 'BEGIN { g = (d == "higher") ? n - r : r - n; printf "%.15g\n", g }'
 }
 
 gt() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'; }
@@ -167,6 +174,7 @@ need_experiment_head() { # sets global start
   start=$(run_start)
   [ -n "$start" ] || die "no run in progress on this branch; use: experiment.sh start"
   case "$(trailer HEAD Verdict)" in reverted*) die "HEAD was judged reverted but the revert never happened; run: git revert --no-edit HEAD" ;; esac
+  case "$(trailer HEAD^ Verdict)" in reverted*) die "HEAD^ was judged reverted but the revert never happened; move HEAD's change aside (git reset --soft HEAD^ && git stash), run git revert --no-edit HEAD, then git stash pop and commit it again" ;; esac
   ! settled HEAD || die "HEAD is already settled (baseline, verdict or revert); commit the next experiment first"
   settled HEAD^ || die "HEAD must be exactly one experiment commit on top of the last verdict or revert; squash, or run the earlier one first"
   ! git diff --quiet HEAD^ HEAD || die "HEAD changes nothing; commit a real change"

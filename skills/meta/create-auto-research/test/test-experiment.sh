@@ -25,7 +25,11 @@ cp "$src" "$d/scripts/experiment.sh"
 cat >"$d/scripts/measure.sh" <<'EOF'
 echo "noise on stdout is ignored"
 echo "score=$(cat score)"
-echo "calls=$(cat calls)"
+# trigger files, committed by a test, make measuring misbehave on purpose
+[ ! -f dup ] || echo "score=1"
+[ ! -f gen ] || echo x >generated
+[ ! -f move ] || git commit --quiet --allow-empty -m moved
+[ -f nocalls ] || echo "calls=$(cat calls)"
 EOF
 cat >"$d/auto-research.conf" <<'EOF'
 NAME=demo
@@ -51,6 +55,19 @@ code() { set +e; out=$(ex "$@" 2>&1); rc=$?; set -e; }
 
 out=$(ex calibrate 3 2>/dev/null)
 grep -q 'suggested: RUNS=1 NOISE=0' <<<"$out" && ok "calibrate: constant metric needs 1 run" || bad "calibrate: $out"
+
+touch broken
+code calibrate 3
+[ $rc -eq 4 ] && ok "calibrate runs the checks first" || bad "calibrate checks rc=$rc $out"
+rm broken
+
+experiment "tmp: no guard metric" nocalls=1
+code calibrate 3
+r1=$rc o1=$out
+code start
+[ $r1 -eq 5 ] && grep -q 'never printed calls' <<<"$o1" && [ $rc -eq 5 ] && grep -q 'never printed calls' <<<"$out" &&
+  [ "$(git branch --show-current)" = main ] && ok "missing guard metric refused by calibrate and start" || bad "nocalls r1=$r1 rc=$rc $o1 $out"
+git reset --quiet --hard HEAD~1
 
 ex start >/dev/null
 [ "$(git log -1 --format='%(trailers:key=Verdict,valueonly)')" = baseline ] && ok "start records baseline" || bad "start"
@@ -144,22 +161,58 @@ code revert "measurement broke"
 
 experiment "perf: malformed number" score=.
 code run
-[ $rc -eq 5 ] && ok "malformed number is exit 5" || bad "malformed rc=$rc $out"
+[ $rc -eq 5 ] && grep -q 'ignored measure.sh line.*: score=\.$' <<<"$out" && ok "malformed number is exit 5" || bad "malformed rc=$rc $out"
 code revert "malformed"
+[ $rc -eq 1 ] || bad "malformed revert rc=$rc $out"
 
-experiment "perf: inside noise" score=2.9
+experiment "perf: inside noise" score=2.9  # kept score is 3, NOISE=1
 code run
+[ $rc -eq 1 ] || bad "inside noise rc=$rc $out"
 git reset --quiet --hard HEAD~1   # as if the revert never ran
 code run
 r1=$rc o1=$out
 experiment "perf: stacked" score=2
 code run
-[ $r1 -eq 2 ] && grep -q 'revert never happened' <<<"$o1" && [ $rc -eq 2 ] && ok "unfinished revert blocks the next run" || bad "unfinished revert r1=$r1 rc=$rc $o1 $out"
+[ $r1 -eq 2 ] && grep -q 'revert never happened' <<<"$o1" && [ $rc -eq 2 ] && grep -q "HEAD^ was judged reverted" <<<"$out" && ok "unfinished revert blocks the next run" || bad "unfinished revert r1=$r1 rc=$rc $o1 $out"
 git reset --quiet --hard HEAD~1 && git revert --no-edit --quiet HEAD >/dev/null
+
+experiment "perf: precise" score=1.23456789012
+code run
+[ $rc -eq 0 ] && grep -q 'score=1.23456789012' <<<"$(tr_ Metric)" && ok "means keep full precision" || bad "precision rc=$rc $(tr_ Metric) $out"
+
+experiment "perf: overflow" score=1e999
+code run
+[ $rc -eq 5 ] && grep -q 'score averaged to inf' <<<"$out" && ok "infinite mean is exit 5" || bad "inf rc=$rc $out"
+code revert "overflow"
+[ $rc -eq 1 ] || bad "inf revert rc=$rc $out"
+
+experiment "perf: duplicate metric" score=1 dup=1
+code run
+[ $rc -eq 5 ] && grep -q 'printed twice' <<<"$out" && ok "metric printed twice is exit 5" || bad "dup rc=$rc $out"
+code revert "dup"
+[ $rc -eq 1 ] || bad "dup revert rc=$rc $out"
+
+experiment "perf: generates a file" score=1 gen=1
+code run
+[ $rc -eq 2 ] && grep -q 'changed files during evaluation' <<<"$out" && [ -z "$(tr_ Verdict)" ] && ok "files left by measuring refused, nothing recorded" || bad "gen rc=$rc $out"
+rm generated
+code revert "gen"
+[ $rc -eq 1 ] || bad "gen revert rc=$rc $out"
+
+before=$(git rev-parse HEAD)
+experiment "perf: moves HEAD" score=1 move=1
+code run
+[ $rc -eq 2 ] && grep -q 'HEAD moved during evaluation' <<<"$out" && ok "HEAD moved during evaluation refused" || bad "move rc=$rc $out"
+git reset --quiet --hard "$before"
 
 sed -i.bak 's/^MAIN_DIRECTION=lower$/MAIN_DIRECTION=Lower/' "$d/auto-research.conf"
 code history
 [ $rc -eq 2 ] && grep -q 'MAIN_DIRECTION must be' <<<"$out" && ok "bad direction refused" || bad "direction rc=$rc $out"
+mv "$d/auto-research.conf.bak" "$d/auto-research.conf"
+
+sed -i.bak 's/^NOISE=1$/NOISE=-1/' "$d/auto-research.conf"
+code history
+[ $rc -eq 2 ] && grep -q 'NOISE must be a number, 0 or more' <<<"$out" && ok "negative NOISE refused" || bad "negative noise rc=$rc $out"
 mv "$d/auto-research.conf.bak" "$d/auto-research.conf"
 
 git switch --quiet main

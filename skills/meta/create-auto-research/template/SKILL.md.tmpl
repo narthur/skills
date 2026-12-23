@@ -13,7 +13,7 @@ An agent tries one change at a time, measures it, and keeps it only if **{{MAIN_
 
 Argument: number of experiments, default 10.
 
-Paths below are relative to the repository root, except `scripts/`, which is this skill's own folder: `.claude/skills/{{NAME}}/scripts/`.
+`scripts/` and `auto-research.conf` are in this skill's own folder, `.claude/skills/{{NAME}}/`. Run the commands below from the repository root. Other paths, such as PROTECT entries, are relative to the repository root.
 
 ## Rules
 
@@ -24,14 +24,14 @@ Paths below are relative to the repository root, except `scripts/`, which is thi
 
 ## Loop
 
-1. `scripts/experiment.sh start`: runs the checks, measures the baseline, and creates the run's branch.
-2. `scripts/experiment.sh history`: everything tried before, in any run. Skip an idea that was reverted unless the code it touched has changed since.
+1. `.claude/skills/{{NAME}}/scripts/experiment.sh start`: runs the checks, measures the baseline, and creates the run's branch.
+2. `.claude/skills/{{NAME}}/scripts/experiment.sh history`: everything tried before, in any run. Skip an idea that was reverted unless the code it touched has changed since.
 3. Profile: `{{PROFILE_CMD}}`. Choose the next experiment from where the cost actually is, not from a generic list.
-4. Repeat until N experiments have a verdict, whatever the verdicts are. Never stop early. For each: make one change, commit it as a single commit, then `scripts/experiment.sh run`.
+4. Repeat until N experiments have a verdict, whatever the verdicts are. Never stop early. For each: make one change, commit it as a single commit, then `.claude/skills/{{NAME}}/scripts/experiment.sh run`.
    - **0 kept, 1 reverted:** continue.
-   - **4 checks failed:** if the failing test was tied to the old implementation (it mocked the replaced function, or asserted on internals) and behaviour is unchanged, fix the test, then `git commit --amend --no-edit --trailer "Checks-adjusted: <which test, why it was implementation-bound>"` and `run` again. Changing what a test asserts about behaviour is never an adjustment. The trailer is self-reported: nothing detects a test edit without it, so add it whenever an experiment commit touches a test. Otherwise run `scripts/experiment.sh revert "broke checks: <test>"`.
-   - **2 state error:** read the message (an uncommitted file, two commits instead of one, rerunning a settled commit), fix it, and `run` again.
+   - **4 checks failed:** if the failing test was tied to the old implementation (it mocked the replaced function, or asserted on internals) and behaviour is unchanged, fix the test, then `git commit --amend --no-edit --trailer "Checks-adjusted: <which test, why it was implementation-bound>"` and `run` again. Changing what a test asserts about behaviour is never an adjustment. The trailer is self-reported: nothing detects a test edit without it, so add it whenever an experiment commit touches a test. Otherwise run `.claude/skills/{{NAME}}/scripts/experiment.sh revert "broke checks: <test>"`.
+   - **2 state error:** read the message (an uncommitted file, two commits instead of one, rerunning a settled commit), fix it, and `run` again. If it says the revert never happened, run `git revert --no-edit` on the commit it names before committing the next experiment. If HEAD moved or files changed during evaluation, leave the tree alone while `run` works, and gitignore anything the checks or `measure.sh` generate.
    - **3 protected files changed:** undo that part of the change, amend, and `run` again.
    - **5 measure failed:** find out why. If the experiment caused it, `revert` with the reason.
    - **`HINT: re-profile`:** three or more failures in a row. Profile again before choosing the next experiment; it is not a reason to stop.
-5. `scripts/experiment.sh report`, and present it. Put experiments with a Checks-adjusted trailer first, for the human to review before merging.
+5. `.claude/skills/{{NAME}}/scripts/experiment.sh report`, and present it. Put experiments with a Checks-adjusted trailer first, for the human to review before merging.
