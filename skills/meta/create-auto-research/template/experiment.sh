@@ -155,7 +155,7 @@ need_experiment_head() { # sets global start
   start=$(run_start)
   [ -n "$start" ] || die "no run in progress on this branch; use: experiment.sh start"
   ! settled HEAD || die "HEAD is already settled (baseline, verdict or revert); commit the next experiment first"
-  settled HEAD^ || die "HEAD must be exactly one experiment commit on top of the last verdict or revert; squash first"
+  settled HEAD^ || die "HEAD must be exactly one experiment commit on top of the last verdict or revert; squash, or run the earlier one first"
   ! git diff --quiet HEAD^ HEAD || die "HEAD changes nothing; commit a real change"
   [ -z "$(git status --porcelain)" ] || die "uncommitted or untracked files; commit or gitignore them first"
 }
@@ -176,7 +176,7 @@ cmd_calibrate() {
   [[ $n =~ ^[0-9]+$ ]] && [ "$n" -ge 2 ] || die "calibrate needs N >= 2 to measure a spread"
   all=$(collect "$n") || exit $?
   # NOISE = 2 standard errors of the mean at the suggested RUNS (about 95%).
-  printf '%s\n' "$all" | awk -F= -v main="$MAIN_METRIC" '
+  printf '%s\n' "$all" | awk -F= -v main="$MAIN_METRIC" -v n="$n" '
     /^[A-Za-z_][A-Za-z0-9_]*=-?[0-9.]+(e[-+]?[0-9]+)?$/ {
       k = $1; v = $2 + 0; s[k] += v; q[k] += v * v; c[k]++
       if (!(k in lo) || v < lo[k]) lo[k] = v
@@ -184,6 +184,7 @@ cmd_calibrate() {
     }
     END {
       if (!(main in s)) { print "error: measure.sh never printed " main > "/dev/stderr"; exit 5 }
+      for (k in c) if (c[k] != n) { print "error: " k " printed in " c[k] " of " n " runs" > "/dev/stderr"; exit 5 }
       runs = 1
       for (k in s) { m = s[k] / c[k]; var = q[k] / c[k] - m * m; sd[k] = var > 0 ? sqrt(var * c[k] / (c[k] - 1)) : 0; if (sd[k] > 0) runs = 5 }
       printf "%-24s %12s %12s %12s %12s %14s\n", "metric", "mean", "stddev", "min", "max", "noise@RUNS"
@@ -203,6 +204,7 @@ cmd_start() {
   local base
   base=$(measure_avg "$RUNS") || exit $?
   val "$base" "$MAIN_METRIC" >/dev/null || die "measure.sh did not print $MAIN_METRIC (got: $base)" 5
+  [ -z "$(git status --porcelain)" ] || die "CHECK_CMD or measure.sh left untracked files; gitignore them, or run will refuse every experiment: $(git status --porcelain | tr '\n' ' ')"
   local branch
   branch="auto-research/$NAME-$(date +%Y%m%d-%H%M%S)"
   git switch --quiet -c "$branch"
