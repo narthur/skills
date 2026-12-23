@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Example measure.sh: one measurement per call. Print each metric as name=value
-# on stdout; send everything else to stderr; exit nonzero on failure.
+# on stdout (name: [A-Za-z_][A-Za-z0-9_]*, value: a plain number); send
+# everything else to stderr, briefly; exit nonzero on failure.
 # experiment.sh calls this RUNS times and averages.
 set -euo pipefail
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Self-check for template/experiment.sh. Builds a throwaway repo whose metric is
 # the number in a file, then walks keep, noise-revert, guard-revert, re-profile
-# hint, tampering, checks-adjusted and the report. Run: bash test/test-experiment.sh
-# Uses macOS's /bin/bash 3.2 when given as BASH_BIN=/bin/bash.
+# hint, tampering, checks-adjusted, the report, and the state checks.
+# Run both: bash test/test-experiment.sh
+#           BASH_BIN=/bin/bash /bin/bash test/test-experiment.sh   (bash 3.2)
 set -euo pipefail
 
 src=$(cd "$(dirname "$0")/.." && pwd)/template/experiment.sh
@@ -17,6 +18,7 @@ git init --quiet -b main
 git config user.email test@example.com
 git config user.name test
 git config core.hooksPath /dev/null  # skip global hooks
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 d=.claude/skills/demo
 mkdir -p "$d/scripts"
 cp "$src" "$d/scripts/experiment.sh"
@@ -96,6 +98,60 @@ grep -q 'Checks adjusted, review these' <<<"$out" && grep -q 'score: 10 -> 5' <<
 
 n=$(ex history | wc -l | tr -d ' ')
 [ "$n" = 7 ] && ok "history lists baseline + 6 experiments" || bad "history has $n rows"
+
+tr_() { git log -1 --format="%(trailers:key=$1,valueonly,separator=%x3B)" "${2:-HEAD}"; }
+
+code run
+[ $rc -eq 2 ] && [ ! -f broken ] && ok "the revert commit is not a new experiment" || bad "run on revert rc=$rc $out"
+
+git commit --quiet --allow-empty -m "perf: nothing"
+code run
+[ $rc -eq 2 ] && ok "empty experiment refused" || bad "empty rc=$rc $out"
+git reset --quiet --hard HEAD~1
+
+experiment "perf: one" score=4
+experiment "perf: two" score=3
+code run
+[ $rc -eq 2 ] && ok "two commits since the last verdict refused" || bad "two commits rc=$rc $out"
+git reset --quiet --hard HEAD~2
+
+experiment "perf: needs a stray file" score=3
+echo x >stray
+code run
+[ $rc -eq 2 ] && ok "untracked file refused" || bad "untracked rc=$rc $out"
+rm stray
+
+code run
+[ $rc -eq 0 ] && [ "$(tr_ Verdict)" = kept ] && grep -q 'score=3' <<<"$(tr_ Metric)" && grep -q 'calls=5' <<<"$(tr_ Metric)" &&
+  [ "$(tr_ Auto-Research)" = demo ] && ok "kept trailers recorded" || bad "kept trailers: $(git log -1 --format=%B)"
+
+experiment "perf: small" score=2.5
+code run
+case "$(tr_ Verdict HEAD~1)" in "reverted (score gain 0.5 not past noise 1)") ok "reverted reason recorded" ;; *) bad "reason: $(tr_ Verdict HEAD~1)" ;; esac
+
+experiment "perf: loosen noise" score=2
+sed -i.bak 's/^NOISE=1$/NOISE=100/' "$d/auto-research.conf" && mv "$d/auto-research.conf.bak" "$TMPDIR/conf.bak.$$"
+git add -A && git commit --quiet --amend --no-edit
+code run
+[ $rc -eq 3 ] && ok "edited conf refused" || bad "conf tamper rc=$rc $out"
+git reset --quiet --hard HEAD~1
+
+experiment "perf: breaks measurement" score=x
+code run
+[ $rc -eq 5 ] && grep -q 'ignored measure.sh line' <<<"$out" && ok "missing metric is exit 5, odd line reported" || bad "missing rc=$rc $out"
+code revert "measurement broke"
+[ $rc -eq 1 ] && [ "$(cat score)" = 3 ] && ok "revert after exit 5" || bad "revert2 rc=$rc $out"
+
+sed -i.bak 's/^MAIN_DIRECTION=lower$/MAIN_DIRECTION=Lower/' "$d/auto-research.conf"
+code history
+[ $rc -eq 2 ] && grep -q 'MAIN_DIRECTION must be' <<<"$out" && ok "bad direction refused" || bad "direction rc=$rc $out"
+mv "$d/auto-research.conf.bak" "$d/auto-research.conf"
+
+git switch --quiet main
+echo 1 >broken
+code start
+[ $rc -eq 4 ] && [ "$(git branch --show-current)" = main ] && ok "failed start leaves you on your branch" || bad "start fail rc=$rc branch=$(git branch --show-current)"
+rm broken
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
