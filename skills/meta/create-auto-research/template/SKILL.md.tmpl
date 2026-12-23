@@ -1,0 +1,34 @@
+---
+name: {{NAME}}
+description: "Run auto-research experiments that {{GOAL, e.g. 'cut this repo's warm-cache build time'}}. Use when asked to {{TRIGGERS, e.g. 'optimize build time, speed up the build, run build-time experiments'}}."
+---
+
+# {{TITLE}}
+
+An agent tries one change at a time, measures it, and keeps it only if **{{MAIN_METRIC}}** ({{DIRECTION}} is better) improves past measurement noise without any guard getting worse. Every experiment is a commit, and its results are trailers on that commit, so the git history is the full record of what was tried.
+
+- **Main metric:** {{MAIN_METRIC}}: {{what it measures and how}}.
+- **Guards:** {{one line per guard: name, what it protects against, e.g. "fetch_calls: stands in for cold-cache build time; cold builds load Beeminder's servers"}}.
+- **Settings** (runs, noise, guard limits, check command) are in `auto-research.conf`.
+
+Argument: number of experiments, default 10.
+
+## Rules
+
+- Measure only through `scripts/experiment.sh`. Never edit `scripts/`, `auto-research.conf`{{, PROTECT paths}} during a run: `run` refuses to record a result if they changed since the baseline. Changing how something is measured happens between runs, and starts a new baseline.
+{{SIDE-EFFECT RULES, one bullet each, e.g. "- Never clear the fetch cache: a cold build sends every request to Beeminder's servers."}}
+- One change per experiment commit, with the subject `perf: <what changed>`. The subject is the record of what was tried.
+- Merge the run's branch with a merge commit, never a squash. The trailers on the experiment commits are the only record of results.
+
+## Loop
+
+1. `scripts/experiment.sh start`: runs the checks, measures the baseline, and creates the run's branch.
+2. `scripts/experiment.sh history`: everything tried before, in any run. Skip an idea that was reverted unless the code it touched has changed since.
+3. Profile: `{{PROFILE_CMD}}`. Choose the next experiment from where the cost actually is, not from a generic list.
+4. For each experiment: make one change, commit it, then `scripts/experiment.sh run`.
+   - **0 kept, 1 reverted:** continue.
+   - **4 checks failed:** if the failing test was tied to the old implementation (it mocked the replaced function, or asserted on internals) and behaviour is unchanged, fix the test, then `git commit --amend --no-edit --trailer "Checks-adjusted: <which test, why it was implementation-bound>"` and `run` again. Changing what a test asserts about behaviour is never an adjustment. Otherwise run `scripts/experiment.sh revert "broke checks: <test>"`.
+   - **3 protected files changed:** undo that part of the change, amend, and `run` again.
+   - **5 measure failed:** find out why. If the experiment caused it, `revert` with the reason.
+   - **`HINT: re-profile`:** profile again before choosing the next experiment. Never stop early; run all N.
+5. `scripts/experiment.sh report`, and present it. Put experiments with a Checks-adjusted trailer first, for the human to review before merging.
