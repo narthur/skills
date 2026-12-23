@@ -174,8 +174,8 @@ need_experiment_head() { # sets global start
   start=$(run_start)
   [ -n "$start" ] || die "no run in progress on this branch; use: experiment.sh start"
   case "$(trailer HEAD Verdict)" in reverted*) die "HEAD was judged reverted but the revert never happened; run: git revert --no-edit HEAD" ;; esac
-  case "$(trailer HEAD^ Verdict)" in reverted*) die "HEAD^ was judged reverted but the revert never happened; move HEAD's change aside (git reset --soft HEAD^ && git stash), run git revert --no-edit HEAD, then git stash pop and commit it again" ;; esac
   ! settled HEAD || die "HEAD is already settled (baseline, verdict or revert); commit the next experiment first"
+  case "$(trailer HEAD^ Verdict)" in reverted*) die "HEAD^ was judged reverted but the revert never happened; move HEAD's change aside (git reset --soft HEAD^ && git stash), run git revert --no-edit HEAD, then git stash pop and commit it again" ;; esac
   settled HEAD^ || die "HEAD must be exactly one experiment commit on top of the last verdict or revert; squash, or run the earlier one first"
   ! git diff --quiet HEAD^ HEAD || die "HEAD changes nothing; commit a real change"
   [ -z "$(git status --porcelain)" ] || die "uncommitted or untracked files; commit or gitignore them first"

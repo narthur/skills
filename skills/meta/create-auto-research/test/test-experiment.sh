@@ -119,7 +119,7 @@ n=$(ex history | wc -l | tr -d ' ')
 tr_() { git log -1 --format="%(trailers:key=$1,valueonly,separator=%x3B)" "${2:-HEAD}"; }
 
 code run
-[ $rc -eq 2 ] && [ ! -f broken ] && ok "the revert commit is not a new experiment" || bad "run on revert rc=$rc $out"
+[ $rc -eq 2 ] && grep -q 'already settled' <<<"$out" && [ ! -f broken ] && ok "the revert commit is not a new experiment" || bad "run on revert rc=$rc $out"
 
 git commit --quiet --allow-empty -m "perf: nothing"
 code run
