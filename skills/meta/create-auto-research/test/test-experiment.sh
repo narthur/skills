@@ -38,6 +38,7 @@ k=$(wc -l <"$log" | tr -d ' ')        # measurement number overall
 [ "${FAIL_ON:-}" != "$v" ] || { echo "failing on purpose" >&2; exit 1; }
 [ "${TERM_ON:-}" != "$v" ] || kill -"${SIG:-TERM}" "$PPID"
 [ "${EXTRA_ON:-}" != "$k" ] || echo "extra=1"
+[ -z "${LOCALE_LOG:-}" ] || echo "measure ${LC_ALL:-unset}" >>"$LOCALE_LOG"
 [ "${LOCK_ON:-}" != "$v" ] || touch .git/index.lock
 [ "${TOUCH_ON:-}" != "$v" ] || echo touched >>calls
 # A metric comes from $SEQ_DIR/<metric>.<variant>, one value per measurement
@@ -67,7 +68,7 @@ MAIN_METRIC=score
 MAIN_DIRECTION=lower
 MIN_GAIN=1
 GUARDS="calls:lower:0"
-CHECK_CMD='[ -z "${CHECK_LOG:-}" ] || echo check >>"$CHECK_LOG"; test ! -f broken'
+CHECK_CMD='[ -z "${CHECK_LOG:-}" ] || echo check >>"$CHECK_LOG"; [ -z "${LOCALE_LOG:-}" ] || echo "check ${LC_ALL:-unset}" >>"$LOCALE_LOG"; test ! -f broken'
 EOF
 echo 10 >score
 echo 5 >calls
@@ -594,12 +595,13 @@ MEASURE_LOG=$measure_log fresh_start
 put score.mg 3.50 3.42 3.61 3.55 3.48 3.53 3.46 3.59
 experiment "perf: gain below MIN_GAIN" variant=mg
 # Under a comma-decimal locale awk would read 3.70 as 3 and see no gain at all.
-if [ "$(LC_ALL=sv_SE.UTF-8 awk 'BEGIN { print "3.758" + 0 }')" != 3.758 ]; then
-  LC_ALL=sv_SE.UTF-8 measured
-else
-  echo "skip locale: awk does not read decimals per sv_SE.UTF-8 here (locale missing, or an awk such as gawk that ignores it), so this runs in the C locale"
-  measured
-fi
+# CHECK_CMD and measure.sh must still see the caller's locale.
+[ "$(LC_ALL=sv_SE.UTF-8 awk 'BEGIN { print "3.758" + 0 }')" != 3.758 ] ||
+  echo "skip locale parsing: awk does not read decimals per sv_SE.UTF-8 here (locale missing, or an awk such as gawk that ignores it)"
+locale_log=$(mktemp "${TMPDIR:-/tmp}/auto-research-locale.XXXXXX")
+LOCALE_LOG=$locale_log LC_ALL=sv_SE.UTF-8 measured
+[ "$(sort -u "$locale_log" | tr '\n' ,)" = "check sv_SE.UTF-8,measure sv_SE.UTF-8," ] &&
+  ok "CHECK_CMD and measure.sh keep the caller's locale" || bad "caller locale: $(sort -u "$locale_log" | tr '\n' ,)"
 [ $rc -eq 1 ] && [ "$(measures)" = 10 ] && [ "$(verdict)" = "reverted (score gain not significant over 5 pairs (median gain 0.2, MIN_GAIN 0.3))" ] &&
   ok "noisy gains below MIN_GAIN are reverted" || bad "noisy MIN_GAIN: rc=$rc $(measures) $(verdict) $out"
 

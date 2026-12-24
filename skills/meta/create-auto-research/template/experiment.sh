@@ -5,8 +5,9 @@
 # Works on macOS's bash 3.2. Results live only in git commit trailers.
 # Design: docs/adr/0001-auto-research-keep-rule.md in the skills repo.
 set -euo pipefail
-# Decimal points in metrics: a comma-decimal locale makes awk read "1.3" as 1.
-export LC_ALL=C
+# The runner's own awk reads decimal points in the C locale: a comma-decimal
+# locale makes awk read "1.3" as 1. CHECK_CMD and measure.sh keep the caller's.
+awk() { LC_ALL=C command awk "$@"; }
 
 usage() {
   cat <<'EOF'

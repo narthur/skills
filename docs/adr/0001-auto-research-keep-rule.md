@@ -31,14 +31,14 @@ Each decision below is Nathan's, made on 2026-12-24 in a grilling session.
 - **Guards** run the same test on their own pairs. A guard reverts only when it's significantly worse than its limit. Limit-0 guards still stop the run as soon as they fail.
 - **`start`** takes 5 baseline samples and prints the spread and the expected cost per experiment. This replaces `calibrate`'s checks that the metric repeats and that the cost is known.
 - **Verification:** one fixed-sequence scenario test per metric type, added to `test/test-experiment.sh`. There is no Monte Carlo harness.
-- **A metric missing from some samples stops the run with exit 5**, as the old runner did. *Reason:* a metric that comes and goes usually means `measure.sh` is broken, and gaps would make the sign test's count misleading. Nathan agreed on 2026-12-24.
+- **A metric missing from some samples stops the run with exit 5** when it is missing from some measurements of the same code (start's baseline, run's reference side or run's experiment side), as the old runner did. An experiment that adds or drops a metric nothing judges is not an error. *Reason:* a metric that comes and goes usually means `measure.sh` is broken, and gaps would make the sign test's count misleading. Nathan agreed on 2026-12-24.
 - **No compatibility with the old runner.** There is no `calibrate` stub, no warning when a conf still sets `RUNS` or `NOISE`, and `history` and `report` don't render records in the old format. *Reason (Nathan):* "Preserving one run of history isn't worth the compat code." narthbugz run 1's records stay in its git trailers only.
-- **The runner sets `LC_ALL=C`.** *Reason:* under a comma-decimal locale such as sv_SE, BSD awk read `3.758` as 3. That bug predates this design, and Nathan chose to fix it here.
+- **The runner's own awk calls run under `LC_ALL=C`; CHECK_CMD and `measure.sh` keep the user's locale.** *Reason:* under a comma-decimal locale such as sv_SE, BSD awk read `3.758` as 3. That bug predates this design, and Nathan chose to fix it here. A global `export LC_ALL=C` was built first, but reviewers flagged that it changes child processes too: under the C locale, Ruby reads files as US-ASCII, so a check could fail only under the runner. Nathan chose to scope the fix to awk.
 - **Rollout:** the narthbugz `cut-test-duration` copy is migrated once this ships. blog's `optimize-build` is pre-template and is left alone.
 
 ## Consequences
 
-- An experiment costs at least 10 measurements, where it used to cost RUNS. The exception is a metric that was constant at baseline, which takes 4 (two pairs). A 10-experiment narthbugz run takes 7 to 13 minutes instead of about 6.4.
+- An experiment costs at least 10 measurements, where it used to cost RUNS. The exception is a metric that was constant at baseline, which takes 4 (two pairs), and a limit-0 guard that fails on pair 1, which ends the experiment after 2. A 10-experiment narthbugz run takes 7 to 13 minutes instead of about 6.4.
 - Noisy metrics can't keep anything in fewer than 5 pairs. With 5 pairs, a keep needs all 5 to favour the experiment.
 - Clear losers also run the minimum of 5 pairs.
 - Checking for a keep at pairs 5, 6, 7 and 8 makes the overall false-keep rate for a change with no effect 13/256 ≈ 5.1%, not 5%. This is accepted: tightening it would remove the one-spike tolerance at 8 pairs.

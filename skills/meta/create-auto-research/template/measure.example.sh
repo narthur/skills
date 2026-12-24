@@ -2,7 +2,7 @@
 # Example measure.sh: one measurement per call. Print each metric once as
 # name=value on stdout (name: [A-Za-z_][A-Za-z0-9_]*, value: a plain number), the
 # same names on every call; send everything else to stderr, briefly; exit nonzero
-# on failure. It runs under LC_ALL=C.
+# on failure.
 # experiment.sh calls this 5 times in start, and in pairs of the reference
 # and the experiment, alternating which goes first, in run.
 set -euo pipefail
