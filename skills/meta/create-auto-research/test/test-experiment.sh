@@ -690,6 +690,7 @@ sed -i.bak 's/^MIN_GAIN=0.3$/MIN_GAIN=0.6/' "$d/auto-research.conf" && rm "$d/au
 echo 8999999.7 >score
 echo big0 >variant
 echo tracked >.env
+echo tracked >'g[x]'  # a file name git would read as a glob
 git add -A && git commit --quiet -m "large decimal conf"
 fresh_start
 [ $rc -eq 0 ] || bad "large decimal start rc=$rc $out"
@@ -722,9 +723,41 @@ code revert "ignored collision"
 git rm --quiet .env
 mkdir .env && echo x >.env/x
 experiment "perf: .env becomes a directory" variant=dir
+# An ignored file inside that directory would be deleted by the checkout.
+echo .env/secret >>.git/info/exclude
+echo secret >.env/secret
+code run
+[ $rc -eq 2 ] && grep -q 'reference tracks .env' <<<"$out" && [ "$(cat .env/secret 2>/dev/null)" = secret ] &&
+  ok "an ignored file in a directory the reference replaces is refused and kept" || bad "ignored file in dir rc=$rc $out"
+[ ! -d .env ] || rm -f .env/secret
 measured
 [ $rc -eq 1 ] && ! grep -q 'reference tracks' <<<"$out" && [ "$(verdict)" = "reverted (score gain 0 not past MIN_GAIN 0.6)" ] &&
   ok "a file that became a tracked directory is not refused" || bad "file to dir rc=$rc $out"
+# The reference tracks g[x], the experiment tracks gx instead, and a local g[x]
+# exists. Read as a glob, g[x] matches the tracked gx and not itself, so it
+# would pass.
+git rm --quiet -- ':(literal)g[x]'
+echo x >gx
+experiment "perf: g[x] becomes gx" variant=glob
+printf '%s\n' 'g\[x\]' >>.git/info/exclude
+echo mine >'g[x]'
+code run
+[ $rc -eq 2 ] && grep -Fq 'reference tracks g[x]' <<<"$out" && [ "$(cat 'g[x]' 2>/dev/null)" = mine ] &&
+  ok "a reference path is matched literally, not as a glob" || bad "glob collision rc=$rc $(cat 'g[x]' 2>/dev/null) $out"
+rm -f 'g[x]'
+: >.git/info/exclude  # else the g[x] directory below is ignored too
+code revert "glob collision"
+[ $rc -eq 1 ] || bad "glob collision revert rc=$rc $out"
+# g[x] becomes a directory of tracked files, and an ignored gx exists. Read as
+# a glob, g[x] would find gx as an untracked file inside it and refuse.
+git rm --quiet -- ':(literal)g[x]'
+mkdir 'g[x]' && echo f >'g[x]/f'
+experiment "perf: g[x] becomes a directory" variant=gdir
+echo gx >>.git/info/exclude
+echo mine >gx
+measured
+[ $rc -eq 1 ] && ! grep -q 'reference tracks' <<<"$out" && [ "$(cat gx)" = mine ] &&
+  ok "a directory's untracked files are matched literally" || bad "glob dir rc=$rc $out"
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

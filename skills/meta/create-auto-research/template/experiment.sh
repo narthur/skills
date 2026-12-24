@@ -452,9 +452,14 @@ ignored_collisions() { # paths the reference tracks, the experiment does not, an
   local p
   git diff -z --name-only --no-renames --diff-filter=A "$head" "$ref_commit" |
     while IFS= read -r -d '' p; do
+      { [ -e "$p" ] || [ -L "$p" ]; } || continue
       # A directory of the experiment's tracked files (a file that became a
-      # directory) is swapped by the checkout like any tracked path.
-      if { [ -e "$p" ] || [ -L "$p" ]; } && [ -z "$(git ls-files -- "$p")" ]; then printf '%s ' "$p"; fi
+      # directory) is swapped by the checkout like any tracked path, unless an
+      # untracked or ignored file in it would be deleted with it. Paths are
+      # literal: a reference file named a* must not match the experiment's ab.
+      if [ -n "$(git --literal-pathspecs ls-files -- "$p")" ] &&
+        [ -z "$(git --literal-pathspecs ls-files --others -- "$p")" ]; then continue; fi
+      printf '%s ' "$p"
     done
 }
 
@@ -462,7 +467,7 @@ measure_side() { # $1 = ref | exp, $2 = pair number; sets global sample
   local side=$1 changed collide
   if [ "$side" = ref ]; then
     collide=$(ignored_collisions)
-    [ -z "$collide" ] || die "the reference tracks ${collide% }, which the experiment does not, and a local (ignored) file is there; checking the reference out would overwrite it. Move it aside and run again; nothing recorded"
+    [ -z "$collide" ] || die "the reference tracks ${collide% }, which the experiment does not, and a local untracked or ignored file is there; checking the reference out would overwrite or delete it. Move it aside and run again; nothing recorded"
     # Written whole or not at all, so a kill mid-write cannot leave an empty marker.
     printf '%s\n' "$head" >"$swap_mark.tmp" && mv -f "$swap_mark.tmp" "$swap_mark"
     swapped=1
