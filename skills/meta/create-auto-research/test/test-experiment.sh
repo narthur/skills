@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Self-check for template/experiment.sh. Builds a throwaway repo whose metric is
-# the number in a file, then walks keep, noise-revert, guard-revert, re-profile
-# hint, tampering, checks-adjusted, the report, and the state checks.
+# the number in a file, then walks keep, noise-revert, guard-revert (stopping
+# after one measurement), re-profile hint, tampering, checks-adjusted, the
+# report, and the state checks.
 # Run both: bash test/test-experiment.sh
 #           BASH_BIN=/bin/bash /bin/bash test/test-experiment.sh   (bash 3.2)
 set -euo pipefail
@@ -29,6 +30,7 @@ echo "score=$(cat score)"
 [ ! -f dup ] || echo "score=1"
 [ ! -f gen ] || echo x >generated
 [ ! -f move ] || git commit --quiet --allow-empty -m moved
+[ -z "${MEASURE_LOG:-}" ] || echo run >>"$MEASURE_LOG"
 [ -f nocalls ] || echo "calls=$(cat calls)"
 EOF
 cat >"$d/auto-research.conf" <<'EOF'
@@ -80,12 +82,21 @@ experiment "perf: score 8 to 7.5" score=7.5
 code run
 [ $rc -eq 1 ] && [ "$(cat score)" = 8 ] && ok "gain inside noise reverted" || bad "noise rc=$rc $out"
 
+measure_log=$(mktemp "${TMPDIR:-/tmp}/auto-research-measures.XXXXXX")
+runs_measured() { wc -l <"$measure_log" | tr -d ' '; }
 experiment "perf: score to 6 but more calls" score=6 calls=6
-code run
+: >"$measure_log"
+MEASURE_LOG=$measure_log code run
 [ $rc -eq 1 ] && grep -q 'guard calls regressed' <<<"$out" && [ "$(cat calls)" = 5 ] && ok "guard regression reverted" || bad "guard rc=$rc $out"
+[ "$(runs_measured)" = 1 ] && grep -q 'stopped early after run 1/2' <<<"$out" &&
+  case "$(git log -1 --format='%(trailers:key=Verdict,valueonly)' HEAD~1)" in "reverted (stopped early after run 1/2: guard calls regressed by 1 on run 1, limit 0)") true ;; *) false ;; esac &&
+  ok "limit-0 guard regression stops after one measurement" || bad "early exit: $(runs_measured) runs, $out"
 
 experiment "perf: tiny change" score=7.9
-code run
+: >"$measure_log"
+MEASURE_LOG=$measure_log code run
+[ "$(runs_measured)" = 2 ] && grep -q 'needs > 1' <<<"$out" && ! grep -q 'stopped early' <<<"$out" &&
+  ok "guard that holds still gets all RUNS" || bad "full runs: $(runs_measured) runs, $out"
 [ $rc -eq 1 ] && grep -q 'HINT: re-profile' <<<"$out" && ok "3 failures in a row hint re-profile" || bad "hint rc=$rc $out"
 
 experiment "perf: cheat" score=1

@@ -22,9 +22,11 @@ Usage: experiment.sh <command>
                  (untracked files included). Verify
                  protected files are untouched since start, run CHECK_CMD,
                  measure RUNS times, record the verdict as trailers on HEAD, and
-                 revert HEAD if it lost. Refuses (exit 2) when an earlier
-                 verdict was reverted but its revert is missing, or when the
-                 checks or measuring move HEAD or leave files changed.
+                 revert HEAD if it lost. Stops measuring, and reverts, after
+                 the first run in which a guard with limit 0 got worse.
+                 Refuses (exit 2) when an earlier verdict was reverted but its
+                 revert is missing, or when the checks or measuring move HEAD
+                 or leave files changed.
   revert REASON  Give up on HEAD without measuring (e.g. it breaks checks and
                  adjusting the tests would not be legitimate). Records the
                  verdict and reverts.
@@ -82,28 +84,28 @@ key="Auto-Research: $NAME"
 # --- metrics -------------------------------------------------------------
 # A metric set is "name=value;name=value", matching the Metric trailers.
 
-collect() { # $1 = runs; runs measure.sh that many times, prints only metric lines
-  local n=$1 i out rc
-  for ((i = 1; i <= n; i++)); do
-    rc=0
-    out=$(bash "$here/measure.sh") || rc=$?
-    [ "$rc" -eq 0 ] || die "measure.sh exited $rc on run $i/$n" 5
-    printf '%s\n' "$out" | awk -v i="$i" -v re="${num_re#^}" '
-      $0 ~ "^[A-Za-z_][A-Za-z0-9_]*=" re {
-        k = $0; sub(/=.*/, "", k)
-        if (seen[k]++) { print "error: " k " printed twice in run " i > "/dev/stderr"; exit 5 }
-        print; next
-      }
-      NF { print "ignored measure.sh line (run " i "): " $0 > "/dev/stderr" }' || die "measure.sh output rejected on run $i/$n" 5
-    echo "measure run $i/$n done" >&2
-  done
+measure_once() { # $1 = run number, $2 = total runs; runs measure.sh once, prints only metric lines
+  local i=$1 n=$2 out rc=0
+  out=$(bash "$here/measure.sh") || rc=$?
+  [ "$rc" -eq 0 ] || die "measure.sh exited $rc on run $i/$n" 5
+  printf '%s\n' "$out" | awk -v i="$i" -v re="${num_re#^}" '
+    $0 ~ "^[A-Za-z_][A-Za-z0-9_]*=" re {
+      k = $0; sub(/=.*/, "", k)
+      if (seen[k]++) { print "error: " k " printed twice in run " i > "/dev/stderr"; exit 5 }
+      print; next
+    }
+    NF { print "ignored measure.sh line (run " i "): " $0 > "/dev/stderr" }' || die "measure.sh output rejected on run $i/$n" 5
+  echo "measure run $i/$n done" >&2
 }
 
-measure_avg() { # $1 = number of runs; prints a metric set of means
-  local all
-  all=$(collect "$1") || exit $?
-  printf '%s\n' "$all" | awk -F= -v n="$1" '
-    { s[$1] += $2; c[$1]++ }
+collect() { # $1 = runs; runs measure.sh that many times, prints only metric lines
+  local n=$1 i
+  for ((i = 1; i <= n; i++)); do measure_once "$i" "$n"; done
+}
+
+average() { # $1 = number of runs, stdin = their metric lines; prints a metric set of means
+  awk -F= -v n="$1" '
+    NF { s[$1] += $2; c[$1]++ }
     END {
       for (k in c) if (c[k] != n) { print "error: " k " printed in " c[k] " of " n " runs" > "/dev/stderr"; exit 5 }
       sep = ""
@@ -114,6 +116,12 @@ measure_avg() { # $1 = number of runs; prints a metric set of means
       }
       print out
     }' || exit 5
+}
+
+measure_avg() { # $1 = number of runs; prints a metric set of means
+  local all
+  all=$(collect "$1") || exit $?
+  printf '%s\n' "$all" | average "$1"
 }
 
 val() { # $1 = metric set, $2 = name
@@ -132,6 +140,18 @@ gain() { # $1 = direction, $2 = reference, $3 = new; positive means better
 }
 
 gt() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'; }
+
+zero_limit_regressed() { # $1 = reference set, $2 = one run's metrics; prints "name loss" for the first limit-0 guard that got worse
+  local spec gname gdir glimit r n loss
+  for spec in $GUARDS; do
+    IFS=: read -r gname gdir glimit <<<"$spec"
+    ! gt "$glimit" 0 || continue
+    r=$(val "$1" "$gname") || continue
+    n=$(val "$2" "$gname") || continue
+    loss=$(gain lower 0 "$(gain "$gdir" "$r" "$n")")
+    if gt "$loss" 0; then echo "$gname $loss"; return; fi
+  done
+}
 
 # --- git state -----------------------------------------------------------
 
@@ -262,17 +282,35 @@ cmd_run() {
   local ref new
   ref=$(ref_metrics "$start")
   [ -n "$ref" ] || die "no baseline metrics found for this run"
-  new=$(measure_avg "$RUNS") || exit $?
+  # A limit-0 guard has no noise (a limit below noise@RUNS is a misconfiguration),
+  # so one run where it got worse decides the verdict: stop measuring there.
+  local all="" one i m=0 early=""
+  for ((i = 1; i <= RUNS; i++)); do
+    one=$(measure_once "$i" "$RUNS") || exit $?
+    all+="$one"$'\n'
+    m=$i
+    early=$(zero_limit_regressed "$ref" "$one")
+    [ -z "$early" ] || break
+  done
+  new=$(printf '%s' "$all" | average "$m") || exit $?
+  # On the last run nothing was skipped, so the usual judgment on the means applies.
+  [ "$m" -lt "$RUNS" ] || early=""
 
   local verdict="kept" reason="" r n g spec gname gdir glimit
   echo "experiment: $(git log -1 --format=%s HEAD)"
   r=$(val "$ref" "$MAIN_METRIC") || die "baseline lacks $MAIN_METRIC" 5
   n=$(val "$new" "$MAIN_METRIC") || die "measure.sh did not print $MAIN_METRIC (got: $new)" 5
   g=$(gain "$MAIN_DIRECTION" "$r" "$n")
-  echo "$MAIN_METRIC: $r -> $n (gain $g, needs > $NOISE)"
-  if ! gt "$g" "$NOISE"; then
+  if [ -n "$early" ]; then
+    echo "$MAIN_METRIC: $r -> $n (gain $g over $m of $RUNS runs; not judged)"
     verdict="reverted"
-    reason="$MAIN_METRIC gain $g not past noise $NOISE"
+    reason="stopped early after run $m/$RUNS: guard ${early% *} regressed by ${early#* } on run $m, limit 0"
+  else
+    echo "$MAIN_METRIC: $r -> $n (gain $g, needs > $NOISE)"
+    if ! gt "$g" "$NOISE"; then
+      verdict="reverted"
+      reason="$MAIN_METRIC gain $g not past noise $NOISE"
+    fi
   fi
   local loss
   for spec in $GUARDS; do
@@ -281,6 +319,7 @@ cmd_run() {
     n=$(val "$new" "$gname") || die "measure.sh did not print guard $gname" 5
     g=$(gain "$gdir" "$r" "$n")
     echo "guard $gname: $r -> $n (gain $g, may lose up to $glimit)"
+    [ -z "$early" ] || continue
     loss=$(gain lower 0 "$g")
     if gt "$loss" "$glimit"; then
       verdict="reverted"
