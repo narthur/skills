@@ -124,6 +124,7 @@ code start
 git reset --quiet --hard "$before~1"
 
 fresh_start
+[ $rc -eq 0 ] || bad "start rc=$rc $out"
 [ "$(git log -1 --format='%(trailers:key=Verdict,valueonly)')" = baseline ] && ok "start records baseline" || bad "start"
 
 experiment "perf: score 10 to 8" score=8
@@ -402,7 +403,8 @@ code revert "streak 3"
 # newest kept record, so the output after it must overflow a pipe buffer
 # (64 KiB on Linux, often 16-64 KiB on macOS): 100 reverted records with
 # about 1.5 KB reasons sit under one kept record, and the test checks that
-# each helper's git log prints well over 64 KiB. fast-import makes them
+# each helper's git log prints over 128 KiB (twice the largest pipe buffer,
+# for margin). fast-import makes them
 # instantly.
 git switch --quiet main
 fresh_start
@@ -417,8 +419,8 @@ for ((i = 1; i <= 101; i++)); do
   [ $i -gt 1 ] || printf 'from %s^0\n' "$branch"
   echo
 done | git fast-import --quiet
-# These two git log calls mirror ref_metrics and streak_hint in experiment.sh;
-# change them together.
+# Same --format and --grep as ref_metrics and streak_hint in experiment.sh;
+# keep the formats in sync.
 ref_bytes=$(git log --format="%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%(trailers:key=Metric,valueonly,separator=%x3B)" --grep='^Auto-Research: demo$' "$start^..HEAD" | wc -c | tr -d ' ')
 streak_bytes=$(git log --format="%(trailers:key=Verdict,valueonly,separator=%x3B)" --grep='^Auto-Research: demo$' "$start^..HEAD" | wc -c | tr -d ' ')
 [ "$ref_bytes" -gt 131072 ] && [ "$streak_bytes" -gt 131072 ] &&
