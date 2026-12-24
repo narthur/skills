@@ -25,7 +25,7 @@ Argument: number of experiments, default 10.
 ## Loop
 
 1. `.claude/skills/{{NAME}}/scripts/experiment.sh start`: runs the checks, measures the baseline, and creates the run's branch.
-2. `.claude/skills/{{NAME}}/scripts/experiment.sh history`: everything tried before, in any run. Skip an idea that was reverted unless the code it touched has changed since.
+2. `.claude/skills/{{NAME}}/scripts/experiment.sh history`: everything tried before, in any run. Skip an idea that was reverted unless the code it touched has changed since. A revert that stopped early because a guard with limit 0 regressed never judged the main metric, so it does not rule out the idea: retry it without the change that broke the guard.
 3. Profile: `{{PROFILE_CMD}}`. Choose the next experiment from where the cost actually is, not from a generic list.
 4. Repeat until N experiments have a verdict, whatever the verdicts are. Never stop early. For each: make one change, commit it as a single commit, then `.claude/skills/{{NAME}}/scripts/experiment.sh run`.
    - **0 kept, 1 reverted:** continue.

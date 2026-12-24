@@ -37,7 +37,8 @@ Usage: experiment.sh <command>
                  (baselines and experiments), oldest first, tab-separated:
                  short hash, verdict, subject, metrics (;-joined),
                  checks-adjusted, runs (measured/RUNS; fewer after an
-                 early stop, empty on records older than the Runs trailer).
+                 early stop; empty on revert REASON records, which measure
+                 nothing, and on records older than the Runs trailer).
   report         The current run against its baseline. Experiments with a
                  Checks-adjusted trailer are listed first, for human review.
 
@@ -229,7 +230,10 @@ cmd_calibrate() {
   # NOISE = 2 standard errors of the mean at the suggested RUNS (about 95%).
   printf '%s\n' "$all" | awk -F= -v main="$MAIN_METRIC" -v n="$n" '
     {
-      k = $1; v = $2 + 0; s[k] += v; x[k, ++c[k]] = v
+      k = $1; v = $2 + 0; x[k, ++c[k]] = v
+      # Offsets from the first sample, as in average: a constant metric then
+      # has a mean of exactly that value and a stddev of exactly 0.
+      if (c[k] == 1) f[k] = v; else d[k] += (v == f[k]) ? 0 : v - f[k]
       if ((v "") ~ /inf|nan/) { print "error: " k " printed " $2 > "/dev/stderr"; bad = 1; exit 5 }
       if (!(k in lo) || v < lo[k]) lo[k] = v
       if (!(k in hi) || v > hi[k]) hi[k] = v
@@ -240,15 +244,15 @@ cmd_calibrate() {
       runs = 1
       # Squared deviations from the mean, not the mean of squares minus the
       # squared mean, which cancels to 0 for large values that differ by little.
-      for (k in s) {
-        m = s[k] / c[k]; ss = 0
-        for (i = 1; i <= c[k]; i++) ss += (x[k, i] - m) ^ 2
+      for (k in c) {
+        m[k] = f[k] + d[k] / c[k]; ss = 0
+        for (i = 1; i <= c[k]; i++) ss += (x[k, i] - m[k]) ^ 2
         sd[k] = sqrt(ss / (c[k] - 1))
-        if ((m " " sd[k]) ~ /inf|nan/) { print "error: " k " has mean " m ", stddev " sd[k] > "/dev/stderr"; exit 5 }
+        if ((m[k] " " sd[k]) ~ /inf|nan/) { print "error: " k " has mean " m[k] ", stddev " sd[k] > "/dev/stderr"; exit 5 }
         if (sd[k] > 0) runs = 5
       }
       printf "%-24s %12s %12s %12s %12s %14s\n", "metric", "mean", "stddev", "min", "max", "noise@RUNS"
-      for (k in s) printf "%-24s %12.4g %12.4g %12.4g %12.4g %14.4g\n", k, s[k] / c[k], sd[k], lo[k], hi[k], 2 * sd[k] / sqrt(runs)
+      for (k in c) printf "%-24s %12.4g %12.4g %12.4g %12.4g %14.4g\n", k, m[k], sd[k], lo[k], hi[k], 2 * sd[k] / sqrt(runs)
       print ""
       printf "suggested: RUNS=%d NOISE=%.4g\n", runs, 2 * sd[main] / sqrt(runs)
       print "Use each guard'\''s noise@RUNS as the smallest sensible guard limit."
