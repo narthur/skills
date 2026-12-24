@@ -89,10 +89,11 @@ printf '%s\n' 1 1e999 2 >score_seq && git commit --quiet -am "tmp: infinite scor
 [ $rc -eq 5 ] && [ "$(grep -c "^error:" <<<"$out")" = 1 ] && grep -q "error: score printed 1e999" <<<"$out" && ok "calibrate refuses a non-finite sample with one error" || bad "calibrate inf: rc=$rc $out"
 # Finite samples whose plain sum overflows (so a sum-based mean is inf) but
 # whose mean, taken as offsets from the first sample, is finite. Their squared
-# deviations still overflow, so the error must name that finite mean.
+# deviations still overflow, so the error must name that finite mean. The
+# stddev's spelling is not matched: gawk prints +inf where BSD awk prints inf.
 printf '%s\n' 1e308 1.7e308 1.7e308 >score_seq && git commit --quiet -am "tmp: overflowing scores"
 : >"$measure_log"; set +e; out=$(MEASURE_LOG=$measure_log ex calibrate 3 2>&1); rc=$?; set -e
-[ $rc -eq 5 ] && grep -q "error: score has mean [0-9.e+]*, stddev inf" <<<"$out" && ! grep -q "suggested:" <<<"$out" &&
+[ $rc -eq 5 ] && grep -q "error: score has mean [0-9.e+]*, stddev" <<<"$out" && ! grep -q "suggested:" <<<"$out" &&
   ok "calibrate refuses finite samples whose stddev overflows" || bad "calibrate overflow: rc=$rc $out"
 # A constant decimal: summing ten 0.1s is not 1, so a plain sum finds noise.
 printf '0.1\n%.0s' 1 2 3 4 5 6 7 8 9 10 >score_seq && git commit --quiet -am "tmp: constant decimal"
