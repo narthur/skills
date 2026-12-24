@@ -29,6 +29,7 @@
     "./skills/review/review-loop",
     "./skills/review/code-analysis",
     "./skills/meta/bitter-lesson",
+    "./skills/meta/create-auto-research",
     "./skills/meta/create-skill",
     "./skills/meta/refine-skill",
     "./skills/meta/update-project-skills",

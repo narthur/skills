@@ -2,7 +2,7 @@
 
 Agent skills for [Claude Code](https://claude.com/claude-code), written by Nathan Arthur and split out of a dotfiles repo so they can be read, borrowed and forked.
 
-29 skills in six groups. Everything here is original work. Skills that are merely *used* — vendor packs, other people's published skills — stay in the dotfiles repo they came from.
+30 skills in six groups. Everything here is original work. Skills that are merely *used* — vendor packs, other people's published skills — stay in the dotfiles repo they came from.
 
 ## Install
 
@@ -51,6 +51,7 @@ Some helper commands that skills call, or that are worth running by hand, live i
 | Skill | What it does | Requires |
 |---|---|---|
 | [`bitter-lesson`](skills/meta/bitter-lesson/) | Audit a set of Claude Code skills for staleness and over-engineering against current model and harness capabilities, then propose deletions, simplifications and fixes | `$OBSIDIAN_VAULT` |
+| [`create-auto-research`](skills/meta/create-auto-research/) | Set up auto research in a repo: generate a project skill where an agent optimizes a metric through measured, one-commit-per-experiment loops, with guard metrics, calibrated noise and results kept in commit trailers | `bash`, `git` ≥ 2.32, `awk` |
 | [`create-skill`](skills/meta/create-skill/) | Scaffold a new Claude Code skill (personal or project-specific) | — |
 | [`refine-skill`](skills/meta/refine-skill/) | Review and improve an existing Claude Code skill | — |
 | [`update-project-skills`](skills/meta/update-project-skills/) | Review the current conversation for frictions and problems, then update or create project skills to prevent them in the future | — |
