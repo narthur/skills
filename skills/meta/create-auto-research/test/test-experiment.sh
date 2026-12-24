@@ -372,8 +372,9 @@ code history
 
 # A long run: the trailer helpers must read git log to the end, or git log can
 # die of SIGPIPE (exit 141) under pipefail, before measuring (ref_metrics) or
-# after the verdict is recorded (streak_hint). 10 records already reproduce it
-# reliably on macOS; 100 leaves a margin and fast-import makes them instantly.
+# after the verdict is recorded (streak_hint). On macOS, before the fix, this
+# test passed with 20 records, failed 5 of 5 with 100, and failed most of the
+# time with 30-50. fast-import makes the 100 records instantly.
 git switch --quiet main
 code start
 [ $rc -eq 0 ] || bad "long history start rc=$rc $out"
