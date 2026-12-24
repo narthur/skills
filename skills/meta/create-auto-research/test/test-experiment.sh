@@ -41,6 +41,7 @@ k=$(wc -l <"$log" | tr -d ' ')        # measurement number overall
 [ -z "${LOCALE_LOG:-}" ] || echo "measure ${LC_ALL:-unset}" >>"$LOCALE_LOG"
 [ "${LOCK_ON:-}" != "$v" ] || touch .git/index.lock
 [ "${TOUCH_ON:-}" != "$v" ] || echo touched >>calls
+[ "${STAGE_ON:-}" != "$v" ] || { echo staged >>calls; git add calls; }
 # A metric comes from $SEQ_DIR/<metric>.<variant>, one value per measurement
 # of that variant, plus drift.<metric> times the overall measurement number
 # less one; else from the tracked file <metric>.
@@ -309,6 +310,19 @@ TOUCH_ON=$refv code run
 [ $rc -eq 2 ] && grep -q 'changed tracked files while measuring the reference.*calls' <<<"$out" && [ "$(cat variant)" = swap ] &&
   [ "$(git diff HEAD --stat)" = "" ] && ok "a tracked file changed while measuring the reference is refused" || bad "touch on ref rc=$rc $(git status --porcelain) $out"
 git checkout --quiet -- . 2>/dev/null || true
+STAGE_ON=$refv code run
+[ $rc -eq 2 ] && grep -q 'changed tracked files while measuring the reference.*calls' <<<"$out" && [ "$(cat variant)" = swap ] &&
+  [ -z "$(git status --porcelain)" ] && ok "a tracked file staged while measuring the reference is refused" || bad "stage on ref rc=$rc $(git status --porcelain) $out"
+# Killed (no trap runs) with the reference checked out: the next run must say
+# so, not ask for the reference's files to be committed, and must clear once
+# the experiment is restored as it says.
+SIG=KILL TERM_ON=$refv code run
+[ $rc -eq 137 ] && [ "$(cat variant)" = "$refv" ] || bad "kill on ref rc=$rc $out"
+code run
+[ $rc -eq 2 ] && grep -q 'stopped while the reference.s files were checked out' <<<"$out" && grep -q "git read-tree -u --reset $(git rev-parse HEAD)" <<<"$out" &&
+  ok "a run killed while measuring the reference is reported, with the restore command" || bad "after kill rc=$rc $out"
+git read-tree -u --reset HEAD
+[ "$(cat variant)" = swap ] || bad "restore after kill"
 [ "$(git rev-parse 'HEAD^{tree}')" = "$exp_tree" ] || bad "experiment tree changed"
 code revert "swap tests"
 [ $rc -eq 1 ] || bad "swap revert rc=$rc $out"
@@ -321,6 +335,13 @@ mv "$d/auto-research.conf.bak" "$d/auto-research.conf"
 sed -i.bak 's/^MIN_GAIN=1$/MIN_GAIN=-1/' "$d/auto-research.conf"
 code history
 [ $rc -eq 2 ] && grep -q 'MIN_GAIN must be a number, 0 or more' <<<"$out" && ok "negative MIN_GAIN refused" || bad "negative MIN_GAIN rc=$rc $out"
+mv "$d/auto-research.conf.bak" "$d/auto-research.conf"
+
+# A metric name is matched exactly: as a regular expression "call.s" would
+# match the printed "calls=" line and then never be found when judged.
+sed -i.bak 's/^GUARDS=.*/GUARDS="call.s:lower:0"/' "$d/auto-research.conf"
+code history
+[ $rc -eq 2 ] && grep -q "guard 'call.s:lower:0': the name must match" <<<"$out" && ok "a guard name that is not a metric name is refused" || bad "guard name rc=$rc $out"
 mv "$d/auto-research.conf.bak" "$d/auto-research.conf"
 
 git switch --quiet main
@@ -650,6 +671,36 @@ experiment "perf: noisy score up" variant=hn
 measured
 [ $rc -eq 0 ] && [ "$(measures)" = 10 ] && grep -q '^score: .*significant after 5 pairs$' <<<"$out" &&
   ok "higher: noisy gains past MIN_GAIN are kept" || bad "higher noisy: rc=$rc $(measures) $out"
+
+# Large decimal values: 9000000.3 - 8999999.7 is 0.6000000015 after rounding
+# to 10 significant digits, which beat MIN_GAIN 0.6. The gain is exactly 0.6,
+# a tie, so it is reverted.
+git switch --quiet main
+sed -i.bak 's/^MIN_GAIN=0.3$/MIN_GAIN=0.6/' "$d/auto-research.conf" && rm "$d/auto-research.conf.bak"
+echo 8999999.7 >score
+echo big0 >variant
+echo tracked >.env
+git add -A && git commit --quiet -m "large decimal conf"
+fresh_start
+[ $rc -eq 0 ] || bad "large decimal start rc=$rc $out"
+experiment "perf: gain of exactly MIN_GAIN, large values" variant=big score=9000000.3
+measured
+[ $rc -eq 1 ] && [ "$(verdict)" = "reverted (score gain 0.6 not past MIN_GAIN 0.6)" ] &&
+  ok "a large decimal gain of exactly MIN_GAIN is reverted" || bad "large decimal tie: rc=$rc $(verdict) $out"
+
+# The experiment stops tracking .env and ignores it, and a local .env exists:
+# checking the reference out would overwrite it, and restoring the experiment
+# would delete it. run must refuse before touching it.
+git rm --quiet .env
+echo .env >>.gitignore
+experiment "perf: untrack .env" variant=ign
+echo secret >.env
+code run
+[ $rc -eq 2 ] && grep -q 'reference tracks .env' <<<"$out" && [ "$(cat .env 2>/dev/null)" = secret ] && [ "$(cat variant)" = ign ] &&
+  ok "an ignored file where the reference tracks one is refused and kept" || bad "ignored collision rc=$rc $(cat .env 2>/dev/null) $out"
+rm -f .env
+code revert "ignored collision"
+[ $rc -eq 1 ] || bad "ignored collision revert rc=$rc $out"
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

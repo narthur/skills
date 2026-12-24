@@ -36,8 +36,11 @@ Usage: experiment.sh <command>
                  with limit 0 reverts on the first pair in which it got worse.
                  Records the verdict as trailers on HEAD, and reverts HEAD if
                  it lost. Refuses (exit 2) when an earlier verdict was
-                 reverted but its revert is missing, or when the checks or
-                 measuring move HEAD or leave files changed.
+                 reverted but its revert is missing, when the checks or
+                 measuring move HEAD or leave files changed (staged or not),
+                 when a local ignored file sits where the reference tracks a
+                 file, or when an earlier run was stopped with the
+                 reference checked out.
   revert REASON  Give up on HEAD without measuring (e.g. it breaks checks and
                  adjusting the tests would not be legitimate). Records the
                  verdict and reverts.
@@ -84,9 +87,13 @@ PROTECT=${PROTECT:-}
 
 # A number: digits with at most one point, at least one digit, optional exponent.
 num_re='^-?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][-+]?[0-9]+)?$'
+# A metric name, as measure.sh must print it.
+name_re='^[A-Za-z_][A-Za-z0-9_]*$'
+[[ $MAIN_METRIC =~ $name_re ]] || die "MAIN_METRIC '$MAIN_METRIC': the name must match $name_re"
 case "$MAIN_DIRECTION" in lower | higher) ;; *) die "MAIN_DIRECTION must be lower or higher, not '$MAIN_DIRECTION'" ;; esac
 for spec in $GUARDS; do
-  IFS=: read -r _ gdir glimit <<<"$spec"
+  IFS=: read -r gname gdir glimit <<<"$spec"
+  [[ $gname =~ $name_re ]] || die "guard '$spec': the name must match $name_re"
   case "$gdir" in lower | higher) ;; *) die "guard '$spec': direction must be lower or higher" ;; esac
   [[ $glimit =~ $num_re && $glimit != -* ]] || die "guard '$spec': limit must be a number, 0 or more"
 done
@@ -127,7 +134,7 @@ measure_once() { # $1 = label for messages, $2 = side; runs measure.sh once and 
     NF { print "ignored measure.sh line (" l "): " $0 > "/dev/stderr" }
     END { if (bad) exit 5; print out }') || die "measure.sh output rejected on $label" 5
   for m in $(required_metrics); do
-    printf '%s\n' "$sample" | tr ';' '\n' | grep -q "^$m=" ||
+    printf '%s\n' "$sample" | tr ';' '\n' | cut -d= -f1 | grep -Fxq -- "$m" ||
       die "measure.sh never printed $m on $label (got: $sample)" 5
   done
   # Every measurement of the same code must print the same metrics.
@@ -160,6 +167,17 @@ judge() {
       return ""
     }
     function num(s) { return sprintf("%.6g", s) }
+    # Decimal places of a value as printed; -1 when it has an exponent.
+    function places(s,   p) { if (s ~ /[eE]/) return -1; p = index(s, "."); return p ? length(s) - p : 0 }
+    # a - b, rounded to the decimal places of its operands, so the float error
+    # of the subtraction cannot turn an exact tie with MIN_GAIN or a limit into
+    # a win or a loss (1.3 - 1.0 is 0.30000000000000004; 9000000.3 - 8999999.7
+    # is 0.6000000014901161). Exponent forms fall back to 10 significant digits.
+    function sub_(a, b,   pa, pb) {
+      pa = places(a); pb = places(b)
+      if (pa < 0 || pb < 0) return sprintf("%.10g", a - b) + 0
+      return sprintf("%." (pa > pb ? pa : pb) "f", a - b) + 0
+    }
     # Lower median of v[1..n], returned as stored (a real sample, never an average).
     function lowmed(v, n,   s, i, j, t) {
       for (i = 1; i <= n; i++) s[i] = v[i]
@@ -192,8 +210,7 @@ judge() {
         k = nam[m]; split("", g); split("", rv); split("", ev); split("", gv); sm = ""
         for (j = 1; j <= np; j++) {
           rv[j] = get(R[j], k); ev[j] = get(E[j], k)
-          # Rounded so a gain of exactly MIN_GAIN or a limit is a tie despite float noise (1.3 - 1.0 is 0.30000000000000004).
-          g[j] = sprintf("%.10g", (dr[m] == "higher") ? ev[j] - rv[j] : rv[j] - ev[j]) + 0; gv[j] = g[j]
+          g[j] = (dr[m] == "higher") ? sub_(ev[j], rv[j]) : sub_(rv[j], ev[j]); gv[j] = g[j]
           sm = sm (j > 1 ? "," : "") rv[j] "/" ev[j]
         }
         print "samples\t" k "=" sm
@@ -284,6 +301,7 @@ settled() { # $1 = commit; true if it is a baseline, kept, or the revert of a ju
 }
 
 need_experiment_head() { # sets global start
+  check_interrupted
   start=$(run_start)
   [ -n "$start" ] || die "no run in progress on this branch; use: experiment.sh start"
   case "$(trailer HEAD Verdict)" in reverted*) die "HEAD was judged reverted but the revert never happened; run: git revert --no-edit HEAD" ;; esac
@@ -306,6 +324,7 @@ streak_hint() { # failures in a row since the last kept experiment or baseline
 # --- commands ------------------------------------------------------------
 
 cmd_start() {
+  check_interrupted
   [ -z "$(git status --porcelain --untracked-files=no)" ] || die "working tree not clean"
   git ls-files --error-unmatch "$skill_rel/auto-research.conf" >/dev/null 2>&1 &&
     [ -z "$(git status --porcelain -- "$skill_rel")" ] ||
@@ -395,11 +414,16 @@ unchanged_since() { # $1 = HEAD when evaluation began; refuse to record if check
 # with HEAD left where it is; restore_experiment puts the experiment back. It
 # also runs on any exit, so an error or interrupt never leaves the reference in
 # place.
+# A marker file in the git dir names the experiment while the reference is
+# checked out, so a run killed before it could restore (SIGKILL, power loss) is
+# recognised by the next one instead of looking like uncommitted work.
+swap_mark=$(git rev-parse --git-path auto-research-swap)
 swapped=0
 restore_experiment() {
   [ "$swapped" = 1 ] || return 0
   if git read-tree -u --reset "$head"; then
     swapped=0
+    rm -f "$swap_mark"
   else
     swapped=0  # report once; the EXIT trap must not retry
     echo "error: could not restore the experiment's files; run: git reset --hard $head" >&2
@@ -407,13 +431,36 @@ restore_experiment() {
   fi
 }
 
+check_interrupted() { # refuse while an earlier run's reference may still be checked out
+  [ -f "$swap_mark" ] || return 0
+  local was
+  was=$(cat "$swap_mark")
+  if [ "$(git rev-parse HEAD)" = "$was" ] && [ -z "$(git status --porcelain --untracked-files=no)" ]; then
+    rm -f "$swap_mark"  # the experiment is back in place
+    return 0
+  fi
+  die "an earlier run was stopped while the reference's files were checked out over experiment $was, so the files and index may be the reference's; do not commit them. If HEAD is still that experiment, restore it with: git read-tree -u --reset $was (this discards uncommitted changes to tracked files). If HEAD has moved on, check the files, then delete $swap_mark"
+}
+
+ignored_collisions() { # paths the reference tracks, the experiment does not, and that exist on disk
+  local p
+  git diff -z --name-only --no-renames --diff-filter=A "$head" "$ref_commit" |
+    while IFS= read -r -d '' p; do
+      if [ -e "$p" ] || [ -L "$p" ]; then printf '%s ' "$p"; fi
+    done
+}
+
 measure_side() { # $1 = ref | exp, $2 = pair number; sets global sample
-  local side=$1 changed
+  local side=$1 changed collide
   if [ "$side" = ref ]; then
+    collide=$(ignored_collisions)
+    [ -z "$collide" ] || die "the reference tracks ${collide% }, which the experiment does not, and a local (ignored) file is there; checking the reference out would overwrite it. Move it aside and run again; nothing recorded"
+    printf '%s\n' "$head" >"$swap_mark"
     swapped=1
     git read-tree -u --reset "$ref_commit"
     measure_once "pair $2/$MAX_PAIRS, reference" ref
-    changed=$(git diff --name-only)
+    # Against the commit, so a change measure.sh staged is caught too.
+    changed=$(git diff --name-only "$ref_commit")
     restore_experiment || exit 2
     [ -z "$changed" ] || die "measure.sh changed tracked files while measuring the reference; nothing recorded: $(printf '%s\n' "$changed" | tr '\n' ' ')"
   else
