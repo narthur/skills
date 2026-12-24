@@ -289,7 +289,8 @@ cmd_run() {
     one=$(measure_once "$i" "$RUNS") || exit $?
     all+="$one"$'\n'
     m=$i
-    early=$(zero_limit_regressed "$ref" "$one")
+    # Rounded like the stored reference, so digits past the 15th are not a loss
+    early=$(zero_limit_regressed "$ref" "$(printf '%s\n' "$one" | average 1 2>/dev/null)")
     [ -z "$early" ] || break
   done
   new=$(printf '%s' "$all" | average "$m") || exit $?

@@ -270,5 +270,13 @@ measured
 [ $rc -eq 0 ] && [ "$(runs_measured)" = 3 ] && ! grep -q 'stopped early' <<<"$out" &&
   ok "a rise in a higher guard and a regression within a nonzero limit take all RUNS" || bad "no early stop: rc=$rc $(runs_measured) runs, $out"
 
+# A kept reference stores calls rounded to 15 digits; the same raw value on a
+# later run must not read as a regression.
+experiment "perf: calls with 17 significant digits" score=6 calls=0.30000000000000004
+measured
+experiment "perf: score only" score=4
+measured
+[ $rc -eq 0 ] && [ "$(runs_measured)" = 3 ] && ok "a guard value past 15 digits matches its rounded reference" || bad "rounding: rc=$rc $(runs_measured) runs, $out"
+
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
