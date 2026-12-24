@@ -95,11 +95,19 @@ printf '%s\n' 1e308 1.7e308 1.7e308 >score_seq && git commit --quiet -am "tmp: o
 : >"$measure_log"; set +e; out=$(MEASURE_LOG=$measure_log ex calibrate 3 2>&1); rc=$?; set -e
 [ $rc -eq 5 ] && grep -q "error: score has mean [0-9.e+]*, stddev" <<<"$out" && ! grep -q "suggested:" <<<"$out" &&
   ok "calibrate refuses finite samples whose stddev overflows" || bad "calibrate overflow: rc=$rc $out"
+# A mean of exactly DBL_MAX is finite, but its 15-digit form, which run would
+# store, reads back as inf. Calibrate must refuse it as run does, for each sign.
+for sign in "" -; do
+  printf -- "${sign}1.7976931348623157e308\n%.0s" 1 2 3 >score_seq && git commit --quiet -am "tmp: ${sign}DBL_MAX scores"
+  : >"$measure_log"; set +e; out=$(MEASURE_LOG=$measure_log ex calibrate 3 2>&1); rc=$?; set -e
+  [ $rc -eq 5 ] && grep -q "error: score has mean" <<<"$out" && ! grep -q "suggested:" <<<"$out" &&
+    ok "calibrate refuses a ${sign}DBL_MAX mean that reads back as infinite" || bad "calibrate ${sign}DBL_MAX: rc=$rc $out"
+done
 # A constant decimal: summing ten 0.1s is not 1, so a plain sum finds noise.
 printf '0.1\n%.0s' 1 2 3 4 5 6 7 8 9 10 >score_seq && git commit --quiet -am "tmp: constant decimal"
 : >"$measure_log"; set +e; out=$(MEASURE_LOG=$measure_log ex calibrate 10 2>&1); rc=$?; set -e
 [ $rc -eq 0 ] && grep -q 'suggested: RUNS=1 NOISE=0$' <<<"$out" && ok "calibrate: constant decimal metric needs 1 run" || bad "calibrate decimal: rc=$rc $out"
-git reset --quiet --hard HEAD~4
+git reset --quiet --hard HEAD~6
 
 experiment "tmp: measuring commits" move=1
 before=$(git rev-parse HEAD)
@@ -231,6 +239,17 @@ code run
 [ $rc -eq 5 ] && grep -q 'score averaged to inf' <<<"$out" && ok "infinite mean is exit 5" || bad "inf rc=$rc $out"
 code revert "overflow"
 [ $rc -eq 1 ] || bad "inf revert rc=$rc $out"
+
+# A mean of exactly DBL_MAX stored with 15 digits reads back as inf, and
+# -DBL_MAX as -inf, which would make every later gain infinite.
+for sign in "" -; do
+  experiment "perf: ${sign}DBL_MAX" score="${sign}1.7976931348623157e308"
+  code run
+  [ $rc -eq 5 ] && grep -q "score averaged to ${sign}1.79769313486232e+308, which reads back as" <<<"$out" && [ -z "$(tr_ Verdict)" ] &&
+    ok "a ${sign}DBL_MAX mean that reads back as infinite is exit 5" || bad "${sign}DBL_MAX rc=$rc $out"
+  code revert "${sign}DBL_MAX"
+  [ $rc -eq 1 ] || bad "${sign}DBL_MAX revert rc=$rc $out"
+done
 
 experiment "perf: duplicate metric" score=1 dup=1
 code run

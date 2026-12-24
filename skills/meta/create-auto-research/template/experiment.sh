@@ -121,7 +121,9 @@ average() { # $1 = number of runs, stdin = their metric lines; prints a metric s
       sep = ""
       for (k in c) {
         v = sprintf("%.15g", f[k] + d[k] / c[k])
-        if (v ~ /inf|nan/) { print "error: " k " averaged to " v > "/dev/stderr"; exit 5 }
+        # Rounding to 15 digits can push a mean near DBL_MAX past it, so the
+        # stored text would read back as inf; check the value read back too.
+        if ((v " " sprintf("%g", v + 0)) ~ /inf|nan/) { print "error: " k " averaged to " v ", which reads back as " (v + 0) > "/dev/stderr"; exit 5 }
         out = out sep k "=" v; sep = ";"
       }
       print out
@@ -249,7 +251,8 @@ cmd_calibrate() {
         m[k] = f[k] + d[k] / c[k]; ss = 0
         for (i = 1; i <= c[k]; i++) ss += (x[k, i] - m[k]) ^ 2
         sd[k] = sqrt(ss / (c[k] - 1))
-        if ((m[k] " " sd[k]) ~ /inf|nan/) { print "error: " k " has mean " m[k] ", stddev " sd[k] > "/dev/stderr"; exit 5 }
+        # As in average: the mean run would store must not read back as inf.
+        if ((m[k] " " sd[k] " " sprintf("%g", sprintf("%.15g", m[k]) + 0)) ~ /inf|nan/) { print "error: " k " has mean " m[k] ", stddev " sd[k] > "/dev/stderr"; exit 5 }
         if (sd[k] > 0) runs = 5
       }
       printf "%-24s %12s %12s %12s %12s %14s\n", "metric", "mean", "stddev", "min", "max", "noise@RUNS"
