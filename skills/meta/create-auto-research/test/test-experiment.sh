@@ -2,7 +2,7 @@
 # Self-check for template/experiment.sh. Builds a throwaway repo whose metric is
 # the number in a file, then walks keep, noise-revert, guard-revert (stopping
 # after one measurement), re-profile hint, tampering, checks-adjusted, the
-# report, and the state checks.
+# report, the state checks, and per-run limit-0 guard judgment.
 # Run both: bash test/test-experiment.sh
 #           BASH_BIN=/bin/bash /bin/bash test/test-experiment.sh   (bash 3.2)
 set -euo pipefail
@@ -31,7 +31,11 @@ echo "score=$(cat score)"
 [ ! -f gen ] || echo x >generated
 [ ! -f move ] || git commit --quiet --allow-empty -m moved
 [ -z "${MEASURE_LOG:-}" ] || echo run >>"$MEASURE_LOG"
-[ -f nocalls ] || echo "calls=$(cat calls)"
+# calls_seq holds one calls value per run, picked by the run number MEASURE_LOG counts
+if [ -f calls_seq ]; then echo "calls=$(sed -n "$(wc -l <"$MEASURE_LOG" | tr -d ' ')p" calls_seq)"
+elif [ ! -f nocalls ]; then echo "calls=$(cat calls)"; fi
+[ ! -f tests ] || echo "tests=$(cat tests)"
+[ ! -f mem ] || echo "mem=$(cat mem)"
 EOF
 cat >"$d/auto-research.conf" <<'EOF'
 NAME=demo
@@ -231,6 +235,40 @@ echo 1 >broken
 code start
 [ $rc -eq 4 ] && [ "$(git branch --show-current)" = main ] && ok "failed start leaves you on your branch" || bad "start fail rc=$rc branch=$(git branch --show-current)"
 rm broken
+
+# Per-run judgment of limit-0 guards: a fresh run over RUNS=3 with a guard of
+# each direction and one with a nonzero limit.
+sed -i.bak -e 's/^RUNS=2$/RUNS=3/' -e 's/^GUARDS=.*/GUARDS="calls:lower:0 tests:higher:0 mem:lower:2"/' "$d/auto-research.conf"
+rm "$d/auto-research.conf.bak"
+echo 10 >tests
+echo 5 >mem
+git add -A && git commit --quiet -m "three guards"
+code start
+[ $rc -eq 0 ] && ok "start with three guards" || bad "three guards start rc=$rc $out"
+verdict() { git log -1 --format='%(trailers:key=Verdict,valueonly)' HEAD~1; }
+measured() { : >"$measure_log"; MEASURE_LOG=$measure_log code run; }
+
+experiment "perf: calls worse on run 2 of 3" score=8 calls_seq=$'5\n6\n5'
+measured
+[ $rc -eq 1 ] && [ "$(runs_measured)" = 2 ] &&
+  [ "$(verdict)" = "reverted (stopped early after run 2/3: guard calls regressed by 1 on run 2, limit 0)" ] &&
+  ok "limit-0 regression on a middle run stops there" || bad "middle run: $(runs_measured) runs, $(verdict), $out"
+
+experiment "perf: calls worse only on the last run" score=8 calls_seq=$'4\n4\n6'
+measured
+[ $rc -eq 1 ] && [ "$(runs_measured)" = 3 ] && [ "$(verdict)" = "reverted (guard calls regressed by 1 on run 3, limit 0)" ] &&
+  ok "limit-0 regression on the last run reverts though the mean improved" || bad "last run: $(runs_measured) runs, $(verdict), $out"
+
+experiment "perf: fewer tests pass" score=8 tests=9
+measured
+[ $rc -eq 1 ] && [ "$(runs_measured)" = 1 ] &&
+  [ "$(verdict)" = "reverted (stopped early after run 1/3: guard tests regressed by 1 on run 1, limit 0)" ] &&
+  ok "higher-is-better limit-0 guard stops on a drop" || bad "higher guard: $(runs_measured) runs, $(verdict), $out"
+
+experiment "perf: more tests, a little more mem" score=8 tests=11 mem=6
+measured
+[ $rc -eq 0 ] && [ "$(runs_measured)" = 3 ] && ! grep -q 'stopped early' <<<"$out" &&
+  ok "a rise in a higher guard and a regression within a nonzero limit take all RUNS" || bad "no early stop: rc=$rc $(runs_measured) runs, $out"
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

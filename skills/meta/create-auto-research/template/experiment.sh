@@ -293,8 +293,10 @@ cmd_run() {
     [ -z "$early" ] || break
   done
   new=$(printf '%s' "$all" | average "$m") || exit $?
-  # On the last run nothing was skipped, so the usual judgment on the means applies.
-  [ "$m" -lt "$RUNS" ] || early=""
+  # The last run decides too: judging it on the means instead would let earlier
+  # runs that happened to improve the guard hide the regression.
+  local stopped=""
+  [ "$m" -ge "$RUNS" ] || stopped="stopped early after run $m/$RUNS: "
 
   local verdict="kept" reason="" r n g spec gname gdir glimit
   echo "experiment: $(git log -1 --format=%s HEAD)"
@@ -304,7 +306,7 @@ cmd_run() {
   if [ -n "$early" ]; then
     echo "$MAIN_METRIC: $r -> $n (gain $g over $m of $RUNS runs; not judged)"
     verdict="reverted"
-    reason="stopped early after run $m/$RUNS: guard ${early% *} regressed by ${early#* } on run $m, limit 0"
+    reason="${stopped}guard ${early% *} regressed by ${early#* } on run $m, limit 0"
   else
     echo "$MAIN_METRIC: $r -> $n (gain $g, needs > $NOISE)"
     if ! gt "$g" "$NOISE"; then
