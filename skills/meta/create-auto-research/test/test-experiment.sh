@@ -87,7 +87,12 @@ grep -q 'suggested: RUNS=5 NOISE=0.8944' <<<"$out" && ok "calibrate keeps the sp
 printf '%s\n' 1 1e999 2 >score_seq && git commit --quiet -am "tmp: infinite score"
 : >"$measure_log"; set +e; out=$(MEASURE_LOG=$measure_log ex calibrate 3 2>&1); rc=$?; set -e
 [ $rc -eq 5 ] && [ "$(grep -c "^error:" <<<"$out")" = 1 ] && grep -q "error: score printed 1e999" <<<"$out" && ok "calibrate refuses a non-finite sample with one error" || bad "calibrate inf: rc=$rc $out"
-git reset --quiet --hard HEAD~2
+# Finite samples whose sum overflows: the mean, not any sample, is infinite.
+printf '%s\n' 1e308 1e308 1e308 >score_seq && git commit --quiet -am "tmp: overflowing scores"
+: >"$measure_log"; set +e; out=$(MEASURE_LOG=$measure_log ex calibrate 3 2>&1); rc=$?; set -e
+[ $rc -eq 5 ] && grep -q "error: score has mean inf" <<<"$out" && ! grep -q "suggested:" <<<"$out" &&
+  ok "calibrate refuses finite samples whose mean overflows" || bad "calibrate overflow: rc=$rc $out"
+git reset --quiet --hard HEAD~3
 
 experiment "tmp: measuring commits" move=1
 before=$(git rev-parse HEAD)

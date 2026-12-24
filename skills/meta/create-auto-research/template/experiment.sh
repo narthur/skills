@@ -16,7 +16,8 @@ Usage: experiment.sh <command>
                  nothing.
   start          Run CHECK_CMD, measure the baseline, and record it in an empty
                  commit on a new branch auto-research/<NAME>-<timestamp>.
-                 Needs a clean tree with this skill committed.
+                 Needs a clean tree with this skill committed. Refuses
+                 (exit 2) when the checks or measuring move HEAD.
   run            Evaluate HEAD, exactly one experiment commit on top of the
                  baseline, a kept experiment or a revert. Needs a clean tree
                  (untracked files included). Verify
@@ -42,7 +43,8 @@ Usage: experiment.sh <command>
 
 Exit codes: 0 kept / ok, 1 reverted, 2 usage or state error,
 3 protected files changed since start, 4 CHECK_CMD failed,
-5 measure.sh failed, or a metric is missing or printed twice.
+5 measure.sh failed, or a metric is missing, printed twice or not
+finite (calibrate also when a metric's mean or stddev overflows).
 
 On exit 4 there are two ways forward. If the failing test was tied to the old
 implementation and behaviour is unchanged, fix the test, amend the experiment
