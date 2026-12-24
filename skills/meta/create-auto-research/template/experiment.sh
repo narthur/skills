@@ -17,7 +17,8 @@ Usage: experiment.sh <command>
   start          Run CHECK_CMD, measure the baseline, and record it in an empty
                  commit on a new branch auto-research/<NAME>-<timestamp>.
                  Needs a clean tree with this skill committed. Refuses
-                 (exit 2) when the checks or measuring move HEAD.
+                 (exit 2) when the checks or measuring move HEAD or leave
+                 files changed.
   run            Evaluate HEAD, exactly one experiment commit on top of the
                  baseline, a kept experiment or a revert. Needs a clean tree
                  (untracked files included). Verify
