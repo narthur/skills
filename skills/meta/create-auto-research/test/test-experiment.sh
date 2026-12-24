@@ -60,6 +60,13 @@ experiment() { # $1 subject, then file=value pairs
   git add -A && git commit --quiet -m "$subject"
 }
 code() { set +e; out=$(ex "$@" 2>&1); rc=$?; set -e; }
+# start names its branch to the second, so a start finishing in the same second
+# as the last one dies on an existing branch. Wait for the next second first.
+fresh_start() {
+  while [ "$(date +%s)" = "${last_start:-}" ]; do sleep 0.2; done
+  code start
+  last_start=$(date +%s)
+}
 
 measure_log=$(mktemp "${TMPDIR:-/tmp}/auto-research-measures.XXXXXX")
 runs_measured() { wc -l <"$measure_log" | tr -d ' '; }
@@ -116,7 +123,7 @@ code start
   ok "start refuses a baseline measured while HEAD moved" || bad "start move: rc=$rc $out"
 git reset --quiet --hard "$before~1"
 
-ex start >/dev/null
+fresh_start
 [ "$(git log -1 --format='%(trailers:key=Verdict,valueonly)')" = baseline ] && ok "start records baseline" || bad "start"
 
 experiment "perf: score 10 to 8" score=8
@@ -293,7 +300,7 @@ rm "$d/auto-research.conf.bak"
 echo 10 >tests
 echo 5 >mem
 git add -A && git commit --quiet -m "three guards"
-code start
+fresh_start
 [ $rc -eq 0 ] && ok "start with three guards" || bad "three guards start rc=$rc $out"
 verdict() { git log -1 --format='%(trailers:key=Verdict,valueonly)' HEAD~1; }
 measured() { : >"$measure_log"; MEASURE_LOG=$measure_log code run; }
@@ -374,19 +381,20 @@ code history
 # reverted, reverted, kept, reverted is a streak of 1, so no hint, though
 # three failures sit on the branch. A fresh run, so no older failure counts.
 git switch --quiet main
-code start
+fresh_start
 [ $rc -eq 0 ] || bad "streak start rc=$rc $out"
-streak_started=$(date +%s)
 experiment "perf: streak 1" score=9.5
 code revert "streak 1"
+[ $rc -eq 1 ] || bad "streak 1 revert rc=$rc $out"
 experiment "perf: streak 2" score=9.5
 code revert "streak 2"
+[ $rc -eq 1 ] || bad "streak 2 revert rc=$rc $out"
 experiment "perf: streak kept" score=8
 measured
 [ $rc -eq 0 ] || bad "streak kept rc=$rc $out"
 experiment "perf: streak 3" score=7.5
 code revert "streak 3"
-[ $rc -eq 1 ] && ! grep -q 'HINT' <<<"$out" && ok "failures older than the newest kept record don't count toward the hint" || bad "old failures hint rc=$rc $out"
+[ $rc -eq 1 ] && grep -q '^VERDICT: reverted' <<<"$out" && ! grep -q 'HINT' <<<"$out" && ok "failures older than the newest kept record don't count toward the hint" || bad "old failures hint rc=$rc $out"
 
 # A long run: the trailer helpers must read git log to the end, or git log can
 # die of SIGPIPE (exit 141) under pipefail, before measuring (ref_metrics) or
@@ -397,8 +405,7 @@ code revert "streak 3"
 # each helper's git log prints well over 64 KiB. fast-import makes them
 # instantly.
 git switch --quiet main
-while [ "$(date +%s)" = "$streak_started" ]; do sleep 0.2; done # start names its branch to the second
-code start
+fresh_start
 [ $rc -eq 0 ] || bad "long history start rc=$rc $out"
 start=$(git rev-parse HEAD)
 branch=$(git symbolic-ref HEAD)
@@ -410,6 +417,8 @@ for ((i = 1; i <= 101; i++)); do
   [ $i -gt 1 ] || printf 'from %s^0\n' "$branch"
   echo
 done | git fast-import --quiet
+# These two git log calls mirror ref_metrics and streak_hint in experiment.sh;
+# change them together.
 ref_bytes=$(git log --format="%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%(trailers:key=Metric,valueonly,separator=%x3B)" --grep='^Auto-Research: demo$' "$start^..HEAD" | wc -c | tr -d ' ')
 streak_bytes=$(git log --format="%(trailers:key=Verdict,valueonly,separator=%x3B)" --grep='^Auto-Research: demo$' "$start^..HEAD" | wc -c | tr -d ' ')
 [ "$ref_bytes" -gt 131072 ] && [ "$streak_bytes" -gt 131072 ] &&
