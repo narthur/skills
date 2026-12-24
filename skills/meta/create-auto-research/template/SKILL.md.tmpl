@@ -5,7 +5,7 @@ description: "Run auto-research experiments that {{GOAL, e.g. 'cut this repo's w
 
 # {{TITLE}}
 
-An agent tries one change at a time, measures it, and keeps it only if **{{MAIN_METRIC}}** ({{DIRECTION}} is better) improves significantly without any guard getting significantly worse than its limit. `run` measures in pairs, the code before the change and then the change, so noise and drift are measured on every experiment, not configured. Every experiment is a commit, and its results are trailers on that commit, so the git history is the full record of what was tried.
+An agent tries one change at a time, measures it, and keeps it only if **{{MAIN_METRIC}}** ({{DIRECTION}} is better) improves significantly without any guard getting significantly worse than its limit. `run` measures in pairs of the code before the change and the change, alternating which goes first, so noise and drift are measured on every experiment, not configured. Every experiment is a commit, and its results are trailers on that commit, so the git history is the full record of what was tried.
 
 - **Main metric:** {{MAIN_METRIC}}: {{what it measures and how}}.
 - **Guards:** {{one line per guard: name, what it protects against, e.g. "fetch_calls: stands in for cold-cache build time; cold builds load a third party's servers"}}.

@@ -51,7 +51,7 @@ Some helper commands that skills call, or that are worth running by hand, live i
 | Skill | What it does | Requires |
 |---|---|---|
 | [`bitter-lesson`](skills/meta/bitter-lesson/) | Audit a set of Claude Code skills for staleness and over-engineering against current model and harness capabilities, then propose deletions, simplifications and fixes | `$OBSIDIAN_VAULT` |
-| [`create-auto-research`](skills/meta/create-auto-research/) | Set up auto research in a repo: generate a project skill where an agent optimizes a metric through measured, one-commit-per-experiment loops, with guard metrics, paired measurements judged by a rank test, and results kept in commit trailers | `bash`, `git` ≥ 2.32, `awk` |
+| [`create-auto-research`](skills/meta/create-auto-research/) | Set up auto research in a repo: generate a project skill where an agent optimizes a metric through measured, one-commit-per-experiment loops, with guard metrics, paired measurements judged by a sign test, and results kept in commit trailers | `bash`, `git` ≥ 2.32, `awk` |
 | [`create-skill`](skills/meta/create-skill/) | Scaffold a new Claude Code skill (personal or project-specific) | — |
 | [`refine-skill`](skills/meta/refine-skill/) | Review and improve an existing Claude Code skill | — |
 | [`update-project-skills`](skills/meta/update-project-skills/) | Review the current conversation for frictions and problems, then update or create project skills to prevent them in the future | — |

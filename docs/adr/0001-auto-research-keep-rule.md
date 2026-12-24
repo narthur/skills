@@ -1,4 +1,4 @@
-# 1. Auto research decides keep or revert with interleaved pairs and a rank test
+# 1. Auto research decides keep or revert with interleaved pairs and a sign test
 
 Date: 2026-12-24. Status: accepted.
 
@@ -18,11 +18,12 @@ Each decision below is Nathan's, made on 2026-12-24 in a grilling session.
   - counts near zero
   - metrics that drift with machine state
 - **Noise is measured on every experiment, not configured.** `RUNS`, `NOISE` and `calibrate` are removed.
-- **Interleaved measurement.** Each round measures the reference, then the experiment, as one pair. CHECK_CMD runs once, on the experiment only.
-  - *Reason:* drift hits both halves of a pair equally and cancels. With stored reference samples, drift would be the one failure no calibration fixes.
-- **The test is a one-sided Wilcoxon signed-rank test at 5%** on the pair differences.
-  - *Reason:* a single timing spike, such as a GC pause, counts as one pair going the wrong way. It doesn't drag a mean.
-  - **Shortcut:** when both sides show zero spread, the result is decided after one pair.
+- **Interleaved measurement, alternating order.** Each round measures the reference and the experiment as one pair. The reference goes first in odd pairs and the experiment first in even pairs. CHECK_CMD runs once, on the experiment only.
+  - *Reason:* drift then pushes half the pairs each way, so it cancels. With stored reference samples, drift would be the one failure no calibration fixes. The order alternates because a fixed reference-first order turns steady drift into the same bias in every pair, and a machine that speeds up over time would then keep changes that do nothing. The builder found this; Nathan chose alternation.
+- **The test is a one-sided sign test at 5%** on the pair differences, with zero differences dropped.
+  - *Reason:* a single timing spike, such as a GC pause, counts as one pair going the wrong way, whatever its size. With 8 pairs, one wrong-way pair is tolerated (p ≈ 0.035).
+  - *Why not Wilcoxon:* Wilcoxon signed-rank was chosen first, on the reasoning above. The builder showed that this reasoning describes a sign test, not Wilcoxon. Wilcoxon ranks pairs by size, so a spike on the experiment's side gets the top rank. With at most 8 pairs, that alone makes keeping impossible: the spike scores 8 and the 5% critical value at n=8 is 5. Nathan then chose the sign test. The cost is less power on small wins in noisy data, because the size of each win is ignored.
+  - **Shortcut:** a metric that was constant in `start`'s samples is decided after two pairs. Both experiment samples must match each other, and both reference samples must match the recorded value; otherwise the metric gets the full test. *Reason:* one pair would let one lucky sample decide when a change makes a deterministic metric noisy. Nathan chose two pairs over one, and over having no shortcut.
 - **Sample count: at least 5 pairs and at most 8.** The run stops early when the result is already significant, or when even perfect remaining pairs couldn't make it significant.
   - *Reason:* 8 pairs should be enough to confirm narthbugz's two near-misses (−0.26 s and about −0.15 s) against a 0.1 s spread. That is estimated, not measured. The worst case is about 76 s per narthbugz experiment.
 - **`MIN_GAIN` is an absolute value in the metric's units, default 0.** Pair differences are shifted by it before the test.
@@ -35,6 +36,7 @@ Each decision below is Nathan's, made on 2026-12-24 in a grilling session.
 ## Consequences
 
 - An experiment costs at least 10 measurements, where it used to cost RUNS. A 10-experiment narthbugz run takes 7 to 13 minutes instead of about 6.4.
-- Noisy metrics can't keep anything in fewer than 5 pairs.
+- Noisy metrics can't keep anything in fewer than 5 pairs. With 5 pairs, a keep needs all 5 to favour the experiment.
+- Clear losers also run the minimum of 5 pairs.
 - Error rates are not measured, only shown correct in one scenario per type.
 - A real but marginal regression just past a noisy guard's limit can slip through.

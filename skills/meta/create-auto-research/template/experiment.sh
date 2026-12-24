@@ -20,14 +20,16 @@ Usage: experiment.sh <command>
                  baseline, a kept experiment or a revert. Needs a clean tree
                  (untracked files included). Verifies protected files are
                  untouched since start and runs CHECK_CMD once. Then measures
-                 in pairs: the reference (HEAD^'s tree, checked out in place
-                 and restored afterwards), then the experiment. Keeps HEAD
-                 when MAIN_METRIC's pair gains, less MIN_GAIN, are
-                 significantly positive (one-sided Wilcoxon signed-rank test,
-                 5%) and no guard is significantly worse than its limit.
-                 Takes 5 to 8 pairs, stopping as soon as the verdict is
-                 settled. A metric that was constant in start's samples and
-                 still matches its reference is judged on one pair. A guard
+                 in pairs of the reference (HEAD^'s tree, checked out in
+                 place and restored afterwards) and the experiment, the
+                 reference first in odd pairs and second in even ones. Keeps
+                 HEAD when MAIN_METRIC's pair gains, less MIN_GAIN, are
+                 significantly positive (one-sided sign test, 5%) and no
+                 guard is significantly worse than its limit. Takes 5 to 8
+                 pairs, stopping as soon as the verdict is settled. A metric
+                 that was constant in start's samples is judged on two pairs
+                 when both references match its recorded value and both
+                 experiment samples match each other. A guard
                  with limit 0 reverts on the first pair in which it got worse.
                  Records the verdict as trailers on HEAD, and reverts HEAD if
                  it lost. Refuses (exit 2) when an earlier verdict was
@@ -149,30 +151,24 @@ judge() {
       for (i = 2; i <= n; i++) for (j = i; j > 1 && s[j - 1] + 0 > s[j] + 0; j--) { t = s[j]; s[j] = s[j - 1]; s[j - 1] = t }
       return s[int((n + 1) / 2)]
     }
-    # One-sided Wilcoxon signed-rank test of "median of x[1..j] > 0" at 5%,
-    # zeros dropped, ties given average ranks. "sig" when significant now,
-    # "futile" when even maxp - j more pairs, all positive and larger than any
-    # so far, could not make it significant, else "open".
-    function wsr(x, j,   n, a, ng, o, i, t, q, rk, wm, nmax) {
-      n = 0
-      for (i = 1; i <= j; i++) if (x[i] != 0) { n++; a[n] = (x[i] < 0) ? -x[i] : x[i]; ng[n] = (x[i] < 0) }
-      for (i = 1; i <= n; i++) o[i] = i
-      for (i = 2; i <= n; i++) for (q = i; q > 1 && a[o[q - 1]] > a[o[q]]; q--) { t = o[q]; o[q] = o[q - 1]; o[q - 1] = t }
-      wm = 0; i = 1
-      while (i <= n) {
-        t = i; while (t < n && a[o[t + 1]] == a[o[i]]) t++
-        rk = (i + t) / 2
-        for (q = i; q <= t; q++) if (ng[o[q]]) wm += rk
-        i = t + 1
-      }
-      if (n >= 5 && wm <= crit[n]) return "sig"
+    # One-sided sign test of "median of x[1..j] > 0" at 5%, zeros dropped.
+    # "sig" when significant now, "futile" when even maxp - j more pairs, all
+    # positive, could not make it significant, else "open".
+    function sgn(x, j,   n, neg, i, nmax) {
+      n = 0; neg = 0
+      for (i = 1; i <= j; i++) if (x[i] != 0) { n++; if (x[i] < 0) neg++ }
+      if (n >= 1 && neg <= crit[n]) return "sig"
       nmax = n + maxp - j
-      return (nmax >= 5 && wm <= crit[nmax]) ? "open" : "futile"
+      return (neg <= crit[nmax]) ? "open" : "futile"
     }
     { np++; R[np] = $1; E[np] = $2 }
     END {
-      # Exact one-sided 5% critical values of the smaller rank sum; n < 5 can never be significant.
-      crit[5] = 0; crit[6] = 2; crit[7] = 3; crit[8] = 5
+      # crit[n]: the most negatives n nonzero pairs may have and still be
+      # significant (binomial, p = 1/2, one-sided 5%); -1 when none may.
+      for (n = 0; n <= maxp; n++) {
+        crit[n] = -1; cdf = 0; c = 1
+        for (i = 0; i <= n; i++) { cdf += c / 2 ^ n; if (cdf > 0.05) break; crit[n] = i; c = c * (n - i) / (i + 1) }
+      }
       nm = 1; nam[1] = main; dr[1] = dir; lim[1] = 0
       ng = split(guards, gs, " ")
       for (i = 1; i <= ng; i++) { split(gs[i], gp, ":"); nm++; nam[nm] = gp[1]; dr[nm] = gp[2]; lim[nm] = gp[3] + 0 }
@@ -190,16 +186,18 @@ judge() {
           # Limit 0: any pair in which the guard got worse decides at once.
           st = "pass"; how = "limit0"
           for (j = 1; j <= np; j++) if (g[j] < 0) { st = "fail"; at = j; break }
-        } else if (get(spread, k) != "" && get(spread, k) + 0 == 0 && get(recorded, k) != "" && rv[1] + 0 == get(recorded, k) + 0) {
-          # Constant in the baseline and unchanged on the reference side: one pair decides.
-          how = "constant"; at = 1
+        } else if (np >= 2 && get(spread, k) != "" && get(spread, k) + 0 == 0 && get(recorded, k) != "" &&
+                   rv[1] + 0 == get(recorded, k) + 0 && rv[2] + 0 == rv[1] + 0 && ev[2] + 0 == ev[1] + 0) {
+          # Constant in the baseline, both reference samples match the record
+          # and both experiment samples match each other: two pairs decide.
+          how = "constant"; at = 2
           if (m == 1) st = (g[1] - mingain > 0) ? "pass" : "fail"
           else st = (g[1] + lim[m] < 0) ? "fail" : "pass"
         } else {
           for (j = minp; j <= np && st == "open"; j++) {
             split("", x)
             for (i = 1; i <= j; i++) x[i] = (m == 1) ? g[i] - mingain : -(g[i] + lim[m])
-            w = wsr(x, j)
+            w = sgn(x, j)
             if (w != "open") { at = j; how = "test"; st = ((m == 1) == (w == "sig")) ? "pass" : "fail" }
           }
         }
@@ -355,10 +353,10 @@ cmd_start() {
       nt = split(times, tt, " "); tot = 0
       for (i = 1; i <= nt; i++) tot += tt[i]
       ms = tot / nt
-      lo_p = noisy ? minp : 1; hi_p = noisy ? maxp : 1
+      lo_p = noisy ? minp : 2; hi_p = noisy ? maxp : 2
       print "show\t"
       if (noisy) print "show\tSome judged metric varies, so each experiment takes " minp " to " maxp " pairs (one pair is a reference and an experiment measurement)."
-      else print "show\tEvery judged metric repeated exactly, so each experiment takes 1 pair (one reference and one experiment measurement)."
+      else print "show\tEvery judged metric repeated exactly, so each experiment takes 2 pairs (one pair is a reference and an experiment measurement)."
       printf "show\tOne measurement took about %.1f s%s.\n", ms, has_check ? sprintf(" and the check %.1f s", check_s) : ""
       ck = has_check ? check_s : 0
       if (lo_p == hi_p) printf "show\tExpected cost per experiment: about %.0f s (1 check, %d measurements).\n", ck + 2 * lo_p * ms, 2 * lo_p
@@ -436,13 +434,17 @@ cmd_run() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
-  local pairs="" k=0 r judged verdict="continue"
+  local pairs="" k=0 r e judged verdict="continue"
   while [ "$verdict" = continue ] && [ "$k" -lt "$MAX_PAIRS" ]; do
     k=$((k + 1))
-    measure_side ref "$k"
-    r=$sample
-    measure_side exp "$k"
-    pairs+="$r"$'\t'"$sample"$'\n'
+    # Alternate the order (reference first in odd pairs) so steady drift
+    # cancels instead of favouring one side.
+    if [ $((k % 2)) = 1 ]; then
+      measure_side ref "$k"; r=$sample; measure_side exp "$k"; e=$sample
+    else
+      measure_side exp "$k"; e=$sample; measure_side ref "$k"; r=$sample
+    fi
+    pairs+="$r"$'\t'"$e"$'\n'
     judged=$(printf '%s' "$pairs" | judge "$ref" "$spread")
     verdict=$(printf '%s\n' "$judged" | awk -F'\t' '$1 == "verdict" { print $2 }')
   done

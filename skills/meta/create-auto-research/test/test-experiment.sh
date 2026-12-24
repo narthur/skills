@@ -125,17 +125,17 @@ MEASURE_LOG=$measure_log fresh_start
 [ "$(tr_ Verdict)" = baseline ] && [ "$(measures)" = 5 ] && [ "$(tr_ Measured)" = "5 samples" ] &&
   [ "$(tr_ Spread)" = "score=0;calls=0" ] && [ "$(tr_ Samples)" = "score=10,10,10,10,10;calls=5,5,5,5,5" ] &&
   ok "start records a baseline of 5 samples with spread" || bad "start: $(measures) measures, $(git log -1 --format=%B)"
-grep -q 'each experiment takes 1 pair' <<<"$out" && grep -q 'Expected cost per experiment: about [0-9]* s (1 check, 2 measurements)' <<<"$out" &&
+grep -q 'each experiment takes 2 pairs' <<<"$out" && grep -q 'Expected cost per experiment: about [0-9]* s (1 check, 4 measurements)' <<<"$out" &&
   grep -Eq '^score +10 +10 +10 +0$' <<<"$out" && ok "start prints the spread and the cost of a constant metric" || bad "start output: $out"
 
 experiment "perf: score 10 to 8" variant=e1 score=8
 measured
-[ $rc -eq 0 ] && [ "$(cat score)" = 8 ] && [ "$(order)" = "base e1" ] && [ "$(checks)" = 1 ] &&
-  ok "constant metric: real gain kept after one pair, check run once" || bad "keep rc=$rc $(order) $(checks) checks $out"
+[ $rc -eq 0 ] && [ "$(cat score)" = 8 ] && [ "$(order)" = "base e1 e1 base" ] && [ "$(checks)" = 1 ] &&
+  ok "constant metric: real gain kept after two pairs in alternating order, check run once" || bad "keep rc=$rc $(order) $(checks) checks $out"
 
 experiment "perf: score 8 to 7.5" variant=e2 score=7.5
 measured
-[ $rc -eq 1 ] && [ "$(cat score)" = 8 ] && [ "$(measures)" = 2 ] && ok "gain inside MIN_GAIN reverted after one pair" || bad "min gain rc=$rc $out"
+[ $rc -eq 1 ] && [ "$(cat score)" = 8 ] && [ "$(measures)" = 4 ] && ok "gain inside MIN_GAIN reverted after two pairs" || bad "min gain rc=$rc $out"
 
 experiment "perf: score to 6 but more calls" variant=e3 score=6 calls=6
 measured
@@ -173,7 +173,7 @@ out=$(ex report)
 grep -q 'Checks adjusted, review these' <<<"$out" && grep -q 'score: 10 -> 5' <<<"$out" && ok "report flags adjusted, totals gain" || bad "report: $out"
 
 out=$(ex history)
-[ "$(wc -l <<<"$out" | tr -d ' ')" = 7 ] && [ "$(awk -F'\t' 'NR == 1 { print $6 } NR == 2 { print $6 }' <<<"$out" | tr '\n' ,)" = "5 samples,1 pair," ] &&
+[ "$(wc -l <<<"$out" | tr -d ' ')" = 7 ] && [ "$(awk -F'\t' 'NR == 1 { print $6 } NR == 2 { print $6 }' <<<"$out" | tr '\n' ,)" = "5 samples,2 pairs," ] &&
   [ "$(awk -F'\t' '$3 == "perf: hopeless" { print NF ":" $6 }' <<<"$out")" = "6:" ] &&
   ok "history lists baseline + 6 experiments with what each measured" || bad "history: $out"
 
@@ -198,8 +198,8 @@ code run
 rm stray
 
 code run
-[ $rc -eq 0 ] && [ "$(tr_ Verdict)" = kept ] && [ "$(tr_ Metric)" = "score=3;calls=5" ] && [ "$(tr_ Samples)" = "score=5/3;calls=5/5" ] &&
-  [ "$(tr_ Measured)" = "1 pair" ] && [ "$(tr_ Auto-Research)" = demo ] && ok "kept trailers recorded" || bad "kept trailers: $(git log -1 --format=%B)"
+[ $rc -eq 0 ] && [ "$(tr_ Verdict)" = kept ] && [ "$(tr_ Metric)" = "score=3;calls=5" ] && [ "$(tr_ Samples)" = "score=5/3,5/3;calls=5/5,5/5" ] &&
+  [ "$(tr_ Measured)" = "2 pairs" ] && [ "$(tr_ Auto-Research)" = demo ] && ok "kept trailers recorded" || bad "kept trailers: $(git log -1 --format=%B)"
 
 experiment "perf: small" score=2.5
 code run
@@ -308,7 +308,7 @@ experiment "perf: calls with 17 significant digits" variant=r1 score=6 calls=0.3
 measured
 experiment "perf: score only" variant=r2 score=4
 measured
-[ $rc -eq 0 ] && [ "$(measures)" = 2 ] && ok "a guard value past 15 digits matches itself as the reference" || bad "rounding: rc=$rc $(measures) $out"
+[ $rc -eq 0 ] && [ "$(measures)" = 4 ] && ok "a guard value past 15 digits matches itself as the reference" || bad "rounding: rc=$rc $(measures) $out"
 
 # Records written by the older averaging runner still list and report.
 git switch --quiet -c old-records main
@@ -386,23 +386,33 @@ seq_dir=$(mktemp -d "${TMPDIR:-/tmp}/auto-research-seq.XXXXXX")
 export SEQ_DIR=$seq_dir
 put() { local f=$1; shift; printf '%s\n' "$@" >"$SEQ_DIR/$f"; }
 
-# Deterministic metric: bundle size drops by 1. Decided on one pair.
+# Deterministic metric: bundle size drops by 1. Decided on two pairs.
 fresh_start
 [ $rc -eq 0 ] || bad "deterministic start rc=$rc $out"
 experiment "perf: deterministic drop by 1" variant=det score=9
 measured
-[ $rc -eq 0 ] && [ "$(order)" = "base det" ] && [ "$(tr_ Measured)" = "1 pair" ] &&
-  ok "scenario 3: a deterministic metric that drops by 1 is kept after one pair" || bad "scenario 3: rc=$rc $(order) $out"
+[ $rc -eq 0 ] && [ "$(order)" = "base det det base" ] && [ "$(tr_ Measured)" = "2 pairs" ] &&
+  ok "scenario 3: a deterministic metric that drops by 1 is kept after two pairs" || bad "scenario 3: rc=$rc $(order) $out"
 
-# A count staying at 0: constant in the baseline, so one pair; gain 0 is not past MIN_GAIN 0.
+# The same deterministic baseline, but the experiment's first sample is a lucky
+# clean drop (9 -> 8) and its second differs: no shortcut, the full test runs.
+# Gains 1 -.5 .5 -.2 .2: two losses in 5 pairs can never become significant.
+put score.lucky 8 9.5 8.5 9.2 8.8 9.1 8.9 9.3
+experiment "perf: lucky first sample" variant=lucky
+measured
+rm "$SEQ_DIR/score.lucky"
+[ $rc -eq 1 ] && [ "$(measures)" = 10 ] && [ "$(verdict)" = "reverted (score gain not significant over 5 pairs (median gain 0.2, MIN_GAIN 0))" ] &&
+  ok "a constant metric whose experiment samples differ is not decided on two pairs" || bad "lucky match: rc=$rc $(measures) $(verdict) $out"
+
+# A count staying at 0: constant in the baseline, so two pairs; gain 0 is not past MIN_GAIN 0.
 git switch --quiet main
 experiment "tmp: zero count" score=0
 fresh_start
 [ $rc -eq 0 ] || bad "zero start rc=$rc $out"
 experiment "perf: count stays at 0" variant=zero
 measured
-[ $rc -eq 1 ] && [ "$(order)" = "base zero" ] && [ "$(verdict)" = "reverted (score gain 0 not past MIN_GAIN 0)" ] &&
-  ok "scenario 4: a count staying at 0 is reverted after one pair" || bad "scenario 4: rc=$rc $(order) $(verdict) $out"
+[ $rc -eq 1 ] && [ "$(order)" = "base zero zero base" ] && [ "$(verdict)" = "reverted (score gain 0 not past MIN_GAIN 0)" ] &&
+  ok "scenario 4: a count staying at 0 is reverted after two pairs" || bad "scenario 4: rc=$rc $(order) $(verdict) $out"
 git switch --quiet main
 git reset --quiet --hard HEAD~1
 
@@ -442,8 +452,8 @@ noisy() { # $1 variant, $2 score sequence, $3 mem sequence (default: same as bas
   put "mem.$1" ${3:-$M}
 }
 
-# No real change: gains .04 -.09 .12 .01 .04 -.05. After 6 pairs W- = 6 (of
-# ranks 1-6) can no longer reach 5 at 8 pairs, so it stops at 6. The mean of
+# No real change: gains .04 -.09 .12 .01 .04 -.05. After 6 pairs 2 losses can
+# never become significant (8 pairs allow 1), so it stops at 6. The mean of
 # the first 5 (3.688) is below the baseline mean (3.712), which averaging kept.
 noisy s2 "3.66 3.71 3.69 3.74 3.64 3.78 3.63 3.70"
 experiment "perf: no real change" variant=s2
@@ -452,8 +462,8 @@ measured
   ok "scenario 2: noisy timing with no real change is reverted" || bad "scenario 2: rc=$rc $(measures) $(verdict) $out"
 
 # Linear drift: every measurement 0.05 s slower than the one before, with no
-# real change. Only interleaving gives the pairs the same conditions; the
-# experiment is measured second, so each pair shows -0.05 and it is reverted at 5.
+# real change. Pairs alternate which side goes first, so the gains alternate
+# -0.05 and 0.05 and it is reverted at 5.
 noisy s5 "3.70 3.70 3.70 3.70 3.70 3.70 3.70 3.70"
 put score.base 3.70 3.70 3.70 3.70 3.70 3.70 3.70 3.70
 echo 0.05 >"$SEQ_DIR/drift.score"
@@ -462,8 +472,22 @@ measured
 rm "$SEQ_DIR/drift.score"
 # shellcheck disable=SC2086
 put score.base $B
-[ $rc -eq 1 ] && [ "$(order)" = "base s5 base s5 base s5 base s5 base s5" ] && grep -q 'score gain not significant over 5 pairs' <<<"$(verdict)" &&
-  ok "scenario 5: linear drift with no real change is reverted, measured in interleaved pairs" || bad "scenario 5: rc=$rc $(order) $(verdict) $out"
+[ $rc -eq 1 ] && [ "$(order)" = "base s5 s5 base base s5 s5 base base s5" ] && grep -q 'score gain not significant over 5 pairs' <<<"$(verdict)" &&
+  ok "scenario 5: linear drift with no real change is reverted, measured in alternating pairs" || bad "scenario 5: rc=$rc $(order) $(verdict) $out"
+
+# The twin: every measurement 0.05 s faster. Measuring the reference first in
+# every pair would show a 0.05 gain on each and keep it; alternating reverts it.
+noisy s5b "3.70 3.70 3.70 3.70 3.70 3.70 3.70 3.70"
+put score.base 3.70 3.70 3.70 3.70 3.70 3.70 3.70 3.70
+echo -0.05 >"$SEQ_DIR/drift.score"
+experiment "perf: speeding drift only" variant=s5b
+measured
+rm "$SEQ_DIR/drift.score"
+# shellcheck disable=SC2086
+put score.base $B
+[ $rc -eq 1 ] && [ "$(order)" = "base s5b s5b base base s5b s5b base base s5b" ] &&
+  [ "$(verdict)" = "reverted (score gain not significant over 5 pairs (median gain 0.05, MIN_GAIN 0))" ] &&
+  ok "scenario 5: speeding-up drift with no real change is reverted" || bad "scenario 5 twin: rc=$rc $(order) $(verdict) $out"
 
 # A noisy guard clearly past its limit: mem 2 higher on every pair, limit 0.5.
 # The main metric wins clearly (gains about 0.3), so the guard decides.
@@ -473,7 +497,7 @@ measured
 [ $rc -eq 1 ] && [ "$(measures)" = 10 ] && [ "$(verdict)" = "reverted (guard mem significantly worse than its limit 0.5 over 5 pairs (median loss 2))" ] &&
   ok "scenario 6: a guard clearly past its limit is reverted" || bad "scenario 6 past: rc=$rc $(measures) $(verdict) $out"
 
-# A clear loser: about 0.3 s slower on every pair, so W- = 15 after 5 pairs
+# A clear loser: about 0.3 s slower on every pair, so 5 losses after 5 pairs
 # and it stops there instead of running to 8.
 noisy s7a "4.01 3.90 4.11 4.07 3.97 4.04 3.96 4.08"
 experiment "perf: clear loser" variant=s7a
@@ -499,7 +523,7 @@ measured
 
 # A noisy guard within its limit: mem about 0.2 worse, plus one pair 2.0 worse.
 # The mean of the first 5 is 0.56 worse, past the 0.5 limit, which averaging
-# reverted; the rank test finds it not significantly worse and stops at 5. The
+# reverted; the sign test finds it not significantly worse and stops at 5. The
 # main metric wins on every pair (gains about 0.3), so it is kept after 5 pairs.
 noisy s6 "3.41 3.30 3.51 3.47 3.37 3.44 3.36 3.48" "100.4 100.05 100.25 101.9 100.2 100.4 100.0 100.2"
 experiment "perf: faster, a little more mem" variant=s6
@@ -507,15 +531,27 @@ measured
 [ $rc -eq 0 ] && [ "$(measures)" = 10 ] && grep -q '^guard mem: .*not significantly worse than its limit after 5 pairs$' <<<"$out" &&
   ok "scenario 6: a noisy guard within its limit passes" || bad "scenario 6 within: rc=$rc $(measures) $out"
 
-# Borderline: gains .10 .20 -.05 .15 -.04 .08 .045 .11 against s6. W- is 3, 3,
-# 4 after 5, 6 and 7 pairs (each needs 0, 2, 3 then and could still reach 5 at
-# 8), and 4 <= 5 after 8, so it is kept on the last pair.
-put score.s7b 3.31 3.10 3.56 3.32 3.41 3.36 3.315 3.37
+# Borderline: gains .10 .20 -.05 .15 .12 .08 .06 -.03 against s6. One loss in
+# the first 7 pairs stays open (8 pairs allow 1); the second, on pair 8,
+# reverts it on the last pair. Averaging kept it (mean gain 0.08).
+put score.s7b 3.31 3.10 3.56 3.32 3.25 3.36 3.30 3.51
 cp "$SEQ_DIR/mem.s6" "$SEQ_DIR/mem.s7b"
 experiment "perf: borderline" variant=s7b
 measured
-[ $rc -eq 0 ] && [ "$(measures)" = 16 ] && [ "$(tr_ Measured)" = "8 pairs" ] && grep -q 'significant after 8 pairs' <<<"$out" &&
-  ok "scenario 7: a borderline case runs all 8 pairs" || bad "scenario 7 borderline: rc=$rc $(measures) $out"
+[ $rc -eq 1 ] && [ "$(measures)" = 16 ] && [ "$(tr_ Measured HEAD~1)" = "8 pairs" ] &&
+  [ "$(verdict)" = "reverted (score gain not significant over 8 pairs (median gain 0.08, MIN_GAIN 0))" ] &&
+  ok "scenario 7: a borderline case runs all 8 pairs" || bad "scenario 7 borderline: rc=$rc $(measures) $(verdict) $out"
+
+# A real 0.2 s win against s6, with one 0.9 s spike on the experiment's side in
+# pair 3. A rank test cannot keep it in 8 pairs (the spike takes the top
+# rank); the sign test counts it as one loss and keeps it after 8.
+put score.s1 3.22 3.08 4.21 3.29 3.16 3.25 3.16 3.27
+cp "$SEQ_DIR/mem.s6" "$SEQ_DIR/mem.s1"
+experiment "perf: real win with one spike" variant=s1
+measured
+[ $rc -eq 0 ] && [ "$(measures)" = 16 ] && [ "$(tr_ Verdict)" = kept ] && [ "$(tr_ Measured)" = "8 pairs" ] &&
+  grep -q '^score: .*significant after 8 pairs$' <<<"$out" &&
+  ok "scenario 1: a real win with one spike is kept" || bad "scenario 1: rc=$rc $(measures) $(verdict) $out"
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
