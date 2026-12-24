@@ -300,6 +300,14 @@ experiment "perf: score only" score=4
 measured
 [ $rc -eq 0 ] && [ "$(runs_measured)" = 3 ] && ok "a guard value past 15 digits matches its rounded reference" || bad "rounding: rc=$rc $(runs_measured) runs, $out"
 
+# A constant guard must average to the value one run of it rounds to, or the
+# per-run limit-0 check sees a regression in a guard that never changed.
+experiment "perf: calls constant at 0.1000000000000015" score=2.5 calls=0.1000000000000015
+measured
+experiment "perf: score only, calls unchanged" score=1
+measured
+[ $rc -eq 0 ] && [ "$(runs_measured)" = 3 ] && ok "a constant guard's mean equals its single-run value" || bad "constant mean: rc=$rc $(runs_measured) runs, $out"
+
 [ "$(tr_ Runs "$(git log -1 --format=%H --grep='^Verdict: baseline$')")" = 3/3 ] && ! grep -q 'mean of 3/3' <<<"$(ex report)" &&
   ok "full records say Runs: 3/3 and report does not flag them" || bad "full runs: $(ex report)"
 

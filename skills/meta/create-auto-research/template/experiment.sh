@@ -108,12 +108,15 @@ collect() { # $1 = runs; runs measure.sh that many times, prints only metric lin
 
 average() { # $1 = number of runs, stdin = their metric lines; prints a metric set of means
   awk -F= -v n="$1" '
-    NF { s[$1] += $2; c[$1]++ }
+    # The mean is the first run plus the mean offset from it, so runs that all
+    # print one value average to exactly that value (a plain sum can round
+    # away from it), and inf - inf never makes nan.
+    NF { v = $2 + 0; if (!($1 in c)) f[$1] = v; d[$1] += (v == f[$1]) ? 0 : v - f[$1]; c[$1]++ }
     END {
       for (k in c) if (c[k] != n) { print "error: " k " printed in " c[k] " of " n " runs" > "/dev/stderr"; exit 5 }
       sep = ""
-      for (k in s) {
-        v = sprintf("%.15g", s[k] / c[k])
+      for (k in c) {
+        v = sprintf("%.15g", f[k] + d[k] / c[k])
         if (v ~ /inf|nan/) { print "error: " k " averaged to " v > "/dev/stderr"; exit 5 }
         out = out sep k "=" v; sep = ";"
       }
