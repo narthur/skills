@@ -176,7 +176,7 @@ run_start() { # commit of the current run's baseline
 ref_metrics() { # $1 = start; metrics of the newest kept experiment or the baseline
   git log --format="%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%(trailers:key=Metric,valueonly,separator=%x3B)" \
     --grep="^$key\$" "$1^..HEAD~1" |
-    awk -F'\t' '$1 ~ /^(kept|baseline)/ { print $2; exit }'
+    awk -F'\t' '!found && $1 ~ /^(kept|baseline)/ { print $2; found = 1 }' # read to EOF: an early exit can SIGPIPE git log
 }
 
 record() { # amend HEAD's message with trailers; $@ = "Key: value" pairs
@@ -214,7 +214,7 @@ need_experiment_head() { # sets global start
 streak_hint() { # failures in a row since the last kept experiment or baseline
   local n
   n=$(git log --format="%(trailers:key=Verdict,valueonly,separator=%x3B)" --grep="^$key\$" "$start^..HEAD" |
-    awk '/^(kept|baseline)/ { exit } NF { n++ } END { print n + 0 }')
+    awk 'done { next } /^(kept|baseline)/ { done = 1; next } NF { n++ } END { print n + 0 }') # read to EOF, as in ref_metrics
   if [ "$n" -gt 0 ] && [ $((n % 3)) -eq 0 ]; then
     echo "HINT: re-profile. $n experiments in a row failed; profile again before choosing the next one."
   fi

@@ -351,5 +351,23 @@ code history
   [ "$(printf '%s\n' "$out" | awk -F'\t' '$3 == "perf: old" { print NF ":" $6 }')" = "6:" ] &&
   ok "records without a Runs trailer still list and report" || bad "old records r1=$r1 rc=$rc $o1 $out"
 
+# A long run: the trailer helpers must read git log to the end, or git log can
+# die of SIGPIPE (exit 141) under pipefail, before measuring (ref_metrics) or
+# after the verdict is recorded (streak_hint). 10 records already reproduce it
+# reliably on macOS; 100 leaves a margin and fast-import makes them instantly.
+git switch --quiet main
+code start
+[ $rc -eq 0 ] || bad "long history start rc=$rc $out"
+branch=$(git symbolic-ref HEAD)
+metrics=$(git log -1 --format=%B | grep '^Metric: ')
+for ((i = 1; i <= 100; i++)); do
+  printf 'commit %s\ncommitter test <test@example.com> 1700000000 +0000\ndata <<EOM\nperf: filler %d\n\nAuto-Research: demo\nVerdict: kept\n%s\nEOM\n' "$branch" "$i" "$metrics"
+  [ $i -gt 1 ] || printf 'from %s^0\n' "$branch"
+  echo
+done | git fast-import --quiet
+experiment "perf: after a long run" score=1
+measured
+[ $rc -eq 0 ] && [ "$(tr_ Verdict)" = kept ] && ok "a run with 100 records reads its history without SIGPIPE" || bad "long history rc=$rc $out"
+
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
