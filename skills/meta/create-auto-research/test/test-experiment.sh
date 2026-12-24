@@ -242,9 +242,10 @@ experiment "perf: precise" score=1.23456789012
 code run
 [ $rc -eq 0 ] && grep -q 'score=1.23456789012' <<<"$(tr_ Metric)" && ok "means keep full precision" || bad "precision rc=$rc $(tr_ Metric) $out"
 
+# gawk prints the overflowed mean as +inf where BSD awk prints inf.
 experiment "perf: overflow" score=1e999
 code run
-[ $rc -eq 5 ] && grep -q 'score averaged to inf' <<<"$out" && ok "infinite mean is exit 5" || bad "inf rc=$rc $out"
+[ $rc -eq 5 ] && grep -Eq 'score averaged to [+-]?inf' <<<"$out" && ok "infinite mean is exit 5" || bad "inf rc=$rc $out"
 code revert "overflow"
 [ $rc -eq 1 ] || bad "inf revert rc=$rc $out"
 
