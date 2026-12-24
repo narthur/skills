@@ -597,7 +597,7 @@ experiment "perf: gain below MIN_GAIN" variant=mg
 if [ "$(LC_ALL=sv_SE.UTF-8 awk 'BEGIN { print "3.758" + 0 }')" != 3.758 ]; then
   LC_ALL=sv_SE.UTF-8 measured
 else
-  echo "skip locale: sv_SE.UTF-8 is not installed, so this runs in the C locale"
+  echo "skip locale: awk does not read decimals per sv_SE.UTF-8 here (locale missing, or an awk such as gawk that ignores it), so this runs in the C locale"
   measured
 fi
 [ $rc -eq 1 ] && [ "$(measures)" = 10 ] && [ "$(verdict)" = "reverted (score gain not significant over 5 pairs (median gain 0.2, MIN_GAIN 0.3))" ] &&
