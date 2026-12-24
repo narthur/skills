@@ -177,7 +177,8 @@ judge() {
         k = nam[m]; split("", g); split("", rv); split("", ev); split("", gv); sm = ""
         for (j = 1; j <= np; j++) {
           rv[j] = get(R[j], k); ev[j] = get(E[j], k)
-          g[j] = (dr[m] == "higher") ? ev[j] - rv[j] : rv[j] - ev[j]; gv[j] = g[j]
+          # Rounded so a gain of exactly MIN_GAIN or a limit is a tie despite float noise (1.3 - 1.0 is 0.30000000000000004).
+          g[j] = sprintf("%.10g", (dr[m] == "higher") ? ev[j] - rv[j] : rv[j] - ev[j]) + 0; gv[j] = g[j]
           sm = sm (j > 1 ? "," : "") rv[j] "/" ev[j]
         }
         print "samples\t" k "=" sm
@@ -294,7 +295,7 @@ cmd_start() {
   git ls-files --error-unmatch "$skill_rel/auto-research.conf" >/dev/null 2>&1 &&
     [ -z "$(git status --porcelain -- "$skill_rel")" ] ||
     die "commit this skill first: the protected-file check compares against git"
-  [ -z "${RUNS:-}${NOISE:-}" ] || echo "warning: auto-research.conf sets RUNS or NOISE, which this runner ignores; remove them" >&2
+  ! grep -Eq '^[[:space:]]*(RUNS|NOISE)=' "$conf" || echo "warning: auto-research.conf sets RUNS or NOISE, which this runner ignores; remove them" >&2
   local head t0 t1 check_s i samples="" times=""
   head=$(git rev-parse HEAD)
   t0=$(now)
@@ -356,7 +357,7 @@ cmd_start() {
       lo_p = noisy ? minp : 2; hi_p = noisy ? maxp : 2
       print "show\t"
       if (noisy) print "show\tSome judged metric varies, so each experiment takes " minp " to " maxp " pairs (one pair is a reference and an experiment measurement)."
-      else print "show\tEvery judged metric repeated exactly, so each experiment takes 2 pairs (one pair is a reference and an experiment measurement)."
+      else print "show\tEvery judged metric repeated exactly, so each experiment usually takes 2 pairs (one pair is a reference and an experiment measurement), and up to " maxp " if a value changes."
       printf "show\tOne measurement took about %.1f s%s.\n", ms, has_check ? sprintf(" and the check %.1f s", check_s) : ""
       ck = has_check ? check_s : 0
       if (lo_p == hi_p) printf "show\tExpected cost per experiment: about %.0f s (1 check, %d measurements).\n", ck + 2 * lo_p * ms, 2 * lo_p
@@ -374,7 +375,7 @@ cmd_start() {
 }
 
 unchanged_since() { # $1 = HEAD when evaluation began; refuse to record if checks or measuring changed anything
-  [ "$(git rev-parse HEAD)" = "$1" ] || die "HEAD moved during evaluation; nothing recorded"
+  [ "$(git rev-parse HEAD)" = "$1" ] || die "HEAD moved during evaluation (did CHECK_CMD or measure.sh commit?); nothing recorded. To get back to the experiment: git reset --hard $1"
   [ -z "$(git status --porcelain)" ] || die "CHECK_CMD or measure.sh changed files during evaluation; nothing recorded. Gitignore or stop generating them: $(git status --porcelain | tr '\n' ' ')"
 }
 
@@ -400,7 +401,7 @@ measure_side() { # $1 = ref | exp, $2 = pair number; sets global sample
     git read-tree -u --reset "$ref_commit"
     measure_once "pair $2/$MAX_PAIRS, reference"
     changed=$(git diff --name-only)
-    restore_experiment
+    restore_experiment || exit 2
     [ -z "$changed" ] || die "measure.sh changed tracked files while measuring the reference; nothing recorded: $(printf '%s\n' "$changed" | tr '\n' ' ')"
   else
     measure_once "pair $2/$MAX_PAIRS, experiment"
@@ -480,11 +481,12 @@ conclude_reverted() { # $1 = reason, rest = extra trailers
 cmd_revert() {
   [ -n "${1:-}" ] || die "usage: experiment.sh revert REASON"
   need_experiment_head
-  conclude_reverted "$1"
+  # A newline would end the Verdict trailer and lose the record.
+  conclude_reverted "$(printf '%s' "$1" | tr '\n\r' '  ')"
 }
 
 # Columns: hash, verdict, subject, metrics, checks-adjusted, measured, and the
-# Runs trailer of records from the older averaging runner (report only).
+# Runs trailer of records from the older averaging runner.
 history_tsv() { # $@ = extra git log args
   git log --format="%h%x09%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%s%x09%(trailers:key=Metric,valueonly,separator=%x3B)%x09%(trailers:key=Checks-adjusted,valueonly,separator=%x3B)%x09%(trailers:key=Measured,valueonly,separator=%x3B)%x09%(trailers:key=Runs,valueonly,separator=%x3B)" \
     --grep="^$key\$" "$@"
@@ -520,7 +522,7 @@ cmd_report() {
     }
     END { if (base != "" && last != "") printf "\n%s: %s -> %s (gain %+.4g)\n", main, base, last, (dir == "higher") ? last - base : base - last }'
   echo
-  echo "Values are medians: of the baseline samples, and of each experiment's own measurements."
+  echo "Values are medians: of the baseline samples, and of each experiment's own measurements (means for records from the older averaging runner)."
   echo "Merge with a merge commit, not a squash: the trailers are the only record."
 }
 

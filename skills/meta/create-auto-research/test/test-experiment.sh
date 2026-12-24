@@ -125,7 +125,7 @@ MEASURE_LOG=$measure_log fresh_start
 [ "$(tr_ Verdict)" = baseline ] && [ "$(measures)" = 5 ] && [ "$(tr_ Measured)" = "5 samples" ] &&
   [ "$(tr_ Spread)" = "score=0;calls=0" ] && [ "$(tr_ Samples)" = "score=10,10,10,10,10;calls=5,5,5,5,5" ] &&
   ok "start records a baseline of 5 samples with spread" || bad "start: $(measures) measures, $(git log -1 --format=%B)"
-grep -q 'each experiment takes 2 pairs' <<<"$out" && grep -q 'Expected cost per experiment: about [0-9]* s (1 check, 4 measurements)' <<<"$out" &&
+grep -q 'each experiment usually takes 2 pairs' <<<"$out" && grep -q 'Expected cost per experiment: about [0-9]* s (1 check, 4 measurements)' <<<"$out" &&
   grep -Eq '^score +10 +10 +10 +0$' <<<"$out" && ok "start prints the spread and the cost of a constant metric" || bad "start output: $out"
 
 experiment "perf: score 10 to 8" variant=e1 score=8
@@ -375,7 +375,7 @@ measured
 # --- scenarios: one fixed sequence per metric type -------------------------
 # The ADR's metric types: noisy timings, deterministic values, counts near
 # zero, and drift. Each scenario's expected verdict and pair count was worked
-# out by hand from the rank sums; the comments give them.
+# out by hand from the sign test; the comments give them.
 git switch --quiet main
 sed -i.bak -e 's/^MIN_GAIN=1$/MIN_GAIN=0/' -e 's/^GUARDS=.*/GUARDS="calls:lower:0 tests:higher:0 mem:lower:0.5"/' "$d/auto-research.conf"
 rm "$d/auto-research.conf.bak"
@@ -435,7 +435,7 @@ measured
 git switch --quiet main
 
 # Noisy timings. Reference sequence B, about 3.7 s with 0.19 s of spread; mem
-# about 100 with 0.6 of spread.
+# about 100 with 0.4 of spread over the first 5.
 B="3.70 3.62 3.81 3.75 3.68 3.73 3.66 3.79"
 M="100.2 99.8 100.1 99.9 100.0 100.3 99.7 100.0"
 # shellcheck disable=SC2086
@@ -552,6 +552,59 @@ measured
 [ $rc -eq 0 ] && [ "$(measures)" = 16 ] && [ "$(tr_ Verdict)" = kept ] && [ "$(tr_ Measured)" = "8 pairs" ] &&
   grep -q '^score: .*significant after 8 pairs$' <<<"$out" &&
   ok "scenario 1: a real win with one spike is kept" || bad "scenario 1: rc=$rc $(measures) $(verdict) $out"
+
+# Decimal values: 1.3 - 1.0 is 0.30000000000000004 in floating point, but a gain
+# of exactly MIN_GAIN is a tie and must not be kept.
+git switch --quiet main
+sed -i.bak 's/^MIN_GAIN=0$/MIN_GAIN=0.3/' "$d/auto-research.conf" && rm "$d/auto-research.conf.bak"
+echo 1.3 >score
+echo dec0 >variant
+git add -A && git commit --quiet -m "decimal conf"
+fresh_start
+[ $rc -eq 0 ] || bad "decimal start rc=$rc $out"
+experiment "perf: gain of exactly MIN_GAIN" variant=dec score=1.0
+measured
+[ $rc -eq 1 ] && [ "$(verdict)" = "reverted (score gain 0.3 not past MIN_GAIN 0.3)" ] &&
+  ok "a decimal gain of exactly MIN_GAIN is reverted" || bad "decimal tie: rc=$rc $(verdict) $out"
+
+# A newline in a revert reason would end the Verdict trailer and lose the record.
+experiment "perf: multi-line reason" variant=dec score=1.2
+code revert $'two\nlines'
+[ $rc -eq 1 ] && [ "$(verdict)" = "reverted (two lines)" ] && ex history | grep -q 'reverted (two lines)' &&
+  ok "a revert reason with a newline is recorded on one line" || bad "multi-line revert: rc=$rc $(verdict) $out"
+
+# The two-pair shortcut needs the reference to match the record. Here the
+# reference reads 1.4 against a recorded 1.3, so the full test runs: gains of
+# 0.5, less MIN_GAIN 0.3, win 5 pairs of 5.
+put score.dec0 1.4 1.4 1.4 1.4 1.4 1.4 1.4 1.4
+experiment "perf: reference drifted" variant=refd score=0.9
+measured
+rm "$SEQ_DIR/score.dec0"
+[ $rc -eq 0 ] && [ "$(measures)" = 10 ] && grep -q '^score: .*significant after 5 pairs$' <<<"$out" &&
+  ok "a reference that no longer matches the record is not decided on two pairs" || bad "reference mismatch: rc=$rc $(measures) $out"
+
+# Noisy, with MIN_GAIN 0.3. Every pair gains exactly 0.2: shifted by MIN_GAIN
+# all 5 are losses, so it is reverted at the minimum.
+git switch --quiet main
+# shellcheck disable=SC2086
+put score.dec0 $B
+: >"$measure_log"
+MEASURE_LOG=$measure_log fresh_start
+[ $rc -eq 0 ] || bad "noisy MIN_GAIN start rc=$rc $out"
+put score.mg 3.50 3.42 3.61 3.55 3.48 3.53 3.46 3.59
+experiment "perf: gain below MIN_GAIN" variant=mg
+measured
+[ $rc -eq 1 ] && [ "$(measures)" = 10 ] && [ "$(verdict)" = "reverted (score gain not significant over 5 pairs (median gain 0.2, MIN_GAIN 0.3))" ] &&
+  ok "noisy gains below MIN_GAIN are reverted" || bad "noisy MIN_GAIN: rc=$rc $(measures) $(verdict) $out"
+
+# Gains .3 .5 .5 .5 .5 .5: the first is exactly MIN_GAIN, a tie, and is
+# dropped. 5 wins of 5 nonzero pairs is significant at pair 6; counting the
+# tie as a loss would hold it to pair 8.
+put score.tie 3.40 3.12 3.31 3.25 3.18 3.23 3.16 3.29
+experiment "perf: one tie" variant=tie
+measured
+[ $rc -eq 0 ] && [ "$(measures)" = 12 ] && grep -q '^score: .*significant after 6 pairs$' <<<"$out" &&
+  ok "a pair that ties MIN_GAIN is dropped from the sign test" || bad "tie dropped: rc=$rc $(measures) $out"
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
