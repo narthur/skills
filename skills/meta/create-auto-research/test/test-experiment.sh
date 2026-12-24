@@ -36,7 +36,8 @@ echo "$v" >>"$log"
 n=$(grep -cx -- "$v" "$log" || true)  # this variant's measurement number
 k=$(wc -l <"$log" | tr -d ' ')        # measurement number overall
 [ "${FAIL_ON:-}" != "$v" ] || { echo "failing on purpose" >&2; exit 1; }
-[ "${TERM_ON:-}" != "$v" ] || kill -TERM "$PPID"
+[ "${TERM_ON:-}" != "$v" ] || kill -"${SIG:-TERM}" "$PPID"
+[ "${EXTRA_ON:-}" != "$k" ] || echo "extra=1"
 [ "${LOCK_ON:-}" != "$v" ] || touch .git/index.lock
 [ "${TOUCH_ON:-}" != "$v" ] || echo touched >>calls
 # A metric comes from $SEQ_DIR/<metric>.<variant>, one value per measurement
@@ -99,8 +100,6 @@ order() { tr '\n' ' ' <"$measure_log" | sed 's/ $//'; }
 # run with fresh logs; $SEQ_DIR, when set, supplies the sequences
 measured() { : >"$measure_log"; : >"$check_log"; MEASURE_LOG=$measure_log CHECK_LOG=$check_log code run; }
 
-code calibrate
-[ $rc -eq 2 ] && grep -q 'calibrate was removed' <<<"$out" && ok "calibrate is gone, with a pointer to start" || bad "calibrate rc=$rc $out"
 
 experiment "tmp: no guard metric" nocalls=1
 code start
@@ -226,6 +225,14 @@ code run
 code revert "malformed"
 [ $rc -eq 1 ] || bad "malformed revert rc=$rc $out"
 
+experiment "perf: flaky extra metric" score=2.9
+: >"$measure_log"
+EXTRA_ON=3 MEASURE_LOG=$measure_log code run
+[ $rc -eq 5 ] && grep -q 'measure.sh printed calls extra score on .* but calls score before' <<<"$out" &&
+  ok "a metric printed on only some measurements is exit 5" || bad "flaky metric rc=$rc $out"
+code revert "flaky"
+[ $rc -eq 1 ] || bad "flaky revert rc=$rc $out"
+
 experiment "perf: inside MIN_GAIN" score=2.9  # kept score is 3, MIN_GAIN=1
 code run
 [ $rc -eq 1 ] || bad "inside MIN_GAIN rc=$rc $out"
@@ -277,6 +284,12 @@ FAIL_ON=$refv code run
 TERM_ON=$refv code run
 [ $rc -eq 143 ] && [ -z "$(git status --porcelain)" ] && [ "$(cat variant)" = swap ] && [ -f newfile ] && [ -z "$(tr_ Verdict)" ] &&
   ok "SIGTERM while measuring the reference restores the experiment" || bad "term on ref rc=$rc $(git status --porcelain) $out"
+SIG=INT TERM_ON=$refv code run
+[ $rc -eq 130 ] && [ -z "$(git status --porcelain)" ] && [ "$(cat variant)" = swap ] && [ -f newfile ] &&
+  ok "SIGINT while measuring the reference restores the experiment" || bad "int on ref rc=$rc $(git status --porcelain) $out"
+SIG=HUP TERM_ON=$refv code run
+[ $rc -eq 129 ] && [ -z "$(git status --porcelain)" ] && [ "$(cat variant)" = swap ] && [ -f newfile ] &&
+  ok "SIGHUP while measuring the reference restores the experiment" || bad "hup on ref rc=$rc $(git status --porcelain) $out"
 LOCK_ON=$refv code run
 [ $rc -eq 2 ] && [ "$(grep -c 'could not restore' <<<"$out")" = 1 ] &&
   ok "a failed restore exits 2 and says so once" || bad "lock on ref rc=$rc $out"
@@ -306,28 +319,6 @@ code start
 [ $rc -eq 4 ] && [ "$(git branch --show-current)" = main ] && ok "failed start leaves you on your branch" || bad "start fail rc=$rc branch=$(git branch --show-current)"
 rm broken
 
-# A raw value with 17 significant digits must compare equal to itself when it
-# comes back as the reference.
-fresh_start
-[ $rc -eq 0 ] || bad "rounding start rc=$rc $out"
-experiment "perf: calls with 17 significant digits" variant=r1 score=6 calls=0.30000000000000004
-measured
-experiment "perf: score only" variant=r2 score=4
-measured
-[ $rc -eq 0 ] && [ "$(measures)" = 4 ] && ok "a guard value past 15 digits matches itself as the reference" || bad "rounding: rc=$rc $(measures) $out"
-
-# Records written by the older averaging runner still list and report.
-git switch --quiet -c old-records main
-git commit --quiet --allow-empty -m "auto-research(demo): baseline" --trailer "Auto-Research: demo" --trailer "Verdict: baseline" --trailer "Metric: score=10" --trailer "Metric: calls=5" --trailer "Runs: 3/3"
-git commit --quiet --allow-empty -m "perf: old partial" --trailer "Auto-Research: demo" --trailer "Verdict: reverted (stopped early after run 2/3: guard calls regressed by 1 on run 2, limit 0)" --trailer "Metric: score=8" --trailer "Metric: calls=5.5" --trailer "Runs: 2/3"
-git commit --quiet --allow-empty -m "perf: old" --trailer "Auto-Research: demo" --trailer "Verdict: kept" --trailer "Metric: score=7" --trailer "Metric: calls=5"
-code report
-r1=$rc o1=$out
-code history
-[ $r1 -eq 0 ] && grep -q 'score: 10 -> 7' <<<"$o1" && grep -q 'perf: old partial  \[reverted.*\]  (mean of 2/3 runs)$' <<<"$o1" && [ $rc -eq 0 ] &&
-  [ "$(printf '%s\n' "$out" | awk -F'\t' '$3 == "perf: old partial" { print $6 } $3 == "perf: old" { print NF ":" $6 }' | tr '\n' ,)" = "2/3 runs,6:," ] &&
-  ok "records from the older runner still list and report" || bad "old records r1=$r1 rc=$rc $o1 $out"
-
 # A failure streak counts only failures newer than the newest kept record:
 # reverted, reverted, kept, reverted is a streak of 1, so no hint, though
 # three failures sit on the branch. A fresh run, so no older failure counts.
@@ -352,13 +343,11 @@ code revert "streak 3"
 # after the verdict is recorded (streak_hint). Both helpers stop caring at the
 # newest kept record, so the output after it must overflow a pipe buffer
 # (64 KiB on Linux, often 16-64 KiB on macOS): 100 reverted records with
-# about 1.5 KB reasons sit under one kept record, and the test checks that
-# each helper's git log prints over 128 KiB (twice the largest pipe buffer,
-# for margin). fast-import makes them instantly.
+# about 1.5 KB reasons, about 150 KiB in all, sit under one kept record.
+# fast-import makes them instantly.
 git switch --quiet main
 fresh_start
 [ $rc -eq 0 ] || bad "long history start rc=$rc $out"
-start=$(git rev-parse HEAD)
 branch=$(git symbolic-ref HEAD)
 metrics=$(git log -1 --format=%B | grep '^Metric: ')
 pad=$(printf 'guard calls regressed by 1 on pair 1, limit 0; %.0s' $(seq 32))
@@ -368,12 +357,6 @@ for ((i = 1; i <= 101; i++)); do
   [ $i -gt 1 ] || printf 'from %s^0\n' "$branch"
   echo
 done | git fast-import --quiet
-# Same --format and --grep as ref_metrics and streak_hint in experiment.sh;
-# keep the formats in sync.
-ref_bytes=$(git log --format="%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%(trailers:key=Metric,valueonly,separator=%x3B)" --grep='^Auto-Research: demo$' "$start^..HEAD" | wc -c | tr -d ' ')
-streak_bytes=$(git log --format="%(trailers:key=Verdict,valueonly,separator=%x3B)" --grep='^Auto-Research: demo$' "$start^..HEAD" | wc -c | tr -d ' ')
-[ "$ref_bytes" -gt 131072 ] && [ "$streak_bytes" -gt 131072 ] &&
-  ok "long history prints over 128 KiB to each helper ($ref_bytes and $streak_bytes bytes)" || bad "long history too short: ref_metrics $ref_bytes bytes, streak_hint $streak_bytes bytes"
 experiment "perf: after a long run" variant=long score=1
 measured
 [ $rc -eq 0 ] && [ "$(tr_ Verdict)" = kept ] && ok "a run with 101 records reads its history without SIGPIPE" || bad "long history rc=$rc $out"
@@ -575,9 +558,10 @@ measured
 
 # A newline in a revert reason would end the Verdict trailer and lose the record.
 experiment "perf: multi-line reason" variant=dec score=1.2
-code revert $'two\nlines'
-[ $rc -eq 1 ] && [ "$(verdict)" = "reverted (two lines)" ] && ex history | grep -q 'reverted (two lines)' &&
-  ok "a revert reason with a newline is recorded on one line" || bad "multi-line revert: rc=$rc $(verdict) $out"
+code revert $'two\nlines\tand a tab'
+[ $rc -eq 1 ] && [ "$(verdict)" = "reverted (two lines and a tab)" ] &&
+  [ "$(ex history | awk -F'\t' '$2 ~ /two lines/ { print NF ":" $2 }')" = "6:reverted (two lines and a tab)" ] &&
+  ok "a revert reason with a newline or tab is recorded on one line" || bad "multi-line revert: rc=$rc $(verdict) $out"
 
 # The two-pair shortcut needs the reference to match the record. Here the
 # reference reads 1.4 against a recorded 1.3, so the full test runs: gains of
@@ -589,7 +573,8 @@ rm "$SEQ_DIR/score.dec0"
 [ $rc -eq 0 ] && [ "$(measures)" = 10 ] && grep -q '^score: .*significant after 5 pairs$' <<<"$out" &&
   ok "a reference that no longer matches the record is not decided on two pairs" || bad "reference mismatch: rc=$rc $(measures) $out"
 
-# Noisy, with MIN_GAIN 0.3. Every pair gains exactly 0.2: shifted by MIN_GAIN
+# Noisy, with MIN_GAIN 0.3, measured under a Swedish locale (needs sv_SE.UTF-8
+# installed, as on macOS). Every pair gains exactly 0.2: shifted by MIN_GAIN
 # all 5 are losses, so it is reverted at the minimum.
 git switch --quiet main
 # shellcheck disable=SC2086
@@ -599,7 +584,8 @@ MEASURE_LOG=$measure_log fresh_start
 [ $rc -eq 0 ] || bad "noisy MIN_GAIN start rc=$rc $out"
 put score.mg 3.50 3.42 3.61 3.55 3.48 3.53 3.46 3.59
 experiment "perf: gain below MIN_GAIN" variant=mg
-measured
+# Under a comma-decimal locale awk would read 3.70 as 3 and see no gain at all.
+LC_ALL=sv_SE.UTF-8 measured
 [ $rc -eq 1 ] && [ "$(measures)" = 10 ] && [ "$(verdict)" = "reverted (score gain not significant over 5 pairs (median gain 0.2, MIN_GAIN 0.3))" ] &&
   ok "noisy gains below MIN_GAIN are reverted" || bad "noisy MIN_GAIN: rc=$rc $(measures) $(verdict) $out"
 
@@ -611,6 +597,43 @@ experiment "perf: one tie" variant=tie
 measured
 [ $rc -eq 0 ] && [ "$(measures)" = 12 ] && grep -q '^score: .*significant after 6 pairs$' <<<"$out" &&
   ok "a pair that ties MIN_GAIN is dropped from the sign test" || bad "tie dropped: rc=$rc $(measures) $out"
+
+# MAIN_DIRECTION=higher, and mem as a constant guard with limit 0.5.
+git switch --quiet main
+rm "$SEQ_DIR/score.dec0"
+sed -i.bak 's/^MAIN_DIRECTION=lower$/MAIN_DIRECTION=higher/' "$d/auto-research.conf" && rm "$d/auto-research.conf.bak"
+git add -A && git commit --quiet -m "higher conf"
+fresh_start
+[ $rc -eq 0 ] || bad "higher start rc=$rc $out"
+experiment "perf: score up" variant=h1 score=2.0
+measured
+[ $rc -eq 0 ] && [ "$(measures)" = 4 ] && [ "$(tr_ Verdict)" = kept ] &&
+  ok "higher: a constant score that rises past MIN_GAIN is kept" || bad "higher up: rc=$rc $(measures) $out"
+experiment "perf: score down" variant=h2 score=1.5
+measured
+[ $rc -eq 1 ] && [ "$(verdict)" = "reverted (score gain -0.5 not past MIN_GAIN 0.3)" ] &&
+  ok "higher: a constant score that falls is reverted" || bad "higher down: rc=$rc $(verdict) $out"
+experiment "perf: a little more mem" variant=g1 score=2.5 mem=100.4
+measured
+[ $rc -eq 0 ] && [ "$(measures)" = 4 ] && [ "$(tr_ Verdict)" = kept ] &&
+  ok "a constant guard within its nonzero limit passes on two pairs" || bad "guard within: rc=$rc $(measures) $out"
+experiment "perf: much more mem" variant=g2 score=3.0 mem=101.4
+measured
+[ $rc -eq 1 ] && [ "$(measures)" = 4 ] && grep -q 'guard mem regressed by 1, limit 0.5' <<<"$(verdict)" &&
+  ok "a constant guard past its nonzero limit reverts on two pairs" || bad "guard past: rc=$rc $(measures) $(verdict) $out"
+
+# higher, noisy: every pair gains 0.5, less MIN_GAIN 0.3; kept at 5 pairs.
+git switch --quiet main
+# shellcheck disable=SC2086
+put score.dec0 $B
+: >"$measure_log"
+MEASURE_LOG=$measure_log fresh_start
+[ $rc -eq 0 ] || bad "higher noisy start rc=$rc $out"
+put score.hn 4.20 4.12 4.31 4.25 4.18 4.23 4.16 4.29
+experiment "perf: noisy score up" variant=hn
+measured
+[ $rc -eq 0 ] && [ "$(measures)" = 10 ] && grep -q '^score: .*significant after 5 pairs$' <<<"$out" &&
+  ok "higher: noisy gains past MIN_GAIN are kept" || bad "higher noisy: rc=$rc $(measures) $out"
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

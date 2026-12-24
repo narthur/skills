@@ -5,6 +5,8 @@
 # Works on macOS's bash 3.2. Results live only in git commit trailers.
 # Design: docs/adr/0001-auto-research-keep-rule.md in the skills repo.
 set -euo pipefail
+# Decimal points in metrics: a comma-decimal locale makes awk read "1.3" as 1.
+export LC_ALL=C
 
 usage() {
   cat <<'EOF'
@@ -41,9 +43,8 @@ Usage: experiment.sh <command>
   history        Every recorded commit for this skill on HEAD's history
                  (baselines and experiments), oldest first, tab-separated:
                  short hash, verdict, subject, metrics (;-joined medians),
-                 checks-adjusted, measured ("5 samples", "6 pairs", or
-                 "m/n runs" on records from the older averaging runner;
-                 empty on revert REASON records, which measure nothing).
+                 checks-adjusted, measured ("5 samples" or "6 pairs"; empty
+                 on revert REASON records, which measure nothing).
   report         The current run against its baseline. Experiments with a
                  Checks-adjusted trailer are listed first, for human review.
 
@@ -104,8 +105,9 @@ required_metrics() { # main metric and every guard, one per line
   for spec in $GUARDS; do echo "${spec%%:*}"; done
 }
 
+metric_names=""
 measure_once() { # $1 = label for messages; runs measure.sh once and sets global sample to its metric set
-  local label=$1 out rc=0 m
+  local label=$1 out rc=0 m names
   out=$(bash "$here/measure.sh") || rc=$?
   [ "$rc" -eq 0 ] || die "measure.sh exited $rc on $label" 5
   sample=$(printf '%s\n' "$out" | awk -v l="$label" -v re="${num_re#^}" '
@@ -122,6 +124,12 @@ measure_once() { # $1 = label for messages; runs measure.sh once and sets global
     printf '%s\n' "$sample" | tr ';' '\n' | grep -q "^$m=" ||
       die "measure.sh never printed $m on $label (got: $sample)" 5
   done
+  # Every measurement in one command must print the same metrics.
+  names=$(printf '%s\n' "$sample" | tr ';' '\n' | cut -d= -f1 | sort | tr '\n' ' ')
+  if [ -z "$metric_names" ]; then metric_names=$names
+  elif [ "$names" != "$metric_names" ]; then
+    die "measure.sh printed ${names% } on $label but ${metric_names% } before; print the same metrics every time" 5
+  fi
   echo "measured $label" >&2
 }
 
@@ -295,7 +303,6 @@ cmd_start() {
   git ls-files --error-unmatch "$skill_rel/auto-research.conf" >/dev/null 2>&1 &&
     [ -z "$(git status --porcelain -- "$skill_rel")" ] ||
     die "commit this skill first: the protected-file check compares against git"
-  ! grep -Eq '^[[:space:]]*(RUNS|NOISE)=' "$conf" || echo "warning: auto-research.conf sets RUNS or NOISE, which this runner ignores; remove them" >&2
   local head t0 t1 check_s i samples="" times=""
   head=$(git rev-parse HEAD)
   t0=$(now)
@@ -348,8 +355,6 @@ cmd_start() {
       for (i = 1; i <= ng; i++) {
         split(gs[i], gp, ":")
         if (gp[3] + 0 > 0 && spr[gp[1]] != "0") noisy = 1
-        if (gp[3] + 0 == 0 && spr[gp[1]] != "0")
-          print "show\twarning: guard " gp[1] " has limit 0 but varied by " spr[gp[1]] " across these samples, so any noisy pair reverts the experiment. Give it a limit, or make it repeatable."
       }
       nt = split(times, tt, " "); tot = 0
       for (i = 1; i <= nt; i++) tot += tt[i]
@@ -482,19 +487,19 @@ conclude_reverted() { # $1 = reason, rest = extra trailers
 cmd_revert() {
   [ -n "${1:-}" ] || die "usage: experiment.sh revert REASON"
   need_experiment_head
-  # A newline would end the Verdict trailer and lose the record.
-  conclude_reverted "$(printf '%s' "$1" | tr '\n\r' '  ')"
+  # A newline would end the Verdict trailer and lose the record; a tab would
+  # shift history's columns.
+  conclude_reverted "$(printf '%s' "$1" | tr '\n\r\t' '   ')"
 }
 
-# Columns: hash, verdict, subject, metrics, checks-adjusted, measured, and the
-# Runs trailer of records from the older averaging runner.
+# Columns: hash, verdict, subject, metrics, checks-adjusted, measured.
 history_tsv() { # $@ = extra git log args
-  git log --format="%h%x09%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%s%x09%(trailers:key=Metric,valueonly,separator=%x3B)%x09%(trailers:key=Checks-adjusted,valueonly,separator=%x3B)%x09%(trailers:key=Measured,valueonly,separator=%x3B)%x09%(trailers:key=Runs,valueonly,separator=%x3B)" \
+  git log --format="%h%x09%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%s%x09%(trailers:key=Metric,valueonly,separator=%x3B)%x09%(trailers:key=Checks-adjusted,valueonly,separator=%x3B)%x09%(trailers:key=Measured,valueonly,separator=%x3B)" \
     --grep="^$key\$" "$@"
 }
 
 cmd_history() {
-  history_tsv --reverse HEAD | awk -F'\t' -v OFS='\t' '{ m = ($6 != "") ? $6 : ($7 != "" ? $7 " runs" : ""); print $1, $2, $3, $4, $5, m }'
+  history_tsv --reverse HEAD
 }
 
 cmd_report() {
@@ -515,15 +520,12 @@ cmd_report() {
       v = get($4, main)
       if ($2 == "baseline") base = v
       d = (v == "" || base == "") ? "" : sprintf("%+.4g", (dir == "higher") ? v - base : base - v)
-      # Records from the older averaging runner that stopped early say so.
-      split($7, rn, "/")
-      partial = ($7 != "" && rn[1] != rn[2]) ? sprintf("  (mean of %s runs)", $7) : ""
-      printf "%-9s %-10s %-12s %s  [%s]%s\n", $1, (v == "" ? "-" : v), d, $3, $2, partial
+      printf "%-9s %-10s %-12s %s  [%s]\n", $1, (v == "" ? "-" : v), d, $3, $2
       if ($2 ~ /^kept/) last = v
     }
     END { if (base != "" && last != "") printf "\n%s: %s -> %s (gain %+.4g)\n", main, base, last, (dir == "higher") ? last - base : base - last }'
   echo
-  echo "Values are medians: of the baseline samples, and of each experiment's own measurements (means for records from the older averaging runner)."
+  echo "Values are medians: of the baseline samples, and of each experiment's own measurements."
   echo "Merge with a merge commit, not a squash: the trailers are the only record."
 }
 
@@ -533,7 +535,6 @@ case "${1:-help}" in
   revert) shift; cmd_revert "$@" ;;
   history) cmd_history ;;
   report) cmd_report ;;
-  calibrate) die "calibrate was removed: start now prints each metric's spread and the cost of an experiment, and run measures noise on every experiment" ;;
   help | -h | --help) usage ;;
   *) usage >&2; exit 2 ;;
 esac
