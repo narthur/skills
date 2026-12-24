@@ -25,14 +25,14 @@ mkdir -p "$d/scripts"
 cp "$src" "$d/scripts/experiment.sh"
 cat >"$d/scripts/measure.sh" <<'EOF'
 echo "noise on stdout is ignored"
-echo "score=$(cat score)"
+[ -z "${MEASURE_LOG:-}" ] || echo run >>"$MEASURE_LOG"
+# a *_seq file holds one value per run, picked by the run number MEASURE_LOG counts
+nth() { sed -n "$(wc -l <"$MEASURE_LOG" | tr -d ' ')p" "$1"; }
+if [ -f score_seq ]; then echo "score=$(nth score_seq)"; else echo "score=$(cat score)"; fi
 # trigger files, committed by a test, make measuring misbehave on purpose
 [ ! -f dup ] || echo "score=1"
 [ ! -f gen ] || echo x >generated
 [ ! -f move ] || git commit --quiet --allow-empty -m moved
-[ -z "${MEASURE_LOG:-}" ] || echo run >>"$MEASURE_LOG"
-# a *_seq file holds one value per run, picked by the run number MEASURE_LOG counts
-nth() { sed -n "$(wc -l <"$MEASURE_LOG" | tr -d ' ')p" "$1"; }
 if [ -f calls_seq ]; then echo "calls=$(nth calls_seq)"
 elif [ ! -f nocalls ]; then echo "calls=$(cat calls)"; fi
 if [ -f tests_seq ]; then echo "tests=$(nth tests_seq)"
@@ -61,6 +61,9 @@ experiment() { # $1 subject, then file=value pairs
 }
 code() { set +e; out=$(ex "$@" 2>&1); rc=$?; set -e; }
 
+measure_log=$(mktemp "${TMPDIR:-/tmp}/auto-research-measures.XXXXXX")
+runs_measured() { wc -l <"$measure_log" | tr -d ' '; }
+
 out=$(ex calibrate 3 2>/dev/null)
 grep -q 'suggested: RUNS=1 NOISE=0' <<<"$out" && ok "calibrate: constant metric needs 1 run" || bad "calibrate: $out"
 
@@ -77,6 +80,15 @@ code start
   [ "$(git branch --show-current)" = main ] && ok "missing guard metric refused by calibrate and start" || bad "nocalls r1=$r1 rc=$rc $o1 $out"
 git reset --quiet --hard HEAD~1
 
+# Large values that differ by little: a sum of squares loses the spread.
+experiment "tmp: large close scores" score_seq="$(printf '%s\n' 1000000001 1000000002 1000000003)"
+: >"$measure_log"; out=$(MEASURE_LOG=$measure_log ex calibrate 3 2>&1)
+grep -q 'suggested: RUNS=5 NOISE=0.8944' <<<"$out" && ok "calibrate keeps the spread of large close values" || bad "calibrate large: $out"
+printf '%s\n' 1 1e999 2 >score_seq && git commit --quiet -am "tmp: infinite score"
+: >"$measure_log"; set +e; out=$(MEASURE_LOG=$measure_log ex calibrate 3 2>&1); rc=$?; set -e
+[ $rc -eq 5 ] && ok "calibrate refuses a non-finite sample" || bad "calibrate inf: rc=$rc $out"
+git reset --quiet --hard HEAD~2
+
 ex start >/dev/null
 [ "$(git log -1 --format='%(trailers:key=Verdict,valueonly)')" = baseline ] && ok "start records baseline" || bad "start"
 
@@ -88,8 +100,6 @@ experiment "perf: score 8 to 7.5" score=7.5
 code run
 [ $rc -eq 1 ] && [ "$(cat score)" = 8 ] && ok "gain inside noise reverted" || bad "noise rc=$rc $out"
 
-measure_log=$(mktemp "${TMPDIR:-/tmp}/auto-research-measures.XXXXXX")
-runs_measured() { wc -l <"$measure_log" | tr -d ' '; }
 experiment "perf: score to 6 but more calls" score=6 calls=6
 : >"$measure_log"
 MEASURE_LOG=$measure_log code run

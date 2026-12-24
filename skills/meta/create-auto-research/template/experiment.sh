@@ -227,14 +227,23 @@ cmd_calibrate() {
   # NOISE = 2 standard errors of the mean at the suggested RUNS (about 95%).
   printf '%s\n' "$all" | awk -F= -v main="$MAIN_METRIC" -v n="$n" '
     {
-      k = $1; v = $2 + 0; s[k] += v; q[k] += v * v; c[k]++
+      k = $1; v = $2 + 0; s[k] += v; x[k, ++c[k]] = v
+      if ((v "") ~ /inf|nan/) { print "error: " k " printed " $2 > "/dev/stderr"; exit 5 }
       if (!(k in lo) || v < lo[k]) lo[k] = v
       if (!(k in hi) || v > hi[k]) hi[k] = v
     }
     END {
       for (k in c) if (c[k] != n) { print "error: " k " printed in " c[k] " of " n " runs" > "/dev/stderr"; exit 5 }
       runs = 1
-      for (k in s) { m = s[k] / c[k]; var = q[k] / c[k] - m * m; sd[k] = var > 0 ? sqrt(var * c[k] / (c[k] - 1)) : 0; if (sd[k] > 0) runs = 5 }
+      # Squared deviations from the mean, not the mean of squares minus the
+      # squared mean, which cancels to 0 for large values that differ by little.
+      for (k in s) {
+        m = s[k] / c[k]; ss = 0
+        for (i = 1; i <= c[k]; i++) ss += (x[k, i] - m) ^ 2
+        sd[k] = sqrt(ss / (c[k] - 1))
+        if ((m " " sd[k]) ~ /inf|nan/) { print "error: " k " has mean " m ", stddev " sd[k] > "/dev/stderr"; exit 5 }
+        if (sd[k] > 0) runs = 5
+      }
       printf "%-24s %12s %12s %12s %12s %14s\n", "metric", "mean", "stddev", "min", "max", "noise@RUNS"
       for (k in s) printf "%-24s %12.4g %12.4g %12.4g %12.4g %14.4g\n", k, s[k] / c[k], sd[k], lo[k], hi[k], 2 * sd[k] / sqrt(runs)
       print ""
