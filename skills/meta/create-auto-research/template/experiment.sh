@@ -3,50 +3,51 @@
 # project unchanged; project specifics live in ../auto-research.conf and
 # ./measure.sh. Tested by create-auto-research/test/test-experiment.sh.
 # Works on macOS's bash 3.2. Results live only in git commit trailers.
+# Design: docs/adr/0001-auto-research-keep-rule.md in the skills repo.
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
 Usage: experiment.sh <command>
 
-  calibrate [N]  Run CHECK_CMD once (exit 4 if it fails), then measure the
-                 current code N times (default 10, at least 2). Prints the
-                 spread of each metric, suggested RUNS and NOISE, and each
-                 metric's noise@RUNS to size guard limits from. Records
-                 nothing.
-  start          Run CHECK_CMD, measure the baseline, and record it in an empty
-                 commit on a new branch auto-research/<NAME>-<timestamp>.
-                 Needs a clean tree with this skill committed. Refuses
-                 (exit 2) when the checks or measuring move HEAD or leave
-                 files changed.
+  start          Run CHECK_CMD, measure the current code 5 times, and record
+                 the baseline in an empty commit on a new branch
+                 auto-research/<NAME>-<timestamp>. Prints each metric's
+                 spread and what an experiment will cost. Needs a clean tree
+                 with this skill committed. Refuses (exit 2) when the checks
+                 or measuring move HEAD or leave files changed.
   run            Evaluate HEAD, exactly one experiment commit on top of the
                  baseline, a kept experiment or a revert. Needs a clean tree
-                 (untracked files included). Verify
-                 protected files are untouched since start, run CHECK_CMD,
-                 measure RUNS times, record the verdict as trailers on HEAD, and
-                 revert HEAD if it lost. Stops measuring, and reverts, after
-                 the first run in which a guard with limit 0 got worse;
-                 the Runs trailer then shows how few runs the Metric
-                 trailers average.
-                 Refuses (exit 2) when an earlier verdict was reverted but its
-                 revert is missing, or when the checks or measuring move HEAD
-                 or leave files changed.
+                 (untracked files included). Verifies protected files are
+                 untouched since start and runs CHECK_CMD once. Then measures
+                 in pairs: the reference (HEAD^'s tree, checked out in place
+                 and restored afterwards), then the experiment. Keeps HEAD
+                 when MAIN_METRIC's pair gains, less MIN_GAIN, are
+                 significantly positive (one-sided Wilcoxon signed-rank test,
+                 5%) and no guard is significantly worse than its limit.
+                 Takes 5 to 8 pairs, stopping as soon as the verdict is
+                 settled. A metric that was constant in start's samples and
+                 still matches its reference is judged on one pair. A guard
+                 with limit 0 reverts on the first pair in which it got worse.
+                 Records the verdict as trailers on HEAD, and reverts HEAD if
+                 it lost. Refuses (exit 2) when an earlier verdict was
+                 reverted but its revert is missing, or when the checks or
+                 measuring move HEAD or leave files changed.
   revert REASON  Give up on HEAD without measuring (e.g. it breaks checks and
                  adjusting the tests would not be legitimate). Records the
                  verdict and reverts.
   history        Every recorded commit for this skill on HEAD's history
                  (baselines and experiments), oldest first, tab-separated:
-                 short hash, verdict, subject, metrics (;-joined),
-                 checks-adjusted, runs (measured/RUNS; fewer after an
-                 early stop; empty on revert REASON records, which measure
-                 nothing, and on records older than the Runs trailer).
+                 short hash, verdict, subject, metrics (;-joined medians),
+                 checks-adjusted, measured ("5 samples", "6 pairs", or
+                 "m/n runs" on records from the older averaging runner;
+                 empty on revert REASON records, which measure nothing).
   report         The current run against its baseline. Experiments with a
                  Checks-adjusted trailer are listed first, for human review.
 
 Exit codes: 0 kept / ok, 1 reverted, 2 usage or state error,
 3 protected files changed since start, 4 CHECK_CMD failed,
-5 measure.sh failed, or a metric is missing, printed twice or not
-finite (calibrate also when a metric's mean or stddev overflows).
+5 measure.sh failed, or a metric is missing, printed twice or not finite.
 
 On exit 4 there are two ways forward. If the failing test was tied to the old
 implementation and behaviour is unchanged, fix the test, amend the experiment
@@ -57,6 +58,11 @@ EOF
 
 die() { echo "error: $1" >&2; exit "${2:-2}"; }
 
+# Fixed by the design, not configurable: see the ADR.
+BASELINE_SAMPLES=5
+MIN_PAIRS=5
+MAX_PAIRS=8
+
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 skill_dir=$(dirname "$here")
 conf="$skill_dir/auto-research.conf"
@@ -66,8 +72,7 @@ conf="$skill_dir/auto-research.conf"
 : "${NAME:?NAME missing from auto-research.conf}"
 : "${MAIN_METRIC:?MAIN_METRIC missing from auto-research.conf}"
 MAIN_DIRECTION=${MAIN_DIRECTION:-lower}
-RUNS=${RUNS:-5}
-NOISE=${NOISE:-0}
+MIN_GAIN=${MIN_GAIN:-0}
 GUARDS=${GUARDS:-}
 CHECK_CMD=${CHECK_CMD:-}
 PROTECT=${PROTECT:-}
@@ -76,12 +81,11 @@ PROTECT=${PROTECT:-}
 num_re='^-?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][-+]?[0-9]+)?$'
 case "$MAIN_DIRECTION" in lower | higher) ;; *) die "MAIN_DIRECTION must be lower or higher, not '$MAIN_DIRECTION'" ;; esac
 for spec in $GUARDS; do
-  IFS=: read -r gname gdir glimit <<<"$spec"
+  IFS=: read -r _ gdir glimit <<<"$spec"
   case "$gdir" in lower | higher) ;; *) die "guard '$spec': direction must be lower or higher" ;; esac
   [[ $glimit =~ $num_re && $glimit != -* ]] || die "guard '$spec': limit must be a number, 0 or more"
 done
-[[ $RUNS =~ ^[1-9][0-9]*$ ]] || die "RUNS must be a positive integer"
-[[ $NOISE =~ $num_re && $NOISE != -* ]] || die "NOISE must be a number, 0 or more"
+[[ $MIN_GAIN =~ $num_re && $MIN_GAIN != -* ]] || die "MIN_GAIN must be a number, 0 or more"
 
 top=$(cd "$(git -C "$skill_dir" rev-parse --show-toplevel)" && pwd -P)
 cd "$top"
@@ -89,80 +93,147 @@ skill_rel=${skill_dir#"$top"/}
 key="Auto-Research: $NAME"
 
 # --- metrics -------------------------------------------------------------
-# A metric set is "name=value;name=value", matching the Metric trailers.
+# A metric set is "name=value;name=value". Values are kept as measure.sh
+# printed them, so a recorded value compares exactly with a later sample.
 
-measure_once() { # $1 = run number, $2 = total runs; runs measure.sh once, prints only metric lines
-  local i=$1 n=$2 out rc=0
+required_metrics() { # main metric and every guard, one per line
+  local spec
+  echo "$MAIN_METRIC"
+  for spec in $GUARDS; do echo "${spec%%:*}"; done
+}
+
+measure_once() { # $1 = label for messages; runs measure.sh once and sets global sample to its metric set
+  local label=$1 out rc=0 m
   out=$(bash "$here/measure.sh") || rc=$?
-  [ "$rc" -eq 0 ] || die "measure.sh exited $rc on run $i/$n" 5
-  printf '%s\n' "$out" | awk -v i="$i" -v re="${num_re#^}" '
+  [ "$rc" -eq 0 ] || die "measure.sh exited $rc on $label" 5
+  sample=$(printf '%s\n' "$out" | awk -v l="$label" -v re="${num_re#^}" '
     $0 ~ "^[A-Za-z_][A-Za-z0-9_]*=" re {
-      k = $0; sub(/=.*/, "", k)
-      if (seen[k]++) { print "error: " k " printed twice in run " i > "/dev/stderr"; exit 5 }
-      print; next
+      p = index($0, "="); k = substr($0, 1, p - 1); v = substr($0, p + 1)
+      if (seen[k]++) { print "error: " k " printed twice on " l > "/dev/stderr"; bad = 1; exit }
+      # gawk prints an overflow as +inf, BSD awk as inf
+      if (((v + 0) "") ~ /inf|nan/) { print "error: " k "=" v " on " l " is not finite" > "/dev/stderr"; bad = 1; exit }
+      out = out sep k "=" v; sep = ";"; next
     }
-    NF { print "ignored measure.sh line (run " i "): " $0 > "/dev/stderr" }' || die "measure.sh output rejected on run $i/$n" 5
-  echo "measure run $i/$n done" >&2
+    NF { print "ignored measure.sh line (" l "): " $0 > "/dev/stderr" }
+    END { if (bad) exit 5; print out }') || die "measure.sh output rejected on $label" 5
+  for m in $(required_metrics); do
+    printf '%s\n' "$sample" | tr ';' '\n' | grep -q "^$m=" ||
+      die "measure.sh never printed $m on $label (got: $sample)" 5
+  done
+  echo "measured $label" >&2
 }
 
-collect() { # $1 = runs; runs measure.sh that many times, prints only metric lines
-  local n=$1 i
-  for ((i = 1; i <= n; i++)); do measure_once "$i" "$n"; done
-}
+now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time' 2>/dev/null || date +%s; }
 
-average() { # $1 = number of runs, stdin = their metric lines; prints a metric set of means
-  awk -F= -v n="$1" '
-    # The mean is the first run plus the mean offset from it, so runs that all
-    # print one value average to exactly that value (a plain sum can round
-    # away from it), and inf - inf never makes nan.
-    NF { v = $2 + 0; if (!($1 in c)) f[$1] = v; d[$1] += (v == f[$1]) ? 0 : v - f[$1]; c[$1]++ }
-    END {
-      for (k in c) if (c[k] != n) { print "error: " k " printed in " c[k] " of " n " runs" > "/dev/stderr"; exit 5 }
-      sep = ""
-      for (k in c) {
-        v = sprintf("%.15g", f[k] + d[k] / c[k])
-        # Rounding to 15 digits can push a mean near DBL_MAX past it, so the
-        # stored text would read back as inf; check the value read back too.
-        if ((v " " sprintf("%g", v + 0)) ~ /inf|nan/) { print "error: " k " averaged to " v ", which reads back as " (v + 0) > "/dev/stderr"; exit 5 }
-        out = out sep k "=" v; sep = ";"
+# judge: the keep/revert rule. stdin has one "reference set<TAB>experiment set"
+# line per pair measured so far. $1 = the reference's recorded metric set,
+# $2 = the baseline's Spread set. Prints tab-separated lines:
+#   show<TAB>text               one per judged metric, for the terminal
+#   metric<TAB>name=value       the experiment's median of each metric
+#   samples<TAB>name=r/e,r/e    every pair of each metric
+#   verdict<TAB>keep|revert|continue<TAB>reason
+# Each metric is decided at the first point that settles it, replayed from
+# pair 1, so the verdict depends only on the pairs, not on earlier calls.
+judge() {
+  awk -F'\t' -v main="$MAIN_METRIC" -v dir="$MAIN_DIRECTION" -v mingain="$MIN_GAIN" -v guards="$GUARDS" \
+    -v recorded="$1" -v spread="$2" -v minp="$MIN_PAIRS" -v maxp="$MAX_PAIRS" '
+    function get(set, k,   n, a, i, p) {
+      n = split(set, a, ";")
+      for (i = 1; i <= n; i++) { p = index(a[i], "="); if (substr(a[i], 1, p - 1) == k) return substr(a[i], p + 1) }
+      return ""
+    }
+    function num(s) { return sprintf("%.6g", s) }
+    # Lower median of v[1..n], returned as stored (a real sample, never an average).
+    function lowmed(v, n,   s, i, j, t) {
+      for (i = 1; i <= n; i++) s[i] = v[i]
+      for (i = 2; i <= n; i++) for (j = i; j > 1 && s[j - 1] + 0 > s[j] + 0; j--) { t = s[j]; s[j] = s[j - 1]; s[j - 1] = t }
+      return s[int((n + 1) / 2)]
+    }
+    # One-sided Wilcoxon signed-rank test of "median of x[1..j] > 0" at 5%,
+    # zeros dropped, ties given average ranks. "sig" when significant now,
+    # "futile" when even maxp - j more pairs, all positive and larger than any
+    # so far, could not make it significant, else "open".
+    function wsr(x, j,   n, a, ng, o, i, t, q, rk, wm, nmax) {
+      n = 0
+      for (i = 1; i <= j; i++) if (x[i] != 0) { n++; a[n] = (x[i] < 0) ? -x[i] : x[i]; ng[n] = (x[i] < 0) }
+      for (i = 1; i <= n; i++) o[i] = i
+      for (i = 2; i <= n; i++) for (q = i; q > 1 && a[o[q - 1]] > a[o[q]]; q--) { t = o[q]; o[q] = o[q - 1]; o[q - 1] = t }
+      wm = 0; i = 1
+      while (i <= n) {
+        t = i; while (t < n && a[o[t + 1]] == a[o[i]]) t++
+        rk = (i + t) / 2
+        for (q = i; q <= t; q++) if (ng[o[q]]) wm += rk
+        i = t + 1
       }
-      print out
-    }' || exit 5
-}
-
-measure_avg() { # $1 = number of runs; prints a metric set of means
-  local all
-  all=$(collect "$1") || exit $?
-  printf '%s\n' "$all" | average "$1"
-}
-
-val() { # $1 = metric set, $2 = name
-  printf '%s\n' "$1" | tr ';' '\n' | awk -F= -v k="$2" '$1 == k { print $2; f = 1 } END { exit !f }'
-}
-
-need_metrics() { # $1 = newline-separated metric names; exit 5 unless main and every guard are there
-  local m spec
-  for m in "$MAIN_METRIC" $(for spec in $GUARDS; do echo "${spec%%:*}"; done); do
-    printf '%s\n' "$1" | grep -Fqx -- "$m" || die "measure.sh never printed $m (got: $(printf '%s\n' "$1" | tr '\n' ' '))" 5
-  done
-}
-
-gain() { # $1 = direction, $2 = reference, $3 = new; positive means better
-  awk -v d="$1" -v r="$2" -v n="$3" 'BEGIN { g = (d == "higher") ? n - r : r - n; printf "%.15g\n", g }'
-}
-
-gt() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'; }
-
-zero_limit_regressed() { # $1 = reference set, $2 = one run's metrics; prints "name loss" for the first limit-0 guard that got worse
-  local spec gname gdir glimit r n loss
-  for spec in $GUARDS; do
-    IFS=: read -r gname gdir glimit <<<"$spec"
-    ! gt "$glimit" 0 || continue
-    r=$(val "$1" "$gname") || continue
-    n=$(val "$2" "$gname") || continue
-    loss=$(gain lower 0 "$(gain "$gdir" "$r" "$n")")
-    if gt "$loss" 0; then echo "$gname $loss"; return; fi
-  done
+      if (n >= 5 && wm <= crit[n]) return "sig"
+      nmax = n + maxp - j
+      return (nmax >= 5 && wm <= crit[nmax]) ? "open" : "futile"
+    }
+    { np++; R[np] = $1; E[np] = $2 }
+    END {
+      # Exact one-sided 5% critical values of the smaller rank sum; n < 5 can never be significant.
+      crit[5] = 0; crit[6] = 2; crit[7] = 3; crit[8] = 5
+      nm = 1; nam[1] = main; dr[1] = dir; lim[1] = 0
+      ng = split(guards, gs, " ")
+      for (i = 1; i <= ng; i++) { split(gs[i], gp, ":"); nm++; nam[nm] = gp[1]; dr[nm] = gp[2]; lim[nm] = gp[3] + 0 }
+      nfail = 0; npass = 0; reason = ""
+      for (m = 1; m <= nm; m++) {
+        k = nam[m]; split("", g); split("", rv); split("", ev); split("", gv); sm = ""
+        for (j = 1; j <= np; j++) {
+          rv[j] = get(R[j], k); ev[j] = get(E[j], k)
+          g[j] = (dr[m] == "higher") ? ev[j] - rv[j] : rv[j] - ev[j]; gv[j] = g[j]
+          sm = sm (j > 1 ? "," : "") rv[j] "/" ev[j]
+        }
+        print "samples\t" k "=" sm
+        st = "open"; at = 0; how = ""
+        if (m > 1 && lim[m] == 0) {
+          # Limit 0: any pair in which the guard got worse decides at once.
+          st = "pass"; how = "limit0"
+          for (j = 1; j <= np; j++) if (g[j] < 0) { st = "fail"; at = j; break }
+        } else if (get(spread, k) != "" && get(spread, k) + 0 == 0 && get(recorded, k) != "" && rv[1] + 0 == get(recorded, k) + 0) {
+          # Constant in the baseline and unchanged on the reference side: one pair decides.
+          how = "constant"; at = 1
+          if (m == 1) st = (g[1] - mingain > 0) ? "pass" : "fail"
+          else st = (g[1] + lim[m] < 0) ? "fail" : "pass"
+        } else {
+          for (j = minp; j <= np && st == "open"; j++) {
+            split("", x)
+            for (i = 1; i <= j; i++) x[i] = (m == 1) ? g[i] - mingain : -(g[i] + lim[m])
+            w = wsr(x, j)
+            if (w != "open") { at = j; how = "test"; st = ((m == 1) == (w == "sig")) ? "pass" : "fail" }
+          }
+        }
+        mg = num(lowmed(gv, np))
+        head = (m == 1 ? "" : "guard ") k ": " lowmed(rv, np) " -> " lowmed(ev, np) " (median gain " mg " over " np " pair" (np == 1 ? "" : "s") ", " (m == 1 ? "MIN_GAIN " mingain : "limit " lim[m]) "): "
+        if (m == 1) {
+          if (how == "constant") txt = (st == "pass") ? "constant, gain " num(g[1]) " > MIN_GAIN" : "constant, gain " num(g[1]) " not past MIN_GAIN"
+          else if (how == "test") txt = (st == "pass") ? "significant after " at " pairs" : "not significant after " at " pairs"
+          else txt = "undecided"
+          if (st == "fail") why = (how == "constant") ? k " gain " num(g[1]) " not past MIN_GAIN " mingain : k " gain not significant over " at " pairs (median gain " mg ", MIN_GAIN " mingain ")"
+        } else {
+          if (how == "limit0") txt = (st == "fail") ? "regressed by " num(-g[at]) " on pair " at ", limit 0" : "never got worse"
+          else if (how == "constant") txt = (st == "fail") ? "constant, regressed by " num(-g[1]) " past its limit" : "constant, within its limit"
+          else if (how == "test") txt = (st == "fail") ? "significantly worse than its limit after " at " pairs" : "not significantly worse than its limit after " at " pairs"
+          else txt = "undecided"
+          if (how == "limit0") why = "guard " k " regressed by " num(-g[at]) " on pair " at ", limit 0"
+          else if (how == "constant") why = "guard " k " regressed by " num(-g[1]) ", limit " lim[m]
+          else why = "guard " k " significantly worse than its limit " lim[m] " over " at " pairs (median loss " num(-mg) ")"
+        }
+        print "show\t" head txt
+        if (st == "fail") { nfail++; reason = reason (reason == "" ? "" : "; ") why }
+        if (st == "pass") npass++
+      }
+      # Every metric measured, judged or not, gets a median; main and guards first.
+      for (j = 1; j <= np; j++) { n = split(E[j], a, ";"); for (i = 1; i <= n; i++) { p = index(a[i], "="); k = substr(a[i], 1, p - 1); if (!(k in seen)) { seen[k] = 1; order[++no] = k } } }
+      for (i = 1; i <= no; i++) {
+        k = order[i]; c = 0; split("", vv)
+        for (j = 1; j <= np; j++) { v = get(E[j], k); if (v != "") vv[++c] = v }
+        print "metric\t" k "=" lowmed(vv, c)
+      }
+      if (nfail) print "verdict\trevert\t" reason
+      else if (npass == nm) print "verdict\tkeep\t"
+      else print "verdict\tcontinue\t"
+    }'
 }
 
 # --- git state -----------------------------------------------------------
@@ -193,10 +264,6 @@ run_checks() {
   bash -c "$CHECK_CMD" >&2
 }
 
-metric_trailers() { # $1 = metric set -> one "Metric: k=v" per line
-  printf '%s\n' "$1" | tr ';' '\n' | sed 's/^/Metric: /'
-}
-
 settled() { # $1 = commit; true if it is a baseline, kept, or the revert of a judged commit
   case "$(trailer "$1" Verdict)" in reverted*) return 1 ;; ?*) return 0 ;; esac
   case "$(git log -1 --format=%B "$1")" in *"This reverts commit"*) [ -n "$(trailer "$1^" Verdict)" ] ;; *) return 1 ;; esac
@@ -224,66 +291,88 @@ streak_hint() { # failures in a row since the last kept experiment or baseline
 
 # --- commands ------------------------------------------------------------
 
-cmd_calibrate() {
-  local n=${1:-10} all
-  [[ $n =~ ^[0-9]+$ ]] && [ "$n" -ge 2 ] || die "calibrate needs N >= 2 to measure a spread"
-  run_checks || die "CHECK_CMD fails on unchanged code; fix that before calibrating" 4
-  all=$(collect "$n") || exit $?
-  need_metrics "$(printf '%s\n' "$all" | cut -d= -f1 | sort -u)"
-  # NOISE = 2 standard errors of the mean at the suggested RUNS (about 95%).
-  printf '%s\n' "$all" | awk -F= -v main="$MAIN_METRIC" -v n="$n" '
-    {
-      k = $1; v = $2 + 0; x[k, ++c[k]] = v
-      # Offsets from the first sample, as in average: a constant metric then
-      # has a mean of exactly that value and a stddev of exactly 0.
-      if (c[k] == 1) f[k] = v; else d[k] += (v == f[k]) ? 0 : v - f[k]
-      if ((v "") ~ /inf|nan/) { print "error: " k " printed " $2 > "/dev/stderr"; bad = 1; exit 5 }
-      if (!(k in lo) || v < lo[k]) lo[k] = v
-      if (!(k in hi) || v > hi[k]) hi[k] = v
-    }
-    END {
-      if (bad) exit 5  # exit in a main action still runs END
-      for (k in c) if (c[k] != n) { print "error: " k " printed in " c[k] " of " n " runs" > "/dev/stderr"; exit 5 }
-      runs = 1
-      # Squared deviations from the mean, not the mean of squares minus the
-      # squared mean, which cancels to 0 for large values that differ by little.
-      for (k in c) {
-        m[k] = f[k] + d[k] / c[k]; ss = 0
-        for (i = 1; i <= c[k]; i++) ss += (x[k, i] - m[k]) ^ 2
-        sd[k] = sqrt(ss / (c[k] - 1))
-        # As in average: the mean run would store must not read back as inf.
-        if ((m[k] " " sd[k] " " sprintf("%g", sprintf("%.15g", m[k]) + 0)) ~ /inf|nan/) { print "error: " k " has mean " m[k] ", stddev " sd[k] > "/dev/stderr"; exit 5 }
-        if (sd[k] > 0) runs = 5
-      }
-      printf "%-24s %12s %12s %12s %12s %14s\n", "metric", "mean", "stddev", "min", "max", "noise@RUNS"
-      for (k in c) printf "%-24s %12.4g %12.4g %12.4g %12.4g %14.4g\n", k, m[k], sd[k], lo[k], hi[k], 2 * sd[k] / sqrt(runs)
-      print ""
-      printf "suggested: RUNS=%d NOISE=%.4g\n", runs, 2 * sd[main] / sqrt(runs)
-      print "Use each guard'\''s noise@RUNS as the smallest sensible guard limit."
-    }'
-}
-
 cmd_start() {
   [ -z "$(git status --porcelain --untracked-files=no)" ] || die "working tree not clean"
   git ls-files --error-unmatch "$skill_rel/auto-research.conf" >/dev/null 2>&1 &&
     [ -z "$(git status --porcelain -- "$skill_rel")" ] ||
     die "commit this skill first: the protected-file check compares against git"
-  local head base
+  [ -z "${RUNS:-}${NOISE:-}" ] || echo "warning: auto-research.conf sets RUNS or NOISE, which this runner ignores; remove them" >&2
+  local head t0 t1 check_s i samples="" times=""
   head=$(git rev-parse HEAD)
+  t0=$(now)
   run_checks || die "CHECK_CMD fails on unchanged code; fix that before starting" 4
-  base=$(measure_avg "$RUNS") || exit $?
+  t1=$(now)
+  check_s=$(awk -v a="$t0" -v b="$t1" 'BEGIN { print b - a }')
+  for ((i = 1; i <= BASELINE_SAMPLES; i++)); do
+    t0=$(now)
+    measure_once "baseline sample $i/$BASELINE_SAMPLES"
+    t1=$(now)
+    samples+="$sample"$'\n'
+    times+="$(awk -v a="$t0" -v b="$t1" 'BEGIN { print b - a }') "
+  done
   [ "$(git rev-parse HEAD)" = "$head" ] || die "HEAD moved while measuring the baseline; nothing recorded"
-  need_metrics "$(printf '%s\n' "$base" | tr ';' '\n' | cut -d= -f1)"
   [ -z "$(git status --porcelain)" ] || die "CHECK_CMD or measure.sh left untracked files; gitignore them, or run will refuse every experiment: $(git status --porcelain | tr '\n' ' ')"
+
+  # Lines: "show text", "trailer Key: value".
+  local stats
+  stats=$(printf '%s' "$samples" | awk -v main="$MAIN_METRIC" -v guards="$GUARDS" -v times="$times" \
+    -v check_s="$check_s" -v has_check="${CHECK_CMD:+1}" -v minp="$MIN_PAIRS" -v maxp="$MAX_PAIRS" '
+    {
+      n = split($0, a, ";")
+      for (i = 1; i <= n; i++) {
+        p = index(a[i], "="); k = substr(a[i], 1, p - 1)
+        if (!(k in c)) order[++no] = k
+        x[k, ++c[k]] = substr(a[i], p + 1)
+      }
+    }
+    END {
+      printf "show\t%-24s %12s %12s %12s %12s\n", "metric", "median", "min", "max", "spread"
+      for (o = 1; o <= no; o++) {
+        k = order[o]; lo = hi = x[k, 1]; list = ""
+        for (i = 1; i <= c[k]; i++) {
+          v = x[k, i]; s[i] = v; list = list (i > 1 ? "," : "") v
+          if (v + 0 < lo + 0) lo = v
+          if (v + 0 > hi + 0) hi = v
+        }
+        for (i = 2; i <= c[k]; i++) for (j = i; j > 1 && s[j - 1] + 0 > s[j] + 0; j--) { t = s[j]; s[j] = s[j - 1]; s[j - 1] = t }
+        med = s[int((c[k] + 1) / 2)]
+        sp = (hi + 0 == lo + 0) ? "0" : sprintf("%.15g", hi - lo)
+        spr[k] = sp
+        printf "show\t%-24s %12s %12s %12s %12s\n", k, med, lo, hi, sp
+        print "trailer\tMetric: " k "=" med
+        print "trailer\tSpread: " k "=" sp
+        print "trailer\tSamples: " k "=" list
+      }
+      # The pair count depends on the metrics the test judges: main, and guards with a nonzero limit.
+      noisy = (spr[main] != "0")
+      ng = split(guards, gs, " ")
+      for (i = 1; i <= ng; i++) {
+        split(gs[i], gp, ":")
+        if (gp[3] + 0 > 0 && spr[gp[1]] != "0") noisy = 1
+        if (gp[3] + 0 == 0 && spr[gp[1]] != "0")
+          print "show\twarning: guard " gp[1] " has limit 0 but varied by " spr[gp[1]] " across these samples, so any noisy pair reverts the experiment. Give it a limit, or make it repeatable."
+      }
+      nt = split(times, tt, " "); tot = 0
+      for (i = 1; i <= nt; i++) tot += tt[i]
+      ms = tot / nt
+      lo_p = noisy ? minp : 1; hi_p = noisy ? maxp : 1
+      print "show\t"
+      if (noisy) print "show\tSome judged metric varies, so each experiment takes " minp " to " maxp " pairs (one pair is a reference and an experiment measurement)."
+      else print "show\tEvery judged metric repeated exactly, so each experiment takes 1 pair (one reference and one experiment measurement)."
+      printf "show\tOne measurement took about %.1f s%s.\n", ms, has_check ? sprintf(" and the check %.1f s", check_s) : ""
+      ck = has_check ? check_s : 0
+      if (lo_p == hi_p) printf "show\tExpected cost per experiment: about %.0f s (1 check, %d measurements).\n", ck + 2 * lo_p * ms, 2 * lo_p
+      else printf "show\tExpected cost per experiment: about %.0f s to %.0f s (1 check, %d to %d measurements).\n", ck + 2 * lo_p * ms, ck + 2 * hi_p * ms, 2 * lo_p, 2 * hi_p
+    }')
   local branch
   branch="auto-research/$NAME-$(date +%Y%m%d-%H%M%S)"
   git switch --quiet -c "$branch"
   local trailers=() line
-  while IFS= read -r line; do trailers+=("$line"); done < <(metric_trailers "$base")
+  while IFS= read -r line; do trailers+=("$line"); done < <(printf '%s\n' "$stats" | awk -F'\t' '$1 == "trailer" { print $2 }')
   git commit --allow-empty --no-verify --quiet -m "auto-research($NAME): baseline"
-  record "$key" "Verdict: baseline" "${trailers[@]}" "Runs: $RUNS/$RUNS"
+  record "$key" "Verdict: baseline" "${trailers[@]}" "Measured: $BASELINE_SAMPLES samples"
   echo "branch: $branch"
-  echo "baseline: $base"
+  printf '%s\n' "$stats" | awk -F'\t' '$1 == "show" { print $2 }'
 }
 
 unchanged_since() { # $1 = HEAD when evaluation began; refuse to record if checks or measuring changed anything
@@ -291,10 +380,40 @@ unchanged_since() { # $1 = HEAD when evaluation began; refuse to record if check
   [ -z "$(git status --porcelain)" ] || die "CHECK_CMD or measure.sh changed files during evaluation; nothing recorded. Gitignore or stop generating them: $(git status --porcelain | tr '\n' ' ')"
 }
 
+# The reference is measured by checking HEAD^'s tree out over the experiment's,
+# with HEAD left where it is; restore_experiment puts the experiment back. It
+# also runs on any exit, so an error or interrupt never leaves the reference in
+# place.
+swapped=0
+restore_experiment() {
+  [ "$swapped" = 1 ] || return 0
+  if git read-tree -u --reset "$head"; then
+    swapped=0
+  else
+    echo "error: could not restore the experiment's files; run: git reset --hard $head" >&2
+    return 1
+  fi
+}
+
+measure_side() { # $1 = ref | exp, $2 = pair number; sets global sample
+  local side=$1 changed
+  if [ "$side" = ref ]; then
+    swapped=1
+    git read-tree -u --reset "$ref_commit"
+    measure_once "pair $2/$MAX_PAIRS, reference"
+    changed=$(git diff --name-only)
+    restore_experiment
+    [ -z "$changed" ] || die "measure.sh changed tracked files while measuring the reference; nothing recorded: $(printf '%s\n' "$changed" | tr '\n' ' ')"
+  else
+    measure_once "pair $2/$MAX_PAIRS, experiment"
+  fi
+  unchanged_since "$head"
+}
+
 cmd_run() {
   need_experiment_head
-  local head
   head=$(git rev-parse HEAD)
+  ref_commit=$(git rev-parse HEAD^)
   # PROTECT is a space-separated path list: splitting is intended.
   # shellcheck disable=SC2086
   if ! git diff --quiet "$start" HEAD -- "$skill_rel" $PROTECT; then
@@ -307,81 +426,43 @@ cmd_run() {
     echo "CHECK_CMD failed. See 'experiment.sh help' for the two ways forward." >&2
     exit 4
   }
-  local ref new
+  unchanged_since "$head"
+  local ref spread
   ref=$(ref_metrics "$start")
   [ -n "$ref" ] || die "no baseline metrics found for this run"
-  # A limit-0 guard has no noise (a limit below noise@RUNS is a misconfiguration),
-  # so one run where it got worse decides the verdict: stop measuring there.
-  local all="" one last="" i m=0 early=""
-  for ((i = 1; i <= RUNS; i++)); do
-    one=$(measure_once "$i" "$RUNS") || exit $?
-    all+="$one"$'\n'
-    m=$i
-    # Rounded like the stored reference, so digits past the 15th are not a loss
-    last=$(printf '%s\n' "$one" | average 1 2>/dev/null) || last=""
-    early=$(zero_limit_regressed "$ref" "$last")
-    [ -z "$early" ] || break
-  done
-  new=$(printf '%s' "$all" | average "$m") || exit $?
-  # The last run decides too: judging it on the means instead would let earlier
-  # runs that happened to improve the guard hide the regression.
-  local stopped=""
-  [ "$m" -ge "$RUNS" ] || stopped="stopped early after run $m/$RUNS: "
+  spread=$(trailer "$start" Spread)
 
-  local verdict="kept" reason="" r n g spec gname gdir glimit
+  trap restore_experiment EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  local pairs="" k=0 r judged verdict="continue"
+  while [ "$verdict" = continue ] && [ "$k" -lt "$MAX_PAIRS" ]; do
+    k=$((k + 1))
+    measure_side ref "$k"
+    r=$sample
+    measure_side exp "$k"
+    pairs+="$r"$'\t'"$sample"$'\n'
+    judged=$(printf '%s' "$pairs" | judge "$ref" "$spread")
+    verdict=$(printf '%s\n' "$judged" | awk -F'\t' '$1 == "verdict" { print $2 }')
+  done
+  trap - EXIT INT TERM HUP
+
   echo "experiment: $(git log -1 --format=%s HEAD)"
-  r=$(val "$ref" "$MAIN_METRIC") || die "baseline lacks $MAIN_METRIC" 5
-  n=$(val "$new" "$MAIN_METRIC") || die "measure.sh did not print $MAIN_METRIC (got: $new)" 5
-  g=$(gain "$MAIN_DIRECTION" "$r" "$n")
-  if [ -n "$early" ]; then
-    echo "$MAIN_METRIC: $r -> $n (gain $g over $m of $RUNS runs; not judged)"
-    verdict="reverted"
-    reason="${stopped}guard ${early% *} regressed by ${early#* } on run $m, limit 0"
-  else
-    echo "$MAIN_METRIC: $r -> $n (gain $g, needs > $NOISE)"
-    if ! gt "$g" "$NOISE"; then
-      verdict="reverted"
-      reason="$MAIN_METRIC gain $g not past noise $NOISE"
-    fi
-  fi
-  local loss
-  for spec in $GUARDS; do
-    IFS=: read -r gname gdir glimit <<<"$spec"
-    r=$(val "$ref" "$gname") || die "baseline lacks guard $gname" 5
-    n=$(val "$new" "$gname") || die "measure.sh did not print guard $gname" 5
-    g=$(gain "$gdir" "$r" "$n")
-    if [ -n "$early" ]; then
-      # The means over the runs taken can hide a regression in the run that
-      # stopped measuring, so each limit-0 guard that regressed shows that run.
-      loss=""
-      ! gt "$glimit" 0 && n=$(val "$last" "$gname") && loss=$(gain lower 0 "$(gain "$gdir" "$r" "$n")")
-      if [ -n "$loss" ] && gt "$loss" 0; then
-        echo "guard $gname: $r -> $n on run $m (regressed by $loss, limit 0)"
-      else
-        echo "guard $gname: $r -> $(val "$new" "$gname") (gain $g over $m of $RUNS runs; not judged)"
-      fi
-      continue
-    fi
-    echo "guard $gname: $r -> $n (gain $g, may lose up to $glimit)"
-    loss=$(gain lower 0 "$g")
-    if gt "$loss" "$glimit"; then
-      verdict="reverted"
-      reason="${reason:+$reason; }guard $gname regressed by $loss, limit $glimit"
-    fi
-  done
-
-  unchanged_since "$head"
+  printf '%s\n' "$judged" | awk -F'\t' '$1 == "show" { print $2 }'
   local trailers=() line
-  while IFS= read -r line; do trailers+=("$line"); done < <(metric_trailers "$new")
-  # Metric trailers are means over this many measurements, fewer than RUNS after an early stop.
-  trailers+=("Runs: $m/$RUNS")
-  if [ "$verdict" = kept ]; then
+  while IFS= read -r line; do trailers+=("$line"); done < <(printf '%s\n' "$judged" | awk -F'\t' '
+    $1 == "metric" { print "Metric: " $2 } $1 == "samples" { s[++n] = "Samples: " $2 }
+    END { for (i = 1; i <= n; i++) print s[i] }')
+  trailers+=("Measured: $k pair$([ "$k" -eq 1 ] || echo s)")
+  if [ "$verdict" = keep ]; then
     record "$key" "Verdict: kept" "${trailers[@]}"
     echo "VERDICT: kept"
     streak_hint
     exit 0
   fi
-  conclude_reverted "$reason" "${trailers[@]}"
+  [ "$verdict" = revert ] || die "no verdict after $k pairs; this is a bug in experiment.sh"
+  conclude_reverted "$(printf '%s\n' "$judged" | awk -F'\t' '$1 == "verdict" { print $3 }')" "${trailers[@]}"
 }
 
 conclude_reverted() { # $1 = reason, rest = extra trailers
@@ -400,12 +481,16 @@ cmd_revert() {
   conclude_reverted "$1"
 }
 
+# Columns: hash, verdict, subject, metrics, checks-adjusted, measured, and the
+# Runs trailer of records from the older averaging runner (report only).
 history_tsv() { # $@ = extra git log args
-  git log --format="%h%x09%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%s%x09%(trailers:key=Metric,valueonly,separator=%x3B)%x09%(trailers:key=Checks-adjusted,valueonly,separator=%x3B)%x09%(trailers:key=Runs,valueonly,separator=%x3B)" \
+  git log --format="%h%x09%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%s%x09%(trailers:key=Metric,valueonly,separator=%x3B)%x09%(trailers:key=Checks-adjusted,valueonly,separator=%x3B)%x09%(trailers:key=Measured,valueonly,separator=%x3B)%x09%(trailers:key=Runs,valueonly,separator=%x3B)" \
     --grep="^$key\$" "$@"
 }
 
-cmd_history() { history_tsv --reverse HEAD; }
+cmd_history() {
+  history_tsv --reverse HEAD | awk -F'\t' -v OFS='\t' '{ m = ($6 != "") ? $6 : ($7 != "" ? $7 " runs" : ""); print $1, $2, $3, $4, $5, m }'
+}
 
 cmd_report() {
   start=$(run_start)
@@ -425,23 +510,25 @@ cmd_report() {
       v = get($4, main)
       if ($2 == "baseline") base = v
       d = (v == "" || base == "") ? "" : sprintf("%+.4g", (dir == "higher") ? v - base : base - v)
-      split($6, rn, "/")
-      partial = ($6 != "" && rn[1] != rn[2]) ? sprintf("  (mean of %s runs)", $6) : ""
+      # Records from the older averaging runner that stopped early say so.
+      split($7, rn, "/")
+      partial = ($7 != "" && rn[1] != rn[2]) ? sprintf("  (mean of %s runs)", $7) : ""
       printf "%-9s %-10s %-12s %s  [%s]%s\n", $1, (v == "" ? "-" : v), d, $3, $2, partial
       if ($2 ~ /^kept/) last = v
     }
     END { if (base != "" && last != "") printf "\n%s: %s -> %s (gain %+.4g)\n", main, base, last, (dir == "higher") ? last - base : base - last }'
   echo
+  echo "Values are medians: of the baseline samples, and of each experiment's own measurements."
   echo "Merge with a merge commit, not a squash: the trailers are the only record."
 }
 
 case "${1:-help}" in
-  calibrate) shift; cmd_calibrate "$@" ;;
   start) cmd_start ;;
   run) cmd_run ;;
   revert) shift; cmd_revert "$@" ;;
   history) cmd_history ;;
   report) cmd_report ;;
+  calibrate) die "calibrate was removed: start now prints each metric's spread and the cost of an experiment, and run measures noise on every experiment" ;;
   help | -h | --help) usage ;;
   *) usage >&2; exit 2 ;;
 esac
