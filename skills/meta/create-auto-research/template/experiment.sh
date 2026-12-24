@@ -228,11 +228,12 @@ cmd_calibrate() {
   printf '%s\n' "$all" | awk -F= -v main="$MAIN_METRIC" -v n="$n" '
     {
       k = $1; v = $2 + 0; s[k] += v; x[k, ++c[k]] = v
-      if ((v "") ~ /inf|nan/) { print "error: " k " printed " $2 > "/dev/stderr"; exit 5 }
+      if ((v "") ~ /inf|nan/) { print "error: " k " printed " $2 > "/dev/stderr"; bad = 1; exit 5 }
       if (!(k in lo) || v < lo[k]) lo[k] = v
       if (!(k in hi) || v > hi[k]) hi[k] = v
     }
     END {
+      if (bad) exit 5  # exit in a main action still runs END
       for (k in c) if (c[k] != n) { print "error: " k " printed in " c[k] " of " n " runs" > "/dev/stderr"; exit 5 }
       runs = 1
       # Squared deviations from the mean, not the mean of squares minus the

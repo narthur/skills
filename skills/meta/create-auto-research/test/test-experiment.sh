@@ -82,11 +82,11 @@ git reset --quiet --hard HEAD~1
 
 # Large values that differ by little: a sum of squares loses the spread.
 experiment "tmp: large close scores" score_seq="$(printf '%s\n' 1000000001 1000000002 1000000003)"
-: >"$measure_log"; out=$(MEASURE_LOG=$measure_log ex calibrate 3 2>&1)
+: >"$measure_log"; set +e; out=$(MEASURE_LOG=$measure_log ex calibrate 3 2>&1); set -e
 grep -q 'suggested: RUNS=5 NOISE=0.8944' <<<"$out" && ok "calibrate keeps the spread of large close values" || bad "calibrate large: $out"
 printf '%s\n' 1 1e999 2 >score_seq && git commit --quiet -am "tmp: infinite score"
 : >"$measure_log"; set +e; out=$(MEASURE_LOG=$measure_log ex calibrate 3 2>&1); rc=$?; set -e
-[ $rc -eq 5 ] && ok "calibrate refuses a non-finite sample" || bad "calibrate inf: rc=$rc $out"
+[ $rc -eq 5 ] && [ "$(grep -c "^error:" <<<"$out")" = 1 ] && grep -q "error: score printed 1e999" <<<"$out" && ok "calibrate refuses a non-finite sample with one error" || bad "calibrate inf: rc=$rc $out"
 git reset --quiet --hard HEAD~2
 
 experiment "tmp: measuring commits" move=1
