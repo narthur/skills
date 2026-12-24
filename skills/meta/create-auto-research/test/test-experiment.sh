@@ -326,6 +326,12 @@ code start
   ok "start after a killed run reports it too" || bad "start after kill rc=$rc $out"
 git read-tree -u --reset HEAD
 [ "$(cat variant)" = swap ] || bad "restore after kill"
+# Without a marker a later kill would go unnoticed, so run refuses to swap.
+mkdir .git/auto-research-swap.tmp
+code run
+[ $rc -eq 2 ] && grep -q 'could not write' <<<"$out" && [ "$(cat variant)" = swap ] &&
+  ok "a marker that cannot be written stops run before the swap" || bad "marker write rc=$rc $out"
+rmdir .git/auto-research-swap.tmp
 # A marker naming another commit (HEAD moved on after the kill) clears once the
 # tracked files match HEAD: nothing of the reference is left.
 echo 0000000000000000000000000000000000000000 >.git/auto-research-swap

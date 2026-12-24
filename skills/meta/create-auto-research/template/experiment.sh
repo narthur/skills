@@ -469,7 +469,8 @@ measure_side() { # $1 = ref | exp, $2 = pair number; sets global sample
     collide=$(ignored_collisions)
     [ -z "$collide" ] || die "the reference tracks ${collide% }, which the experiment does not, and a local untracked or ignored file is there; checking the reference out would overwrite or delete it. Move it aside and run again; nothing recorded"
     # Written whole or not at all, so a kill mid-write cannot leave an empty marker.
-    printf '%s\n' "$head" >"$swap_mark.tmp" && mv -f "$swap_mark.tmp" "$swap_mark"
+    { printf '%s\n' "$head" >"$swap_mark.tmp" && mv -f "$swap_mark.tmp" "$swap_mark"; } ||
+      die "could not write $swap_mark, so a kill while the reference is checked out could not be detected; nothing recorded"
     swapped=1
     git read-tree -u --reset "$ref_commit"
     measure_once "pair $2/$MAX_PAIRS, reference" ref
