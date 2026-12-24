@@ -167,15 +167,19 @@ judge() {
       return ""
     }
     function num(s) { return sprintf("%.6g", s) }
-    # Decimal places of a value as printed; -1 when it has an exponent.
-    function places(s,   p) { if (s ~ /[eE]/) return -1; p = index(s, "."); return p ? length(s) - p : 0 }
+    # Decimal places of a value as printed: 1.25 has 2, 9.0000003e6 has 1, 5e3 has 0.
+    function places(s,   m, e, p, d) {
+      m = s; e = 0; p = match(s, /[eE]/)
+      if (p) { m = substr(s, 1, p - 1); e = substr(s, p + 1) + 0 }
+      p = index(m, "."); d = (p ? length(m) - p : 0) - e
+      return d > 0 ? d : 0
+    }
     # a - b, rounded to the decimal places of its operands, so the float error
     # of the subtraction cannot turn an exact tie with MIN_GAIN or a limit into
     # a win or a loss (1.3 - 1.0 is 0.30000000000000004; 9000000.3 - 8999999.7
-    # is 0.6000000014901161). Exponent forms fall back to 10 significant digits.
+    # is 0.6000000014901161).
     function sub_(a, b,   pa, pb) {
       pa = places(a); pb = places(b)
-      if (pa < 0 || pb < 0) return sprintf("%.10g", a - b) + 0
       return sprintf("%." (pa > pb ? pa : pb) "f", a - b) + 0
     }
     # Lower median of v[1..n], returned as stored (a real sample, never an average).
@@ -435,18 +439,22 @@ check_interrupted() { # refuse while an earlier run's reference may still be che
   [ -f "$swap_mark" ] || return 0
   local was
   was=$(cat "$swap_mark")
-  if [ "$(git rev-parse HEAD)" = "$was" ] && [ -z "$(git status --porcelain --untracked-files=no)" ]; then
-    rm -f "$swap_mark"  # the experiment is back in place
+  # Tracked files matching HEAD means none of the reference's are left, whether
+  # the experiment was restored or HEAD has since moved.
+  if [ -z "$(git status --porcelain --untracked-files=no)" ]; then
+    rm -f "$swap_mark"
     return 0
   fi
   die "an earlier run was stopped while the reference's files were checked out over experiment $was, so the files and index may be the reference's; do not commit them. If HEAD is still that experiment, restore it with: git read-tree -u --reset $was (this discards uncommitted changes to tracked files). If HEAD has moved on, check the files, then delete $swap_mark"
 }
 
-ignored_collisions() { # paths the reference tracks, the experiment does not, and that exist on disk
+ignored_collisions() { # paths the reference tracks, the experiment does not, and that exist on disk untracked
   local p
   git diff -z --name-only --no-renames --diff-filter=A "$head" "$ref_commit" |
     while IFS= read -r -d '' p; do
-      if [ -e "$p" ] || [ -L "$p" ]; then printf '%s ' "$p"; fi
+      # A directory of the experiment's tracked files (a file that became a
+      # directory) is swapped by the checkout like any tracked path.
+      if { [ -e "$p" ] || [ -L "$p" ]; } && [ -z "$(git ls-files -- "$p")" ]; then printf '%s ' "$p"; fi
     done
 }
 
@@ -455,7 +463,8 @@ measure_side() { # $1 = ref | exp, $2 = pair number; sets global sample
   if [ "$side" = ref ]; then
     collide=$(ignored_collisions)
     [ -z "$collide" ] || die "the reference tracks ${collide% }, which the experiment does not, and a local (ignored) file is there; checking the reference out would overwrite it. Move it aside and run again; nothing recorded"
-    printf '%s\n' "$head" >"$swap_mark"
+    # Written whole or not at all, so a kill mid-write cannot leave an empty marker.
+    printf '%s\n' "$head" >"$swap_mark.tmp" && mv -f "$swap_mark.tmp" "$swap_mark"
     swapped=1
     git read-tree -u --reset "$ref_commit"
     measure_once "pair $2/$MAX_PAIRS, reference" ref

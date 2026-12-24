@@ -321,11 +321,17 @@ SIG=KILL TERM_ON=$refv code run
 code run
 [ $rc -eq 2 ] && grep -q 'stopped while the reference.s files were checked out' <<<"$out" && grep -q "git read-tree -u --reset $(git rev-parse HEAD)" <<<"$out" &&
   ok "a run killed while measuring the reference is reported, with the restore command" || bad "after kill rc=$rc $out"
+code start
+[ $rc -eq 2 ] && grep -q 'stopped while the reference.s files were checked out' <<<"$out" &&
+  ok "start after a killed run reports it too" || bad "start after kill rc=$rc $out"
 git read-tree -u --reset HEAD
 [ "$(cat variant)" = swap ] || bad "restore after kill"
+# A marker naming another commit (HEAD moved on after the kill) clears once the
+# tracked files match HEAD: nothing of the reference is left.
+echo 0000000000000000000000000000000000000000 >.git/auto-research-swap
 [ "$(git rev-parse 'HEAD^{tree}')" = "$exp_tree" ] || bad "experiment tree changed"
 code revert "swap tests"
-[ $rc -eq 1 ] || bad "swap revert rc=$rc $out"
+[ $rc -eq 1 ] && [ ! -e .git/auto-research-swap ] && ok "a marker from a moved HEAD clears on a clean tree" || bad "swap revert rc=$rc $out"
 
 sed -i.bak 's/^MAIN_DIRECTION=lower$/MAIN_DIRECTION=Lower/' "$d/auto-research.conf"
 code history
@@ -342,6 +348,10 @@ mv "$d/auto-research.conf.bak" "$d/auto-research.conf"
 sed -i.bak 's/^GUARDS=.*/GUARDS="call.s:lower:0"/' "$d/auto-research.conf"
 code history
 [ $rc -eq 2 ] && grep -q "guard 'call.s:lower:0': the name must match" <<<"$out" && ok "a guard name that is not a metric name is refused" || bad "guard name rc=$rc $out"
+mv "$d/auto-research.conf.bak" "$d/auto-research.conf"
+sed -i.bak 's/^MAIN_METRIC=.*/MAIN_METRIC=sc.re/' "$d/auto-research.conf"
+code history
+[ $rc -eq 2 ] && grep -q "MAIN_METRIC 'sc.re': the name must match" <<<"$out" && ok "a MAIN_METRIC that is not a metric name is refused" || bad "main name rc=$rc $out"
 mv "$d/auto-research.conf.bak" "$d/auto-research.conf"
 
 git switch --quiet main
@@ -687,6 +697,12 @@ experiment "perf: gain of exactly MIN_GAIN, large values" variant=big score=9000
 measured
 [ $rc -eq 1 ] && [ "$(verdict)" = "reverted (score gain 0.6 not past MIN_GAIN 0.6)" ] &&
   ok "a large decimal gain of exactly MIN_GAIN is reverted" || bad "large decimal tie: rc=$rc $(verdict) $out"
+# The experiment printed in exponent form carries two decimals (9000000.29),
+# so the gain is 0.59; read as zero decimals it would round to 0.6 or 1.
+experiment "perf: gain just under MIN_GAIN, exponent form" variant=bige score=9.00000029e6
+measured
+[ $rc -eq 1 ] && [ "$(verdict)" = "reverted (score gain 0.59 not past MIN_GAIN 0.6)" ] &&
+  ok "an exponent-form value keeps its decimals" || bad "exponent decimals: rc=$rc $(verdict) $out"
 
 # The experiment stops tracking .env and ignores it, and a local .env exists:
 # checking the reference out would overwrite it, and restoring the experiment
@@ -701,6 +717,14 @@ code run
 rm -f .env
 code revert "ignored collision"
 [ $rc -eq 1 ] || bad "ignored collision revert rc=$rc $out"
+# A tracked file the experiment turns into a directory of tracked files is not
+# a local file in the way: the checkout swaps it.
+git rm --quiet .env
+mkdir .env && echo x >.env/x
+experiment "perf: .env becomes a directory" variant=dir
+measured
+[ $rc -eq 1 ] && ! grep -q 'reference tracks' <<<"$out" && [ "$(verdict)" = "reverted (score gain 0 not past MIN_GAIN 0.6)" ] &&
+  ok "a file that became a tracked directory is not refused" || bad "file to dir rc=$rc $out"
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
