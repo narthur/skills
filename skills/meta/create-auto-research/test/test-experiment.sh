@@ -370,24 +370,53 @@ code history
   [ "$(printf '%s\n' "$out" | awk -F'\t' '$3 == "perf: old" { print NF ":" $6 }')" = "6:" ] &&
   ok "records without a Runs trailer still list and report" || bad "old records r1=$r1 rc=$rc $o1 $out"
 
-# A long run: the trailer helpers must read git log to the end, or git log can
-# die of SIGPIPE (exit 141) under pipefail, before measuring (ref_metrics) or
-# after the verdict is recorded (streak_hint). On macOS, before the fix, this
-# test passed with 20 records, failed 5 of 5 with 100, and failed most of the
-# time with 30-50. fast-import makes the 100 records instantly.
+# A failure streak counts only failures newer than the newest kept record:
+# reverted, reverted, kept, reverted is a streak of 1, so no hint, though
+# three failures sit on the branch. A fresh run, so no older failure counts.
 git switch --quiet main
 code start
+[ $rc -eq 0 ] || bad "streak start rc=$rc $out"
+streak_started=$(date +%s)
+experiment "perf: streak 1" score=9.5
+code revert "streak 1"
+experiment "perf: streak 2" score=9.5
+code revert "streak 2"
+experiment "perf: streak kept" score=8
+measured
+[ $rc -eq 0 ] || bad "streak kept rc=$rc $out"
+experiment "perf: streak 3" score=7.5
+code revert "streak 3"
+[ $rc -eq 1 ] && ! grep -q 'HINT' <<<"$out" && ok "failures older than the newest kept record don't count toward the hint" || bad "old failures hint rc=$rc $out"
+
+# A long run: the trailer helpers must read git log to the end, or git log can
+# die of SIGPIPE (exit 141) under pipefail, before measuring (ref_metrics) or
+# after the verdict is recorded (streak_hint). Both helpers stop caring at the
+# newest kept record, so the output after it must overflow a pipe buffer
+# (64 KiB on Linux, often 16-64 KiB on macOS): 100 reverted records with
+# about 1.5 KB reasons sit under one kept record, and the test checks that
+# each helper's git log prints well over 64 KiB. fast-import makes them
+# instantly.
+git switch --quiet main
+while [ "$(date +%s)" = "$streak_started" ]; do sleep 0.2; done # start names its branch to the second
+code start
 [ $rc -eq 0 ] || bad "long history start rc=$rc $out"
+start=$(git rev-parse HEAD)
 branch=$(git symbolic-ref HEAD)
 metrics=$(git log -1 --format=%B | grep '^Metric: ')
-for ((i = 1; i <= 100; i++)); do
-  printf 'commit %s\ncommitter test <test@example.com> 1700000000 +0000\ndata <<EOM\nperf: filler %d\n\nAuto-Research: demo\nVerdict: kept\n%s\nEOM\n' "$branch" "$i" "$metrics"
+pad=$(printf 'guard calls regressed by 1 on run 1, limit 0; %.0s' $(seq 32))
+for ((i = 1; i <= 101; i++)); do
+  if [ $i -le 100 ]; then v="reverted (filler $i: $pad)"; else v=kept; fi
+  printf 'commit %s\ncommitter test <test@example.com> 1700000000 +0000\ndata <<EOM\nperf: filler %d\n\nAuto-Research: demo\nVerdict: %s\n%s\nEOM\n' "$branch" "$i" "$v" "$metrics"
   [ $i -gt 1 ] || printf 'from %s^0\n' "$branch"
   echo
 done | git fast-import --quiet
+ref_bytes=$(git log --format="%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%(trailers:key=Metric,valueonly,separator=%x3B)" --grep='^Auto-Research: demo$' "$start^..HEAD" | wc -c | tr -d ' ')
+streak_bytes=$(git log --format="%(trailers:key=Verdict,valueonly,separator=%x3B)" --grep='^Auto-Research: demo$' "$start^..HEAD" | wc -c | tr -d ' ')
+[ "$ref_bytes" -gt 131072 ] && [ "$streak_bytes" -gt 131072 ] &&
+  ok "long history prints over 128 KiB to each helper ($ref_bytes and $streak_bytes bytes)" || bad "long history too short: ref_metrics $ref_bytes bytes, streak_hint $streak_bytes bytes"
 experiment "perf: after a long run" score=1
 measured
-[ $rc -eq 0 ] && [ "$(tr_ Verdict)" = kept ] && ok "a run with 100 records reads its history without SIGPIPE" || bad "long history rc=$rc $out"
+[ $rc -eq 0 ] && [ "$(tr_ Verdict)" = kept ] && ok "a run with 101 records reads its history without SIGPIPE" || bad "long history rc=$rc $out"
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
