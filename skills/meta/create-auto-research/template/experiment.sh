@@ -50,7 +50,8 @@ Usage: experiment.sh <command>
 
 Exit codes: 0 kept / ok, 1 reverted, 2 usage or state error,
 3 protected files changed since start, 4 CHECK_CMD failed,
-5 measure.sh failed, or a metric is missing, printed twice or not finite.
+5 measure.sh failed, or a metric is missing, printed twice, not finite,
+  or printed on only some measurements of the same code.
 
 On exit 4 there are two ways forward. If the failing test was tied to the old
 implementation and behaviour is unchanged, fix the test, amend the experiment
@@ -105,9 +106,13 @@ required_metrics() { # main metric and every guard, one per line
   for spec in $GUARDS; do echo "${spec%%:*}"; done
 }
 
-metric_names=""
-measure_once() { # $1 = label for messages; runs measure.sh once and sets global sample to its metric set
-  local label=$1 out rc=0 m names
+# The metric names, and the label that first printed them, of each side
+# measured (base in start; ref and exp in run). Sides are compared only with
+# themselves: an experiment may add or drop an unjudged metric.
+# shellcheck disable=SC2034 # read through ${!seen} and ${!first}
+names_base="" names_ref="" names_exp="" first_base="" first_ref="" first_exp=""
+measure_once() { # $1 = label for messages, $2 = side; runs measure.sh once and sets global sample to its metric set
+  local label=$1 side=$2 out rc=0 m names seen first
   out=$(bash "$here/measure.sh") || rc=$?
   [ "$rc" -eq 0 ] || die "measure.sh exited $rc on $label" 5
   sample=$(printf '%s\n' "$out" | awk -v l="$label" -v re="${num_re#^}" '
@@ -124,11 +129,12 @@ measure_once() { # $1 = label for messages; runs measure.sh once and sets global
     printf '%s\n' "$sample" | tr ';' '\n' | grep -q "^$m=" ||
       die "measure.sh never printed $m on $label (got: $sample)" 5
   done
-  # Every measurement in one command must print the same metrics.
+  # Every measurement of the same code must print the same metrics.
   names=$(printf '%s\n' "$sample" | tr ';' '\n' | cut -d= -f1 | sort | tr '\n' ' ')
-  if [ -z "$metric_names" ]; then metric_names=$names
-  elif [ "$names" != "$metric_names" ]; then
-    die "measure.sh printed ${names% } on $label but ${metric_names% } before; print the same metrics every time" 5
+  seen=names_$side first=first_$side
+  if [ -z "${!seen}" ]; then printf -v "$seen" '%s' "$names"; printf -v "$first" '%s' "$label"
+  elif [ "$names" != "${!seen}" ]; then
+    die "measure.sh printed ${names% } on $label but ${!seen% } on ${!first}; measure.sh must print the same metrics every time" 5
   fi
   echo "measured $label" >&2
 }
@@ -311,7 +317,7 @@ cmd_start() {
   check_s=$(awk -v a="$t0" -v b="$t1" 'BEGIN { print b - a }')
   for ((i = 1; i <= BASELINE_SAMPLES; i++)); do
     t0=$(now)
-    measure_once "baseline sample $i/$BASELINE_SAMPLES"
+    measure_once "baseline sample $i/$BASELINE_SAMPLES" base
     t1=$(now)
     samples+="$sample"$'\n'
     times+="$(awk -v a="$t0" -v b="$t1" 'BEGIN { print b - a }') "
@@ -405,12 +411,12 @@ measure_side() { # $1 = ref | exp, $2 = pair number; sets global sample
   if [ "$side" = ref ]; then
     swapped=1
     git read-tree -u --reset "$ref_commit"
-    measure_once "pair $2/$MAX_PAIRS, reference"
+    measure_once "pair $2/$MAX_PAIRS, reference" ref
     changed=$(git diff --name-only)
     restore_experiment || exit 2
     [ -z "$changed" ] || die "measure.sh changed tracked files while measuring the reference; nothing recorded: $(printf '%s\n' "$changed" | tr '\n' ' ')"
   else
-    measure_once "pair $2/$MAX_PAIRS, experiment"
+    measure_once "pair $2/$MAX_PAIRS, experiment" exp
   fi
   unchanged_since "$head"
 }

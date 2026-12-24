@@ -228,10 +228,16 @@ code revert "malformed"
 experiment "perf: flaky extra metric" score=2.9
 : >"$measure_log"
 EXTRA_ON=3 MEASURE_LOG=$measure_log code run
-[ $rc -eq 5 ] && grep -q 'measure.sh printed calls extra score on .* but calls score before' <<<"$out" &&
+[ $rc -eq 5 ] && grep -q 'measure.sh printed calls extra score on pair 2/8, experiment but calls score on pair 1/8, experiment' <<<"$out" &&
   ok "a metric printed on only some measurements is exit 5" || bad "flaky metric rc=$rc $out"
 code revert "flaky"
 [ $rc -eq 1 ] || bad "flaky revert rc=$rc $out"
+# The experiment's code may add an unjudged metric: each side is compared only
+# with itself, so it is judged (score 2.9 is inside MIN_GAIN 1 of 3).
+experiment "perf: adds an unjudged metric" score=2.9 mem=50
+code run
+[ $rc -eq 1 ] && ! grep -q 'measure.sh printed' <<<"$out" &&
+  ok "an experiment that adds an unjudged metric is judged" || bad "added metric rc=$rc $out"
 
 experiment "perf: inside MIN_GAIN" score=2.9  # kept score is 3, MIN_GAIN=1
 code run
@@ -284,12 +290,15 @@ FAIL_ON=$refv code run
 TERM_ON=$refv code run
 [ $rc -eq 143 ] && [ -z "$(git status --porcelain)" ] && [ "$(cat variant)" = swap ] && [ -f newfile ] && [ -z "$(tr_ Verdict)" ] &&
   ok "SIGTERM while measuring the reference restores the experiment" || bad "term on ref rc=$rc $(git status --porcelain) $out"
-SIG=INT TERM_ON=$refv code run
-[ $rc -eq 130 ] && [ -z "$(git status --porcelain)" ] && [ "$(cat variant)" = swap ] && [ -f newfile ] &&
-  ok "SIGINT while measuring the reference restores the experiment" || bad "int on ref rc=$rc $(git status --porcelain) $out"
-SIG=HUP TERM_ON=$refv code run
-[ $rc -eq 129 ] && [ -z "$(git status --porcelain)" ] && [ "$(cat variant)" = swap ] && [ -f newfile ] &&
-  ok "SIGHUP while measuring the reference restores the experiment" || bad "hup on ref rc=$rc $(git status --porcelain) $out"
+# A signal ignored when the suite started (run with & or nohup) cannot be
+# trapped, so those cases are skipped rather than failed.
+trappable() { "$bash_bin" -c "trap 'exit 7' $1; kill -$1 \$\$; sleep 1"; [ $? -eq 7 ]; }
+for sig in INT:130 HUP:129; do
+  if ! trappable "${sig%:*}"; then echo "skip SIG${sig%:*} restore: the signal was ignored when this suite started"; continue; fi
+  SIG=${sig%:*} TERM_ON=$refv code run
+  [ $rc -eq "${sig#*:}" ] && [ -z "$(git status --porcelain)" ] && [ "$(cat variant)" = swap ] && [ -f newfile ] &&
+    ok "SIG${sig%:*} while measuring the reference restores the experiment" || bad "${sig%:*} on ref rc=$rc $(git status --porcelain) $out"
+done
 LOCK_ON=$refv code run
 [ $rc -eq 2 ] && [ "$(grep -c 'could not restore' <<<"$out")" = 1 ] &&
   ok "a failed restore exits 2 and says so once" || bad "lock on ref rc=$rc $out"
@@ -585,7 +594,12 @@ MEASURE_LOG=$measure_log fresh_start
 put score.mg 3.50 3.42 3.61 3.55 3.48 3.53 3.46 3.59
 experiment "perf: gain below MIN_GAIN" variant=mg
 # Under a comma-decimal locale awk would read 3.70 as 3 and see no gain at all.
-LC_ALL=sv_SE.UTF-8 measured
+if [ "$(LC_ALL=sv_SE.UTF-8 awk 'BEGIN { print "3.758" + 0 }')" != 3.758 ]; then
+  LC_ALL=sv_SE.UTF-8 measured
+else
+  echo "skip locale: sv_SE.UTF-8 is not installed, so this runs in the C locale"
+  measured
+fi
 [ $rc -eq 1 ] && [ "$(measures)" = 10 ] && [ "$(verdict)" = "reverted (score gain not significant over 5 pairs (median gain 0.2, MIN_GAIN 0.3))" ] &&
   ok "noisy gains below MIN_GAIN are reverted" || bad "noisy MIN_GAIN: rc=$rc $(measures) $(verdict) $out"
 
