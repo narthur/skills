@@ -254,9 +254,22 @@ measured
   [ "$(verdict)" = "reverted (stopped early after run 2/3: guard calls regressed by 1 on run 2, limit 0)" ] &&
   ok "limit-0 regression on a middle run stops there" || bad "middle run: $(runs_measured) runs, $(verdict), $out"
 
+# Run 1 improves calls and run 2 regresses it, so their mean equals the
+# reference: the printed guard line must show run 2, not the mean.
+experiment "perf: calls better, then worse" score=8 calls_seq=$'4\n6\n5'
+measured
+[ $rc -eq 1 ] && [ "$(runs_measured)" = 2 ] && grep -q '^guard calls: 5 -> 6 on run 2 (regressed by 1, limit 0)$' <<<"$out" &&
+  ! grep -q '^guard calls: 5 -> 5' <<<"$out" && grep -q '^guard mem: 5 -> 5 (gain 0 over 2 of 3 runs; not judged)$' <<<"$out" &&
+  ok "after an early stop the guard lines match the reason" || bad "early-stop guard lines: $out"
+[ "$(tr_ Runs HEAD~1)" = 2/3 ] &&
+  [ "$(ex history | awk -F'\t' '$3 == "perf: calls better, then worse" { print $6 }')" = 2/3 ] &&
+  grep -q 'perf: calls better, then worse  \[reverted.*\]  (mean of 2/3 runs)$' <<<"$(ex report)" &&
+  ok "an early stop records Runs: 2/3, shown by history and report" || bad "partial runs: Runs=$(tr_ Runs HEAD~1) $(ex history) $(ex report)"
+
 experiment "perf: calls worse only on the last run" score=8 calls_seq=$'4\n4\n6'
 measured
 [ $rc -eq 1 ] && [ "$(runs_measured)" = 3 ] && [ "$(verdict)" = "reverted (guard calls regressed by 1 on run 3, limit 0)" ] &&
+  grep -q '^guard calls: 5 -> 6 on run 3 (regressed by 1, limit 0)$' <<<"$out" && [ "$(tr_ Runs HEAD~1)" = 3/3 ] &&
   ok "limit-0 regression on the last run reverts though the mean improved" || bad "last run: $(runs_measured) runs, $(verdict), $out"
 
 experiment "perf: fewer tests pass" score=8 tests=9
@@ -277,6 +290,20 @@ measured
 experiment "perf: score only" score=4
 measured
 [ $rc -eq 0 ] && [ "$(runs_measured)" = 3 ] && ok "a guard value past 15 digits matches its rounded reference" || bad "rounding: rc=$rc $(runs_measured) runs, $out"
+
+[ "$(tr_ Runs "$(git log -1 --format=%H --grep='^Verdict: baseline$')")" = 3/3 ] && ! grep -q 'mean of 3/3' <<<"$(ex report)" &&
+  ok "full records say Runs: 3/3 and report does not flag them" || bad "full runs: $(ex report)"
+
+# Records written before the Runs trailer existed still list and report.
+git switch --quiet -c old-records main
+git commit --quiet --allow-empty -m "auto-research(demo): baseline" --trailer "Auto-Research: demo" --trailer "Verdict: baseline" --trailer "Metric: score=10" --trailer "Metric: calls=5"
+git commit --quiet --allow-empty -m "perf: old" --trailer "Auto-Research: demo" --trailer "Verdict: kept" --trailer "Metric: score=7" --trailer "Metric: calls=5"
+code report
+r1=$rc o1=$out
+code history
+[ $r1 -eq 0 ] && grep -q 'score: 10 -> 7' <<<"$o1" && ! grep -q 'mean of' <<<"$o1" && [ $rc -eq 0 ] &&
+  [ "$(printf '%s\n' "$out" | awk -F'\t' '$3 == "perf: old" { print NF ":" $6 }')" = "6:" ] &&
+  ok "records without a Runs trailer still list and report" || bad "old records r1=$r1 rc=$rc $o1 $out"
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

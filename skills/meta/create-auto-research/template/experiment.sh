@@ -23,7 +23,9 @@ Usage: experiment.sh <command>
                  protected files are untouched since start, run CHECK_CMD,
                  measure RUNS times, record the verdict as trailers on HEAD, and
                  revert HEAD if it lost. Stops measuring, and reverts, after
-                 the first run in which a guard with limit 0 got worse.
+                 the first run in which a guard with limit 0 got worse;
+                 the Runs trailer then shows how few runs the Metric
+                 trailers average.
                  Refuses (exit 2) when an earlier verdict was reverted but its
                  revert is missing, or when the checks or measuring move HEAD
                  or leave files changed.
@@ -33,7 +35,8 @@ Usage: experiment.sh <command>
   history        Every recorded commit for this skill on HEAD's history
                  (baselines and experiments), oldest first, tab-separated:
                  short hash, verdict, subject, metrics (;-joined),
-                 checks-adjusted.
+                 checks-adjusted, runs (measured/RUNS; fewer after an
+                 early stop, empty on records older than the Runs trailer).
   report         The current run against its baseline. Experiments with a
                  Checks-adjusted trailer are listed first, for human review.
 
@@ -253,7 +256,7 @@ cmd_start() {
   local trailers=() line
   while IFS= read -r line; do trailers+=("$line"); done < <(metric_trailers "$base")
   git commit --allow-empty --no-verify --quiet -m "auto-research($NAME): baseline"
-  record "$key" "Verdict: baseline" "${trailers[@]}"
+  record "$key" "Verdict: baseline" "${trailers[@]}" "Runs: $RUNS/$RUNS"
   echo "branch: $branch"
   echo "baseline: $base"
 }
@@ -284,13 +287,14 @@ cmd_run() {
   [ -n "$ref" ] || die "no baseline metrics found for this run"
   # A limit-0 guard has no noise (a limit below noise@RUNS is a misconfiguration),
   # so one run where it got worse decides the verdict: stop measuring there.
-  local all="" one i m=0 early=""
+  local all="" one last="" i m=0 early=""
   for ((i = 1; i <= RUNS; i++)); do
     one=$(measure_once "$i" "$RUNS") || exit $?
     all+="$one"$'\n'
     m=$i
     # Rounded like the stored reference, so digits past the 15th are not a loss
-    early=$(zero_limit_regressed "$ref" "$(printf '%s\n' "$one" | average 1 2>/dev/null)")
+    last=$(printf '%s\n' "$one" | average 1 2>/dev/null) || last=""
+    early=$(zero_limit_regressed "$ref" "$last")
     [ -z "$early" ] || break
   done
   new=$(printf '%s' "$all" | average "$m") || exit $?
@@ -321,8 +325,17 @@ cmd_run() {
     r=$(val "$ref" "$gname") || die "baseline lacks guard $gname" 5
     n=$(val "$new" "$gname") || die "measure.sh did not print guard $gname" 5
     g=$(gain "$gdir" "$r" "$n")
+    if [ -n "$early" ]; then
+      # The means over the runs taken can hide the regression that stopped
+      # measuring, so the guard that decided shows the run that decided.
+      if [ "$gname" = "${early% *}" ]; then
+        echo "guard $gname: $r -> $(val "$last" "$gname") on run $m (regressed by ${early#* }, limit 0)"
+      else
+        echo "guard $gname: $r -> $n (gain $g over $m of $RUNS runs; not judged)"
+      fi
+      continue
+    fi
     echo "guard $gname: $r -> $n (gain $g, may lose up to $glimit)"
-    [ -z "$early" ] || continue
     loss=$(gain lower 0 "$g")
     if gt "$loss" "$glimit"; then
       verdict="reverted"
@@ -333,6 +346,8 @@ cmd_run() {
   unchanged_since "$head"
   local trailers=() line
   while IFS= read -r line; do trailers+=("$line"); done < <(metric_trailers "$new")
+  # Metric trailers are means over this many measurements, fewer than RUNS after an early stop.
+  trailers+=("Runs: $m/$RUNS")
   if [ "$verdict" = kept ]; then
     record "$key" "Verdict: kept" "${trailers[@]}"
     echo "VERDICT: kept"
@@ -359,7 +374,7 @@ cmd_revert() {
 }
 
 history_tsv() { # $@ = extra git log args
-  git log --format="%h%x09%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%s%x09%(trailers:key=Metric,valueonly,separator=%x3B)%x09%(trailers:key=Checks-adjusted,valueonly,separator=%x3B)" \
+  git log --format="%h%x09%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%s%x09%(trailers:key=Metric,valueonly,separator=%x3B)%x09%(trailers:key=Checks-adjusted,valueonly,separator=%x3B)%x09%(trailers:key=Runs,valueonly,separator=%x3B)" \
     --grep="^$key\$" "$@"
 }
 
@@ -383,7 +398,9 @@ cmd_report() {
       v = get($4, main)
       if ($2 == "baseline") base = v
       d = (v == "" || base == "") ? "" : sprintf("%+.4g", (dir == "higher") ? v - base : base - v)
-      printf "%-9s %-10s %-12s %s  [%s]\n", $1, (v == "" ? "-" : v), d, $3, $2
+      split($6, rn, "/")
+      partial = ($6 != "" && rn[1] != rn[2]) ? sprintf("  (mean of %s runs)", $6) : ""
+      printf "%-9s %-10s %-12s %s  [%s]%s\n", $1, (v == "" ? "-" : v), d, $3, $2, partial
       if ($2 ~ /^kept/) last = v
     }
     END { if (base != "" && last != "") printf "\n%s: %s -> %s (gain %+.4g)\n", main, base, last, (dir == "higher") ? last - base : base - last }'
