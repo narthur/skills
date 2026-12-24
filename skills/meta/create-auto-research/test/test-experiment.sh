@@ -31,10 +31,12 @@ echo "score=$(cat score)"
 [ ! -f gen ] || echo x >generated
 [ ! -f move ] || git commit --quiet --allow-empty -m moved
 [ -z "${MEASURE_LOG:-}" ] || echo run >>"$MEASURE_LOG"
-# calls_seq holds one calls value per run, picked by the run number MEASURE_LOG counts
-if [ -f calls_seq ]; then echo "calls=$(sed -n "$(wc -l <"$MEASURE_LOG" | tr -d ' ')p" calls_seq)"
+# a *_seq file holds one value per run, picked by the run number MEASURE_LOG counts
+nth() { sed -n "$(wc -l <"$MEASURE_LOG" | tr -d ' ')p" "$1"; }
+if [ -f calls_seq ]; then echo "calls=$(nth calls_seq)"
 elif [ ! -f nocalls ]; then echo "calls=$(cat calls)"; fi
-[ ! -f tests ] || echo "tests=$(cat tests)"
+if [ -f tests_seq ]; then echo "tests=$(nth tests_seq)"
+elif [ -f tests ]; then echo "tests=$(cat tests)"; fi
 [ ! -f mem ] || echo "mem=$(cat mem)"
 EOF
 cat >"$d/auto-research.conf" <<'EOF'
@@ -256,15 +258,22 @@ measured
 
 # Run 1 improves calls and run 2 regresses it, so their mean equals the
 # reference: the printed guard line must show run 2, not the mean.
-experiment "perf: calls better, then worse" score=8 calls_seq=$'4\n6\n5'
+experiment "perf: calls better, then worse" score=8 calls_seq=$'4\n6\n5' mem=6
 measured
 [ $rc -eq 1 ] && [ "$(runs_measured)" = 2 ] && grep -q '^guard calls: 5 -> 6 on run 2 (regressed by 1, limit 0)$' <<<"$out" &&
-  ! grep -q '^guard calls: 5 -> 5' <<<"$out" && grep -q '^guard mem: 5 -> 5 (gain 0 over 2 of 3 runs; not judged)$' <<<"$out" &&
+  ! grep -q '^guard calls: 5 -> 5' <<<"$out" && grep -q '^guard mem: 5 -> 6 (gain -1 over 2 of 3 runs; not judged)$' <<<"$out" &&
   ok "after an early stop the guard lines match the reason" || bad "early-stop guard lines: $out"
 [ "$(tr_ Runs HEAD~1)" = 2/3 ] &&
   [ "$(ex history | awk -F'\t' '$3 == "perf: calls better, then worse" { print $6 }')" = 2/3 ] &&
   grep -q 'perf: calls better, then worse  \[reverted.*\]  (mean of 2/3 runs)$' <<<"$(ex report)" &&
   ok "an early stop records Runs: 2/3, shown by history and report" || bad "partial runs: Runs=$(tr_ Runs HEAD~1) $(ex history) $(ex report)"
+
+# Two limit-0 guards regress on the stopping run; the mean hides the second one.
+experiment "perf: calls and tests worse on run 2" score=8 calls_seq=$'4\n6\n5' tests_seq=$'11\n9\n10'
+measured
+[ $rc -eq 1 ] && [ "$(runs_measured)" = 2 ] && grep -q '^guard tests: 10 -> 9 on run 2 (regressed by 1, limit 0)$' <<<"$out" &&
+  ! grep -q '^guard tests: 10 -> 10' <<<"$out" &&
+  ok "every limit-0 guard that regressed on the stopping run shows that run" || bad "second regressed guard: $out"
 
 experiment "perf: calls worse only on the last run" score=8 calls_seq=$'4\n4\n6'
 measured

@@ -326,12 +326,14 @@ cmd_run() {
     n=$(val "$new" "$gname") || die "measure.sh did not print guard $gname" 5
     g=$(gain "$gdir" "$r" "$n")
     if [ -n "$early" ]; then
-      # The means over the runs taken can hide the regression that stopped
-      # measuring, so the guard that decided shows the run that decided.
-      if [ "$gname" = "${early% *}" ]; then
-        echo "guard $gname: $r -> $(val "$last" "$gname") on run $m (regressed by ${early#* }, limit 0)"
+      # The means over the runs taken can hide a regression in the run that
+      # stopped measuring, so each limit-0 guard that regressed shows that run.
+      loss=""
+      ! gt "$glimit" 0 && n=$(val "$last" "$gname") && loss=$(gain lower 0 "$(gain "$gdir" "$r" "$n")")
+      if [ -n "$loss" ] && gt "$loss" 0; then
+        echo "guard $gname: $r -> $n on run $m (regressed by $loss, limit 0)"
       else
-        echo "guard $gname: $r -> $n (gain $g over $m of $RUNS runs; not judged)"
+        echo "guard $gname: $r -> $(val "$new" "$gname") (gain $g over $m of $RUNS runs; not judged)"
       fi
       continue
     fi
