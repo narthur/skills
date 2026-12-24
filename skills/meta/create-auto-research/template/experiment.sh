@@ -257,9 +257,11 @@ cmd_start() {
   git ls-files --error-unmatch "$skill_rel/auto-research.conf" >/dev/null 2>&1 &&
     [ -z "$(git status --porcelain -- "$skill_rel")" ] ||
     die "commit this skill first: the protected-file check compares against git"
+  local head base
+  head=$(git rev-parse HEAD)
   run_checks || die "CHECK_CMD fails on unchanged code; fix that before starting" 4
-  local base
   base=$(measure_avg "$RUNS") || exit $?
+  [ "$(git rev-parse HEAD)" = "$head" ] || die "HEAD moved while measuring the baseline; nothing recorded"
   need_metrics "$(printf '%s\n' "$base" | tr ';' '\n' | cut -d= -f1)"
   [ -z "$(git status --porcelain)" ] || die "CHECK_CMD or measure.sh left untracked files; gitignore them, or run will refuse every experiment: $(git status --porcelain | tr '\n' ' ')"
   local branch

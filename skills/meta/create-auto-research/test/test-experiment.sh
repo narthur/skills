@@ -89,6 +89,13 @@ printf '%s\n' 1 1e999 2 >score_seq && git commit --quiet -am "tmp: infinite scor
 [ $rc -eq 5 ] && ok "calibrate refuses a non-finite sample" || bad "calibrate inf: rc=$rc $out"
 git reset --quiet --hard HEAD~2
 
+experiment "tmp: measuring commits" move=1
+before=$(git rev-parse HEAD)
+code start
+[ $rc -eq 2 ] && grep -q 'HEAD moved' <<<"$out" && [ "$(git branch --show-current)" = main ] &&
+  ok "start refuses a baseline measured while HEAD moved" || bad "start move: rc=$rc $out"
+git reset --quiet --hard "$before~1"
+
 ex start >/dev/null
 [ "$(git log -1 --format='%(trailers:key=Verdict,valueonly)')" = baseline ] && ok "start records baseline" || bad "start"
 
