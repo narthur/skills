@@ -389,6 +389,7 @@ restore_experiment() {
   if git read-tree -u --reset "$head"; then
     swapped=0
   else
+    swapped=0  # report once; the EXIT trap must not retry
     echo "error: could not restore the experiment's files; run: git reset --hard $head" >&2
     return 1
   fi
@@ -431,7 +432,7 @@ cmd_run() {
   [ -n "$ref" ] || die "no baseline metrics found for this run"
   spread=$(trailer "$start" Spread)
 
-  trap restore_experiment EXIT
+  trap 'restore_experiment || exit 2' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP

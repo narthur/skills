@@ -37,6 +37,7 @@ n=$(grep -cx -- "$v" "$log" || true)  # this variant's measurement number
 k=$(wc -l <"$log" | tr -d ' ')        # measurement number overall
 [ "${FAIL_ON:-}" != "$v" ] || { echo "failing on purpose" >&2; exit 1; }
 [ "${TERM_ON:-}" != "$v" ] || kill -TERM "$PPID"
+[ "${LOCK_ON:-}" != "$v" ] || touch .git/index.lock
 [ "${TOUCH_ON:-}" != "$v" ] || echo touched >>calls
 # A metric comes from $SEQ_DIR/<metric>.<variant>, one value per measurement
 # of that variant, plus drift.<metric> times the overall measurement number
@@ -276,6 +277,11 @@ FAIL_ON=$refv code run
 TERM_ON=$refv code run
 [ $rc -eq 143 ] && [ -z "$(git status --porcelain)" ] && [ "$(cat variant)" = swap ] && [ -f newfile ] && [ -z "$(tr_ Verdict)" ] &&
   ok "SIGTERM while measuring the reference restores the experiment" || bad "term on ref rc=$rc $(git status --porcelain) $out"
+LOCK_ON=$refv code run
+[ $rc -eq 2 ] && [ "$(grep -c 'could not restore' <<<"$out")" = 1 ] &&
+  ok "a failed restore exits 2 and says so once" || bad "lock on ref rc=$rc $out"
+rm -f .git/index.lock
+git reset --quiet --hard HEAD
 TOUCH_ON=$refv code run
 [ $rc -eq 2 ] && grep -q 'changed tracked files while measuring the reference.*calls' <<<"$out" && [ "$(cat variant)" = swap ] &&
   [ "$(git diff HEAD --stat)" = "" ] && ok "a tracked file changed while measuring the reference is refused" || bad "touch on ref rc=$rc $(git status --porcelain) $out"
