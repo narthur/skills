@@ -262,6 +262,15 @@ code run
 code revert "overflow"
 [ $rc -eq 1 ] || bad "inf revert rc=$rc $out"
 
+# 16 significant digits, one past what a double holds exactly (1000000000000000.3
+# parses as 1e15+0.25), so a gain on it could be misjudged.
+experiment "perf: too precise" score=100000000000000.3
+code run
+[ $rc -eq 5 ] && grep -q 'score=100000000000000.3 on pair 1/8, experiment has more than 15 significant digits' <<<"$out" &&
+  ok "a value with more than 15 significant digits is exit 5" || bad "precision limit rc=$rc $out"
+code revert "too precise"
+[ $rc -eq 1 ] || bad "precision revert rc=$rc $out"
+
 experiment "perf: duplicate metric" score=0 dup=1
 code run
 [ $rc -eq 5 ] && grep -q 'printed twice' <<<"$out" && ok "metric printed twice is exit 5" || bad "dup rc=$rc $out"
@@ -697,6 +706,7 @@ echo 8999999.7 >score
 echo big0 >variant
 echo tracked >.env
 echo tracked >'g[x]'  # a file name git would read as a glob
+mkdir sub && echo tracked >sub/f
 git add -A && git commit --quiet -m "large decimal conf"
 fresh_start
 [ $rc -eq 0 ] || bad "large decimal start rc=$rc $out"
@@ -764,6 +774,16 @@ echo mine >gx
 measured
 [ $rc -eq 1 ] && ! grep -q 'reference tracks' <<<"$out" && [ "$(cat gx)" = mine ] &&
   ok "a directory's untracked files are matched literally" || bad "glob dir rc=$rc $out"
+rm -f gx
+# The reference tracks sub/f; the experiment drops it and an ignored local
+# file sub sits where the reference's directory goes.
+git rm --quiet -r sub
+experiment "perf: drop sub" variant=anc
+echo sub >>.git/info/exclude
+echo mine >sub
+code run
+[ $rc -eq 2 ] && grep -q 'reference tracks sub,' <<<"$out" && [ "$(cat sub 2>/dev/null)" = mine ] &&
+  ok "a local file where the reference has a directory is refused and kept" || bad "ancestor collision rc=$rc $(cat sub 2>/dev/null) $out"
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

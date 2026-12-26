@@ -55,7 +55,7 @@ Usage: experiment.sh <command>
 Exit codes: 0 kept / ok, 1 reverted, 2 usage or state error,
 3 protected files changed since start, 4 CHECK_CMD failed,
 5 measure.sh failed, or a metric is missing, printed twice, not finite,
-  or printed on only some measurements of the same code.
+  past 15 significant digits, or printed on only some measurements of the same code.
 
 On exit 4 there are two ways forward. If the failing test was tied to the old
 implementation and behaviour is unchanged, fix the test, amend the experiment
@@ -129,6 +129,10 @@ measure_once() { # $1 = label for messages, $2 = side; runs measure.sh once and 
       if (seen[k]++) { print "error: " k " printed twice on " l > "/dev/stderr"; bad = 1; exit }
       # gawk prints an overflow as +inf, BSD awk as inf
       if (((v + 0) "") ~ /inf|nan/) { print "error: " k "=" v " on " l " is not finite" > "/dev/stderr"; bad = 1; exit }
+      # A double holds about 15 significant digits; past that, gains are
+      # compared on rounded values.
+      d = v; sub(/^[-+]/, "", d); sub(/[eE].*/, "", d); sub(/\./, "", d); sub(/^0+/, "", d)
+      if (length(d) > 15) { print "error: " k "=" v " on " l " has more than 15 significant digits, more than awk compares exactly" > "/dev/stderr"; bad = 1; exit }
       out = out sep k "=" v; sep = ";"; next
     }
     NF { print "ignored measure.sh line (" l "): " $0 > "/dev/stderr" }
@@ -449,9 +453,18 @@ check_interrupted() { # refuse while an earlier run's reference may still be che
 }
 
 ignored_collisions() { # paths the reference tracks, the experiment does not, and that exist on disk untracked
-  local p
+  local p q
   git diff -z --name-only --no-renames --diff-filter=A "$head" "$ref_commit" |
     while IFS= read -r -d '' p; do
+      # A local file or symlink where the reference has a directory (sub
+      # holding sub/f) is replaced by that directory, unless the experiment
+      # tracks it, in which case the checkout swaps it.
+      q=$p
+      while [ "${q%/*}" != "$q" ]; do
+        q=${q%/*}
+        if { [ -L "$q" ] || { [ -e "$q" ] && [ ! -d "$q" ]; }; } &&
+          [ -z "$(git --literal-pathspecs ls-files -- "$q")" ]; then printf '%s ' "$q"; continue 2; fi
+      done
       { [ -e "$p" ] || [ -L "$p" ]; } || continue
       # A directory of the experiment's tracked files (a file that became a
       # directory) is swapped by the checkout like any tracked path, unless an
