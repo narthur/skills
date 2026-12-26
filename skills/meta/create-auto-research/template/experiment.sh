@@ -510,7 +510,9 @@ cmd_run() {
   # experiment's code on the reference side, and a file turned into a
   # submodule would lose the submodule's local files.
   local gitlinks
-  gitlinks=$(git diff --raw --no-renames "$ref_commit" "$head" |
+  # --ignore-submodules=none: diff.ignoreSubmodules or an ignore setting in
+  # .gitmodules would otherwise hide the change.
+  gitlinks=$(git diff --raw --no-renames --ignore-submodules=none "$ref_commit" "$head" |
     awk -F'\t' '{ split($1, m, " ") } m[1] == ":160000" || m[2] == "160000" { printf "%s ", $2 }')
   [ -z "$gitlinks" ] || die "the experiment changes submodule ${gitlinks% }, which the reference checkout cannot switch, so the reference would be measured wrong; nothing recorded. Take the submodule change out of the experiment, or give it up with: experiment.sh revert REASON"
   # PROTECT is a space-separated path list: splitting is intended.

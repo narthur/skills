@@ -799,10 +799,15 @@ git add mod && git commit --quiet --amend --no-edit
 git rm --quiet mod
 mkdir mod
 git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),mod"
+# A new submodule too, which diff.ignoreSubmodules=all would hide from a plain
+# git diff (the type change it would not).
+mkdir newsub
+git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),newsub"
 experiment "perf: mod becomes a submodule" variant=submod
 before=$(git rev-parse HEAD)
+git config diff.ignoreSubmodules all
 measured
-[ $rc -eq 2 ] && grep -q 'the experiment changes submodule mod,' <<<"$out" && [ "$(measures)" = 0 ] &&
+[ $rc -eq 2 ] && grep -q 'the experiment changes submodule mod newsub,' <<<"$out" && [ "$(measures)" = 0 ] &&
   [ "$(git rev-parse HEAD)" = "$before" ] && [ -z "$(git status --porcelain)" ] &&
   ok "an experiment that changes a submodule is refused before measuring" || bad "submodule rc=$rc $(measures) $out"
 
