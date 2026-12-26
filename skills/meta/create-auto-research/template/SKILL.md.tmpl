@@ -5,11 +5,11 @@ description: "Run auto-research experiments that {{GOAL, e.g. 'cut this repo's w
 
 # {{TITLE}}
 
-An agent tries one change at a time, measures it, and keeps it only if **{{MAIN_METRIC}}** ({{DIRECTION}} is better) improves past measurement noise without any guard getting worse. Every experiment is a commit, and its results are trailers on that commit, so the git history is the full record of what was tried.
+An agent tries one change at a time, measures it, and keeps it only if **{{MAIN_METRIC}}** ({{DIRECTION}} is better) improves significantly without any guard getting significantly worse than its limit. `run` measures in pairs of the code before the change and the change, alternating which goes first, so noise and drift are measured on every experiment, not configured. Every experiment is a commit, and its results are trailers on that commit, so the git history is the full record of what was tried.
 
 - **Main metric:** {{MAIN_METRIC}}: {{what it measures and how}}.
 - **Guards:** {{one line per guard: name, what it protects against, e.g. "fetch_calls: stands in for cold-cache build time; cold builds load a third party's servers"}}.
-- **Settings** (runs, noise, guard limits, check command) are in `auto-research.conf`.
+- **Settings** (minimum gain, guard limits, check command) are in `auto-research.conf`.
 
 Argument: number of experiments, default 10.
 
@@ -25,13 +25,13 @@ Argument: number of experiments, default 10.
 ## Loop
 
 1. `.claude/skills/{{NAME}}/scripts/experiment.sh start`: runs the checks, measures the baseline, and creates the run's branch.
-2. `.claude/skills/{{NAME}}/scripts/experiment.sh history`: everything tried before, in any run. Skip an idea that was reverted unless the code it touched has changed since. A revert whose reason says `on run <n>, limit 0` (a guard with limit 0 regressed on one run) never judged the main metric, so it does not rule out the idea: retry it without the change that broke the guard.
+2. `.claude/skills/{{NAME}}/scripts/experiment.sh history`: everything tried before, in any run. Skip an idea that was reverted unless the code it touched has changed since. A revert whose reason says `on pair <n>, limit 0` (a guard with limit 0 regressed in one pair) may not have judged the main metric, so it does not rule out the idea: retry it without the change that broke the guard.
 3. Profile: `{{PROFILE_CMD}}`. Choose the next experiment from where the cost actually is, not from a generic list.
-4. Repeat until N experiments have a verdict, whatever the verdicts are. Never stop early. For each: make one change, commit it as a single commit, then `.claude/skills/{{NAME}}/scripts/experiment.sh run`.
+4. Repeat until N experiments have a verdict, whatever the verdicts are. Never stop early. For each: make one change, commit it as a single commit, then `.claude/skills/{{NAME}}/scripts/experiment.sh run`. While it measures the code before the change, `run` checks out the previous commit's files in place, and it puts the experiment back afterwards, even on an error or interrupt. Don't edit files while it runs.
    - **0 kept, 1 reverted:** continue.
    - **4 checks failed:** if the failing test was tied to the old implementation (it mocked the replaced function, or asserted on internals) and behaviour is unchanged, fix the test, then `git commit --amend --no-edit --trailer "Checks-adjusted: <which test, why it was implementation-bound>"` and `run` again. Changing what a test asserts about behaviour is never an adjustment. The trailer is self-reported: nothing detects a test edit without it, so add it whenever an experiment commit touches a test. Otherwise run `.claude/skills/{{NAME}}/scripts/experiment.sh revert "broke checks: <test>"`.
-   - **2 state error:** read the message (an uncommitted file, two commits instead of one, rerunning a settled commit), fix it, and `run` again. If it says the revert never happened, run `git revert --no-edit` on the commit it names before committing the next experiment. If HEAD moved or files changed during evaluation, leave the tree alone while `run` works, and gitignore anything the checks or `measure.sh` generate.
+   - **2 state error:** read the message (an uncommitted file, two commits instead of one, rerunning a settled commit), fix it, and `run` again. If it says the revert never happened, follow the steps in the message. If HEAD moved or files changed during evaluation, leave the tree alone while `run` works, and gitignore anything the checks or `measure.sh` generate. If it says an earlier run was stopped while the reference was checked out, don't commit the changed files. When HEAD is still that experiment, restore it with the command the message gives before anything else; when HEAD has moved on, check the files and delete the marker as the message says. If it says a local file sits where the reference tracks one, move that file aside and `run` again. If it says the experiment changes a submodule, take that change out of the experiment commit (the runner can't measure a reference with another submodule commit), or give it up with `revert`.
    - **3 protected files changed:** undo that part of the change, amend, and `run` again.
-   - **5 measure failed:** find out why. If the experiment caused it, `revert` with the reason.
+   - **5 measure failed:** find out why. If the experiment caused it, `revert` with the reason. If measure.sh printed different metrics on different measurements, measure.sh itself is unreliable: stop the run and fix it between runs, since it is protected.
    - **`HINT: re-profile`:** three or more failures in a row. Profile again before choosing the next experiment; it is not a reason to stop.
 5. `.claude/skills/{{NAME}}/scripts/experiment.sh report`, and present it. Put experiments with a Checks-adjusted trailer first, for the human to review before merging.
