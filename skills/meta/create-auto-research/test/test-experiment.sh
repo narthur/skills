@@ -172,7 +172,13 @@ code revert "broke checks: demo test"
 [ $rc -eq 1 ] && [ ! -f broken ] && ok "revert REASON" || bad "revert rc=$rc $out"
 
 out=$(ex report)
-grep -q 'Checks adjusted, review these' <<<"$out" && grep -q 'score: 10 -> 5' <<<"$out" && ok "report flags adjusted, totals gain" || bad "report: $out"
+grep -q 'Checks adjusted, review these' <<<"$out" &&
+  grep -q '^score: total gain 5 over 2 kept experiments (estimate: ' <<<"$out" && ok "report flags adjusted, totals kept pair gains" || bad "report: $out"
+# Columns: commit, own median, median pair gain, wins, subject [verdict].
+rep_row() { awk -v s="$1" 'index($0, s "  [") { print $2, $3, $4 }' <<<"$out"; }
+[ "$(rep_row 'auto-research(demo): baseline')" = "10 - -" ] && [ "$(rep_row 'perf: score 10 to 8')" = "8 +2 2/2" ] &&
+  [ "$(rep_row 'perf: score to 6 but more calls')" = "6 +2 1/1" ] && [ "$(rep_row 'perf: hopeless')" = "- - -" ] &&
+  ok "report rows: pair gain and wins, one pair for a pair-1 stop, '-' without pairs" || bad "report rows: $out"
 
 out=$(ex history)
 [ "$(wc -l <<<"$out" | tr -d ' ')" = 7 ] && [ "$(awk -F'\t' 'NR == 1 { print $6 } NR == 2 { print $6 }' <<<"$out" | tr '\n' ,)" = "5 samples,2 pairs," ] &&
@@ -458,6 +464,9 @@ experiment "perf: count stays at 0" variant=zero
 measured
 [ $rc -eq 1 ] && [ "$(order)" = "base zero zero base" ] && [ "$(verdict)" = "reverted (score gain 0 not past MIN_GAIN 0)" ] &&
   ok "scenario 4: a count staying at 0 is reverted after two pairs" || bad "scenario 4: rc=$rc $(order) $(verdict) $out"
+out=$(ex report)
+! grep -q 'total gain' <<<"$out" && [ "$(rep_row 'perf: count stays at 0')" = "0 0 0/2" ] &&
+  ok "report has no total when nothing was kept" || bad "report, nothing kept: $out"
 git switch --quiet main
 git reset --quiet --hard HEAD~1
 
@@ -598,6 +607,39 @@ measured
   grep -q '^score: .*significant after 8 pairs$' <<<"$out" &&
   ok "scenario 1: a real win with one spike is kept" || bad "scenario 1: rc=$rc $(measures) $(verdict) $out"
 
+# Drift between the baseline and the experiments, as in narthbugz run 2: the
+# baseline is measured around 3.7, then everything runs about 5.5 slower. The
+# experiment's own median (9.20) is far above the baseline's, yet it wins 7 of 8
+# pairs. Gains .10 .15 -.10 .10 .13 .10 .12 .09: one loss in 8 is significant,
+# kept at 8, lower median 0.10. The next experiment, against the first, gains
+# .20 .15 .22 .19 .19: kept at 5, median 0.19. The report's total is 0.29.
+git switch --quiet main
+# shellcheck disable=SC2086
+put score.base $B
+: >"$measure_log"
+MEASURE_LOG=$measure_log fresh_start
+[ $rc -eq 0 ] || bad "drift report start rc=$rc $out"
+put score.base 9.30 9.25 9.40 9.28 9.35 9.31 9.27 9.33
+put score.dr1 9.20 9.10 9.50 9.18 9.22 9.21 9.15 9.24
+cp "$SEQ_DIR/mem.base" "$SEQ_DIR/mem.dr1"
+experiment "perf: wins its pairs after drift" variant=dr1
+measured
+[ $rc -eq 0 ] && [ "$(tr_ Measured)" = "8 pairs" ] || bad "drift report exp 1: rc=$rc $(measures) $out"
+put score.dr2 9.00 8.95 9.28 8.99 9.03 9.00 9.00 9.00
+cp "$SEQ_DIR/mem.base" "$SEQ_DIR/mem.dr2"
+experiment "perf: wins again" variant=dr2
+measured
+[ $rc -eq 0 ] && [ "$(tr_ Measured)" = "5 pairs" ] || bad "drift report exp 2: rc=$rc $(measures) $out"
+experiment "perf: given up" variant=dr3
+code revert "not worth it"
+# shellcheck disable=SC2086
+put score.base $B
+out=$(ex report)
+[ "$(rep_row 'perf: wins its pairs after drift')" = "9.20 +0.1 7/8" ] && [ "$(rep_row 'perf: wins again')" = "9.00 +0.19 5/5" ] &&
+  [ "$(rep_row 'perf: given up')" = "- - -" ] &&
+  grep -q '^score: total gain 0.29 over 2 kept experiments (estimate: the sum of each kept experiment.s median pair gain)$' <<<"$out" &&
+  ok "report: pair gains and wins survive drift since the baseline, total sums them" || bad "drift report: $out"
+
 # Decimal values: 1.3 - 1.0 is 0.30000000000000004 in floating point, but a gain
 # of exactly MIN_GAIN is a tie and must not be kept.
 git switch --quiet main
@@ -696,6 +738,9 @@ experiment "perf: noisy score up" variant=hn
 measured
 [ $rc -eq 0 ] && [ "$(measures)" = 10 ] && grep -q '^score: .*significant after 5 pairs$' <<<"$out" &&
   ok "higher: noisy gains past MIN_GAIN are kept" || bad "higher noisy: rc=$rc $(measures) $out"
+out=$(ex report)
+[ "$(rep_row 'perf: noisy score up')" = "4.20 +0.5 5/5" ] && grep -q '^score: total gain 0.5 over 1 kept experiment (' <<<"$out" &&
+  ok "report: a higher-is-better gain is positive" || bad "higher report: $out"
 
 # Large decimal values: 9000000.3 - 8999999.7 is 0.6000000015 after rounding
 # to 10 significant digits, which beat MIN_GAIN 0.6. The gain is exactly 0.6,
