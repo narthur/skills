@@ -132,7 +132,7 @@ measure_once() { # $1 = label for messages, $2 = side; runs measure.sh once and 
       # A double holds about 15 significant digits; past that, gains are
       # compared on rounded values.
       d = v; sub(/^[-+]/, "", d); sub(/[eE].*/, "", d); sub(/\./, "", d); sub(/^0+/, "", d)
-      if (length(d) > 15) { print "error: " k "=" v " on " l " has more than 15 significant digits, more than awk compares exactly" > "/dev/stderr"; bad = 1; exit }
+      if (length(d) > 15) { print "error: " k "=" v " on " l " has more than 15 significant digits, more than awk compares exactly; print fewer (trailing zeros count), e.g. with printf %.12g" > "/dev/stderr"; bad = 1; exit }
       out = out sep k "=" v; sep = ";"; next
     }
     NF { print "ignored measure.sh line (" l "): " $0 > "/dev/stderr" }
@@ -453,7 +453,8 @@ check_interrupted() { # refuse while an earlier run's reference may still be che
 }
 
 ignored_collisions() { # paths the reference tracks, the experiment does not, and that exist on disk untracked
-  local p q
+  local p q nl=$'\n'
+  local seen=$nl
   git diff -z --name-only --no-renames --diff-filter=A "$head" "$ref_commit" |
     while IFS= read -r -d '' p; do
       # A local file or symlink where the reference has a directory (sub
@@ -463,7 +464,10 @@ ignored_collisions() { # paths the reference tracks, the experiment does not, an
       while [ "${q%/*}" != "$q" ]; do
         q=${q%/*}
         if { [ -L "$q" ] || { [ -e "$q" ] && [ ! -d "$q" ]; }; } &&
-          [ -z "$(git --literal-pathspecs ls-files -- "$q")" ]; then printf '%s ' "$q"; continue 2; fi
+          [ -z "$(git --literal-pathspecs ls-files -- "$q")" ]; then
+          case "$seen" in *"$nl$q$nl"*) ;; *) printf '%s ' "$q"; seen="$seen$q$nl" ;; esac
+          continue 2
+        fi
       done
       { [ -e "$p" ] || [ -L "$p" ]; } || continue
       # A directory of the experiment's tracked files (a file that became a
