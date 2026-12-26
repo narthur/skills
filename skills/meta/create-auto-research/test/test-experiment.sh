@@ -781,9 +781,30 @@ git rm --quiet -r sub
 experiment "perf: drop sub" variant=anc
 echo sub >>.git/info/exclude
 echo mine >sub
+before=$(git rev-parse HEAD)
 code run
 [ $rc -eq 2 ] && grep -q 'reference tracks sub,' <<<"$out" && [ "$(cat sub 2>/dev/null)" = mine ] &&
+  [ "$(git rev-parse HEAD)" = "$before" ] && [ "$(cat variant)" = anc ] &&
   ok "a local file where the reference has a directory is refused and kept" || bad "ancestor collision rc=$rc $(cat sub 2>/dev/null) $out"
+
+rm -f sub
+code revert "ancestor collision"
+[ $rc -eq 1 ] || bad "ancestor collision revert rc=$rc $out"
+# The experiment turns the file mod into a submodule (a gitlink; the empty
+# directory is an uninitialised submodule, so the tree is clean). The reference
+# checkout would not switch it, so run refuses before measuring. mod joins the
+# revert commit, which stays settled, so the reference tracks it.
+echo m >mod
+git add mod && git commit --quiet --amend --no-edit
+git rm --quiet mod
+mkdir mod
+git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),mod"
+experiment "perf: mod becomes a submodule" variant=submod
+before=$(git rev-parse HEAD)
+measured
+[ $rc -eq 2 ] && grep -q 'the experiment changes submodule mod,' <<<"$out" && [ "$(measures)" = 0 ] &&
+  [ "$(git rev-parse HEAD)" = "$before" ] && [ -z "$(git status --porcelain)" ] &&
+  ok "an experiment that changes a submodule is refused before measuring" || bad "submodule rc=$rc $(measures) $out"
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

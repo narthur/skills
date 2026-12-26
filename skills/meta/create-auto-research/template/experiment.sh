@@ -39,8 +39,8 @@ Usage: experiment.sh <command>
                  reverted but its revert is missing, when the checks or
                  measuring move HEAD or leave files changed (staged or not),
                  when a local ignored file sits where the reference tracks a
-                 file, or when an earlier run was stopped with the
-                 reference checked out.
+                 file, when the experiment changes a submodule, or when an
+                 earlier run was stopped with the reference checked out.
   revert REASON  Give up on HEAD without measuring (e.g. it breaks checks and
                  adjusting the tests would not be legitimate). Records the
                  verdict and reverts.
@@ -505,6 +505,14 @@ cmd_run() {
   need_experiment_head
   head=$(git rev-parse HEAD)
   ref_commit=$(git rev-parse HEAD^)
+  # The reference checkout swaps the superproject's files only. A submodule the
+  # experiment adds, removes or moves to another commit would keep the
+  # experiment's code on the reference side, and a file turned into a
+  # submodule would lose the submodule's local files.
+  local gitlinks
+  gitlinks=$(git diff --raw --no-renames "$ref_commit" "$head" |
+    awk -F'\t' '{ split($1, m, " ") } m[1] == ":160000" || m[2] == "160000" { printf "%s ", $2 }')
+  [ -z "$gitlinks" ] || die "the experiment changes submodule ${gitlinks% }, which the reference checkout cannot switch, so the reference would be measured wrong; nothing recorded. Take the submodule change out of the experiment, or give it up with: experiment.sh revert REASON"
   # PROTECT is a space-separated path list: splitting is intended.
   # shellcheck disable=SC2086
   if ! git diff --quiet "$start" HEAD -- "$skill_rel" $PROTECT; then
