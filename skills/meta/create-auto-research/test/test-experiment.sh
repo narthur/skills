@@ -558,6 +558,11 @@ experiment "perf: clear loser" variant=s7a
 measured
 [ $rc -eq 1 ] && [ "$(measures)" = 10 ] && [ "$(tr_ Measured HEAD~1)" = "5 pairs" ] &&
   ok "scenario 7: a clear loser stops after 5 of 8 pairs" || bad "scenario 7 loser: rc=$rc $(measures) $(verdict) $out"
+# Its gains are -.31 -.28 -.30 -.32 -.29: a negative median and no wins. Nothing
+# on this run was kept, so the report has no total.
+out=$(ex report)
+[ "$(rep_row 'perf: clear loser')" = "4.01 -0.3 0/5" ] && ! grep -q 'total gain' <<<"$out" &&
+  ok "report: a reverted experiment shows its negative pair gain and counts in no total" || bad "loser report: $out"
 
 # Limit-0 guards on noisy runs: the first pair in which one got worse decides.
 noisy s8 "3.41 3.30 3.51 3.47 3.37 3.44 3.36 3.48"
