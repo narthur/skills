@@ -626,7 +626,8 @@ cmd_report() {
       return ""
     }
     function num(s) { return sprintf("%.6g", s) }
-    # places and sub_ as in judge: a difference is rounded to the decimals of its operands.
+    # places and sub_ are copies of those in judge: a difference is rounded to the
+    # decimals of its operands, so float error cannot show in a gain.
     function places(s,   m, e, p, d) {
       m = s; e = 0; p = match(s, /[eE]/)
       if (p) { m = substr(s, 1, p - 1); e = substr(s, p + 1) + 0 }
@@ -635,8 +636,6 @@ cmd_report() {
     }
     function sub_(a, b,   pa, pb) {
       pa = places(a); pb = places(b)
-      if (pa > maxp) maxp = pa
-      if (pb > maxp) maxp = pb
       return sprintf("%." (pa > pb ? pa : pb) "f", a - b) + 0
     }
     function lowmed(v, n,   s, i, j, t) {
@@ -656,18 +655,20 @@ cmd_report() {
           if (g[j] > 0) w++
         }
         mg = lowmed(g, np); gain = (mg > 0 ? "+" : "") num(mg); wins = w "/" np
-        if ($2 ~ /^kept/) { total += mg; nkept++ }
+        # The total is rounded to the most decimals any summed gain has.
+        if ($2 ~ /^kept/) { total += mg; nkept++; if (places(num(mg)) > total_dp) total_dp = places(num(mg)) }
       }
       printf "%-9s %-12s %-10s %-5s %s  [%s]\n", $1, (v == "" ? "-" : v), gain, wins, $3, $2
     }
     END {
       if (nkept) printf "\n%s: total gain %s over %d kept experiment%s (estimate: the sum of each kept experiment'"'"'s median pair gain)\n",
-        main, num(sprintf("%." maxp "f", total)), nkept, (nkept == 1 ? "" : "s")
+        main, num(sprintf("%." (total_dp + 0) "f", total)), nkept, (nkept == 1 ? "" : "s")
     }'
   echo
   echo "median: the baseline's median, or the experiment's own median. Rows were measured at different times, so compare them only loosely."
+  echo "'-' marks what a record lacks: the baseline has no pairs, and a revert REASON record measured nothing."
   echo "pair gain: the median, over the experiment's pairs, of its $MAIN_METRIC difference from the reference measured beside it (MIN_GAIN not subtracted); positive is better ($MAIN_DIRECTION is better)."
-  echo "wins: the pairs in which the experiment beat its reference. '-' marks the baseline and revert REASON records, which have no pairs."
+  echo "wins: the pairs in which the experiment beat its reference (MIN_GAIN not subtracted)."
   echo "Merge with a merge commit, not a squash: the trailers are the only record."
 }
 
