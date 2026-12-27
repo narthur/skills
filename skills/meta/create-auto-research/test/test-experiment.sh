@@ -160,7 +160,8 @@ experiment "perf: score to 5, breaks a test" score=5 broken=1
 code run
 [ $rc -eq 4 ] && ok "failing check stops before measuring" || bad "checks rc=$rc $out"
 git rm --quiet broken
-git commit --quiet --amend --no-edit --trailer "Checks-adjusted: test mocked the old parser; output unchanged"
+# The tab in the note would shift report's columns if it read Samples by position.
+git commit --quiet --amend --no-edit --trailer "Checks-adjusted: test mocked the old parser;$(printf '\t')output unchanged"
 code run
 [ $rc -eq 0 ] && ok "adjusted test, then kept" || bad "adjusted rc=$rc $out"
 
@@ -178,7 +179,14 @@ grep -q 'Checks adjusted, review these' <<<"$out" &&
 rep_row() { awk -v s="$1" 'index($0, s "  [") { print $2, $3, $4 }' <<<"$out"; }
 [ "$(rep_row 'auto-research(demo): baseline')" = "10 - -" ] && [ "$(rep_row 'perf: score 10 to 8')" = "8 +2 2/2" ] &&
   [ "$(rep_row 'perf: score to 6 but more calls')" = "6 +2 1/1" ] && [ "$(rep_row 'perf: hopeless')" = "- - -" ] &&
-  ok "report rows: pair gain and wins, one pair for a pair-1 stop, '-' without pairs" || bad "report rows: $out"
+  [ "$(rep_row 'perf: score to 5, breaks a test')" = "5 +3 2/2" ] &&
+  grep -q '^      Checks-adjusted: test mocked the old parser; output unchanged$' <<<"$out" &&
+  ok "report rows: pair gain and wins, one pair for a pair-1 stop, '-' without pairs, a tab in a Checks-adjusted note" || bad "report rows: $out"
+! grep -q 'warning: auto-research.conf changed' <<<"$(ex report 2>&1)" || bad "report warned with the conf unchanged"
+sed -i.bak 's/^MIN_GAIN=1$/MIN_GAIN=2/' "$d/auto-research.conf"
+grep -q 'warning: auto-research.conf changed since the run started' <<<"$(ex report 2>&1)" &&
+  ok "report warns when the conf changed since the run started" || bad "report with an edited conf: $(ex report 2>&1)"
+mv "$d/auto-research.conf.bak" "$d/auto-research.conf"
 
 out=$(ex history)
 [ "$(wc -l <<<"$out" | tr -d ' ')" = 7 ] && [ "$(awk -F'\t' 'NR == 1 { print $6 } NR == 2 { print $6 }' <<<"$out" | tr '\n' ,)" = "5 samples,2 pairs," ] &&

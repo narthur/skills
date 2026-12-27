@@ -610,8 +610,17 @@ cmd_report() {
   # history's columns, then the Samples trailer.
   rows=$(git log --format="$history_fmt%x09%(trailers:key=Samples,valueonly,separator=%x3B)" \
     --grep="^$key\$" --reverse "$start^..HEAD")
+  # Pair gains and wins are recomputed with the conf as it is now. run refuses
+  # a conf change mid-run, but report does not, so say when they would differ
+  # from the settings the verdicts used.
+  git diff --quiet "$start" -- "$conf" ||
+    echo "warning: auto-research.conf changed since the run started; pair gains and wins below use the current MAIN_DIRECTION and MIN_GAIN, which may not be the ones the verdicts used." >&2
   local adjusted
-  adjusted=$(printf '%s\n' "$rows" | awk -F'\t' '$5 != "" { print "  " $1 "  " $3 "\n      Checks-adjusted: " $5 }')
+  # The note runs from column 5 to the two after it (Measured, Samples), so a
+  # tab inside it does not cut it short.
+  adjusted=$(printf '%s\n' "$rows" | awk -F'\t' '$5 != "" {
+    n = $5; for (i = 6; i <= NF - 2; i++) n = n " " $i
+    print "  " $1 "  " $3 "\n      Checks-adjusted: " n }')
   if [ -n "$adjusted" ]; then
     echo "Checks adjusted, review these before merging:"
     echo "$adjusted"
@@ -647,7 +656,9 @@ cmd_report() {
     BEGIN { printf "%-9s %-12s %-10s %-5s %s\n", "commit", "median", "pair gain", "wins", "subject  [verdict]" }
     {
       v = get($4, main); gain = "-"; wins = "-"
-      sm = ($2 == "baseline") ? "" : get($7, main)
+      # Samples is the last column: a tab in a Checks-adjusted note shifts the
+      # columns after it, but $NF still finds Samples.
+      sm = ($2 == "baseline") ? "" : get($NF, main)
       if (sm != "") {
         np = split(sm, pr, ","); w = 0; split("", g)
         for (j = 1; j <= np; j++) {
@@ -658,14 +669,15 @@ cmd_report() {
           if (g[j] - mingain > 0) w++
         }
         mg = lowmed(g, np); gain = (mg > 0 ? "+" : "") num(mg); wins = w "/" np
-        # The total is rounded to the most decimals any summed gain has.
-        if ($2 ~ /^kept/) { total += mg; nkept++; if (places(num(mg)) > total_dp) total_dp = places(num(mg)) }
+        # The total is summed at full precision and formatted once, by num,
+        # whose %.6g also hides float error in the sum.
+        if ($2 ~ /^kept/) { total += mg; nkept++ }
       }
       printf "%-9s %-12s %-10s %-5s %s  [%s]\n", $1, (v == "" ? "-" : v), gain, wins, $3, $2
     }
     END {
       if (nkept) printf "\n%s: total gain %s over %d kept experiment%s (estimate: the sum of each kept experiment'"'"'s median pair gain)\n",
-        main, num(sprintf("%." (total_dp + 0) "f", total)), nkept, (nkept == 1 ? "" : "s")
+        main, num(total), nkept, (nkept == 1 ? "" : "s")
     }'
   echo
   echo "median: the baseline's median, or the experiment's own median. Rows were measured at different times, so compare them only loosely."
