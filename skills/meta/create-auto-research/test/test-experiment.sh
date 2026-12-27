@@ -706,6 +706,15 @@ experiment "perf: one tie" variant=tie
 measured
 [ $rc -eq 0 ] && [ "$(measures)" = 12 ] && grep -q '^score: .*significant after 6 pairs$' <<<"$out" &&
   ok "a pair that ties MIN_GAIN is dropped from the sign test" || bad "tie dropped: rc=$rc $(measures) $out"
+# Wins count pairs that beat MIN_GAIN, as the keep rule does, so they explain
+# the verdict: "gain below MIN_GAIN" beat its reference in every pair, by 0.2,
+# yet wins none and was reverted. The pair gain stays raw (+0.2). The tie with
+# MIN_GAIN is no win either.
+out=$(ex report)
+[ "$(rep_row 'perf: gain below MIN_GAIN' | cut -d' ' -f2-)" = "+0.2 0/5" ] &&
+  [ "$(rep_row 'perf: one tie' | cut -d' ' -f2-)" = "+0.5 5/6" ] &&
+  grep -q '^wins: .*(MIN_GAIN subtracted' <<<"$out" && grep -q '^pair gain: .*(MIN_GAIN not subtracted)' <<<"$out" &&
+  ok "report: wins count only pairs past MIN_GAIN; pair gain stays raw" || bad "MIN_GAIN report: $out"
 
 # MAIN_DIRECTION=higher, and mem as a constant guard with limit 0.5.
 git switch --quiet main

@@ -51,7 +51,8 @@ Usage: experiment.sh <command>
                  on revert REASON records, which measure nothing).
   report         The current run's records, oldest first: each one's own
                  MAIN_METRIC median, and for experiments the median of their
-                 pair gains (the verdict's "median gain") and their pair wins.
+                 pair gains (the verdict's "median gain") and their pair wins
+                 (pairs whose gain beats MIN_GAIN, as the keep rule counts).
                  The total sums the kept experiments' median pair gains, an
                  estimate. Experiments with a Checks-adjusted trailer are
                  listed first, for human review.
@@ -619,7 +620,7 @@ cmd_report() {
   # Each experiment's gain is the median of its pair differences, the statistic
   # run's verdict prints, never its median against the baseline's: the two were
   # measured at different times, so drift between them would read as gain.
-  printf '%s\n' "$rows" | awk -F'\t' -v main="$MAIN_METRIC" -v dir="$MAIN_DIRECTION" '
+  printf '%s\n' "$rows" | awk -F'\t' -v main="$MAIN_METRIC" -v dir="$MAIN_DIRECTION" -v mingain="$MIN_GAIN" '
     function get(set, k,   n, a, i, p) {
       n = split(set, a, ";")
       for (i = 1; i <= n; i++) { p = index(a[i], "="); if (substr(a[i], 1, p - 1) == k) return substr(a[i], p + 1) }
@@ -652,7 +653,9 @@ cmd_report() {
         for (j = 1; j <= np; j++) {
           split(pr[j], re, "/")
           g[j] = (dir == "higher") ? sub_(re[2], re[1]) : sub_(re[1], re[2])
-          if (g[j] > 0) w++
+          # A win is a pair whose gain, less MIN_GAIN, is above 0: the shift
+          # judge applies before its sign test, so the wins explain the verdict.
+          if (g[j] - mingain > 0) w++
         }
         mg = lowmed(g, np); gain = (mg > 0 ? "+" : "") num(mg); wins = w "/" np
         # The total is rounded to the most decimals any summed gain has.
@@ -668,7 +671,7 @@ cmd_report() {
   echo "median: the baseline's median, or the experiment's own median. Rows were measured at different times, so compare them only loosely."
   echo "'-' marks what a record lacks: the baseline has no pairs, and a revert REASON record measured nothing."
   echo "pair gain: the median, over the experiment's pairs, of its $MAIN_METRIC difference from the reference measured beside it (MIN_GAIN not subtracted); positive is better ($MAIN_DIRECTION is better)."
-  echo "wins: the pairs in which the experiment beat its reference (MIN_GAIN not subtracted)."
+  echo "wins: the pairs in which the experiment beat its reference by more than MIN_GAIN (MIN_GAIN subtracted, as the keep rule does)."
   echo "Merge with a merge commit, not a squash: the trailers are the only record."
 }
 
