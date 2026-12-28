@@ -42,8 +42,8 @@ Usage: experiment.sh <command>
                  it lost. Refuses (exit 2) when an earlier verdict was
                  reverted but its revert is missing, when setup, the checks
                  or measuring move HEAD or leave files changed (staged or
-                 not), when a local ignored file sits where the reference tracks a
-                 file, when the experiment changes a submodule, or when an
+                 not), when a local ignored file sits where the reference
+                 tracks a file, when the experiment changes a submodule, or when an
                  earlier run was stopped with the reference checked out.
   revert REASON  Give up on HEAD without measuring (e.g. it breaks checks and
                  adjusting the tests would not be legitimate). Records the
@@ -313,7 +313,9 @@ record() { # amend HEAD's message with trailers; $@ = "Key: value" pairs
 run_setup() { # $1 = where, for messages; brings untracked state in line with the tracked files
   [ -n "$SETUP_CMD" ] || return 0
   echo "setup ($1): $SETUP_CMD" >&2
-  bash -c "$SETUP_CMD" >&2 || die "SETUP_CMD failed on $1; nothing recorded" 6
+  local hint=""
+  case $1 in pair*) hint="; untracked files may be the reference's until SETUP_CMD runs again" ;; esac
+  bash -c "$SETUP_CMD" </dev/null >&2 || die "SETUP_CMD failed on $1; nothing recorded$hint" 6
 }
 
 run_checks() {
@@ -356,9 +358,12 @@ cmd_start() {
   git ls-files --error-unmatch "$skill_rel/auto-research.conf" >/dev/null 2>&1 &&
     [ -z "$(git status --porcelain -- "$skill_rel")" ] ||
     die "commit this skill first: the protected-file check compares against git"
-  local head t0 t1 check_s i samples="" times=""
+  local head t0 t1 check_s setup_s i samples="" times=""
   head=$(git rev-parse HEAD)
+  t0=$(now)
   run_setup "the current code"
+  t1=$(now)
+  setup_s=$(awk -v a="$t0" -v b="$t1" 'BEGIN { print b - a }')
   t0=$(now)
   run_checks || die "CHECK_CMD fails on unchanged code; fix that before starting" 4
   t1=$(now)
@@ -376,7 +381,8 @@ cmd_start() {
   # Lines: "show text", "trailer Key: value".
   local stats
   stats=$(printf '%s' "$samples" | awk -v main="$MAIN_METRIC" -v guards="$GUARDS" -v times="$times" \
-    -v check_s="$check_s" -v has_check="${CHECK_CMD:+1}" -v minp="$MIN_PAIRS" -v maxp="$MAX_PAIRS" '
+    -v check_s="$check_s" -v has_check="${CHECK_CMD:+1}" \
+    -v setup_s="$setup_s" -v has_setup="${SETUP_CMD:+1}" -v minp="$MIN_PAIRS" -v maxp="$MAX_PAIRS" '
     {
       n = split($0, a, ";")
       for (i = 1; i <= n; i++) {
@@ -417,10 +423,15 @@ cmd_start() {
       print "show\t"
       if (noisy) print "show\tSome judged metric varies, so each experiment takes " minp " to " maxp " pairs (one pair is a reference and an experiment measurement)."
       else print "show\tEvery judged metric repeated exactly, so each experiment usually takes 2 pairs (one pair is a reference and an experiment measurement), and up to " maxp " if a value changes."
-      printf "show\tOne measurement took about %.1f s%s.\n", ms, has_check ? sprintf(" and the check %.1f s", check_s) : ""
+      printf "show\tOne measurement took about %.1f s%s%s.\n", ms, has_check ? sprintf(" and the check %.1f s", check_s) : "",
+        has_setup ? sprintf("; setup took %.1f s and runs once plus twice per pair", setup_s) : ""
       ck = has_check ? check_s : 0
-      if (lo_p == hi_p) printf "show\tExpected cost per experiment: about %.0f s (1 check, %d measurements).\n", ck + 2 * lo_p * ms, 2 * lo_p
-      else printf "show\tExpected cost per experiment: about %.0f s to %.0f s (1 check, %d to %d measurements).\n", ck + 2 * lo_p * ms, ck + 2 * hi_p * ms, 2 * lo_p, 2 * hi_p
+      # Setup runs once before the check, then after each swap: 1 + 2 per pair.
+      su = has_setup ? setup_s : 0
+      lo_c = ck + su * (1 + 2 * lo_p) + 2 * lo_p * ms; hi_c = ck + su * (1 + 2 * hi_p) + 2 * hi_p * ms
+      lo_s = has_setup ? sprintf("%d setups, ", 1 + 2 * lo_p) : ""; hi_s = has_setup ? sprintf("%d to %d setups, ", 1 + 2 * lo_p, 1 + 2 * hi_p) : ""
+      if (lo_p == hi_p) printf "show\tExpected cost per experiment: about %.0f s (1 check, %s%d measurements).\n", lo_c, lo_s, 2 * lo_p
+      else printf "show\tExpected cost per experiment: about %.0f s to %.0f s (1 check, %s%d to %d measurements).\n", lo_c, hi_c, hi_s, 2 * lo_p, 2 * hi_p
     }')
   local branch
   branch="auto-research/$NAME-$(date +%Y%m%d-%H%M%S)"
@@ -433,7 +444,7 @@ cmd_start() {
   printf '%s\n' "$stats" | awk -F'\t' '$1 == "show" { print $2 }'
 }
 
-unchanged_since() { # $1 = HEAD when evaluation began; refuse to record if checks or measuring changed anything
+unchanged_since() { # $1 = HEAD when evaluation began; refuse to record if setup, checks or measuring changed anything
   [ "$(git rev-parse HEAD)" = "$1" ] || die "HEAD moved during evaluation (did SETUP_CMD, CHECK_CMD or measure.sh commit?); nothing recorded. To get back to the experiment: git reset --hard $1"
   [ -z "$(git status --porcelain)" ] || die "SETUP_CMD, CHECK_CMD or measure.sh changed files during evaluation; nothing recorded. Gitignore or stop generating them: $(git status --porcelain | tr '\n' ' ')"
 }
