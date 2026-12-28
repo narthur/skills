@@ -95,14 +95,15 @@ def fingerprint(diff_range, path):
     # :(top) because `changed_files` yields repo-root-relative paths while a bare
     # pathspec resolves against the cwd, which is not the root when run from a subdir.
     p = subprocess.run(["git", "diff", "-U0", diff_range, "--", f":(top){path}"],
-                       capture_output=True, text=True, errors="replace")
+                       capture_output=True, text=True, errors="surrogateescape")
     if p.returncode != 0:
         return "", 0
     lines = [_norm(l) for l in p.stdout.splitlines()
              if l[:1] in ("+", "-") and not l.startswith(("+++", "---"))]
     if not lines:
         return "", 0
-    return hashlib.sha1("\n".join(lines).encode()).hexdigest(), len(lines)
+    text = "\n".join(lines).encode(errors="surrogateescape")
+    return hashlib.sha1(text).hexdigest(), len(lines)
 
 
 def collapse(sizes, prints, hunks=None):
@@ -213,7 +214,7 @@ def _selftest():
     with tempfile.TemporaryDirectory() as d:
         def git(*args):
             subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                            "-c", "commit.gpgsign=false", *args],
+                            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
                            cwd=d, check=True, capture_output=True)
 
         def write(name, data):
@@ -224,6 +225,7 @@ def _selftest():
         git("commit", "-q", "--allow-empty", "-m", "base")
         write("a.py", b"x = 1\ny = 2\n")
         write("latin1.py", b"# caf\xe9\nz = 3\nw = 4")
+        write("latin1b.py", b"# caf\xe8\nz = 3\nw = 4")
         write("icon.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
         git("add", ".")
         git("commit", "-q", "-m", "change")
@@ -232,8 +234,11 @@ def _selftest():
         assert p.returncode == 0, f"a binary or non-UTF-8 file crashes the run: {p.stderr}"
         out = json.loads(p.stdout)
         assert out["unreadable_skipped"] == ["icon.png"], out
-        assert [sorted(b["files"]) for b in out["batches"]] == [["a.py", "latin1.py"]], out
-        assert out["batches"][0]["lines"] == 5, out
+        assert [sorted(b["files"]) for b in out["batches"]] == [
+            ["a.py", "latin1.py", "latin1b.py"]], out
+        assert out["batches"][0]["lines"] == 8, out
+        # They differ in one undecodable byte, so they are not the same edit.
+        assert out["near_duplicates"] == {}, out
     print("ok")
 
 
