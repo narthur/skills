@@ -14,7 +14,7 @@ Date: 2026-12-28. Status: accepted.
 Nathan decided on 2026-12-28 to add an optional `SETUP_CMD` to `auto-research.conf`, choosing it over installing a superset of both sides' dependencies once ("A sounds better to me, since that also addresses the setup issue").
 
 - `run` executes `SETUP_CMD` after every swap, both into the reference and back, before measuring. Each side is then measured with its own dependencies.
-- `start`, `calibrate` and `run` also execute it before `CHECK_CMD`, so a fresh checkout works without project-specific rules.
+- `start` and `run` also execute it before `CHECK_CMD`, so a fresh checkout works without project-specific rules. (`calibrate` no longer exists; ADR 0001 removed it.)
 - Its time is not part of any measurement.
 - Empty means no setup, which is the current behaviour.
 - The create-auto-research procedure asks what a fresh checkout needs, and writes the answer into `SETUP_CMD`.
@@ -26,6 +26,7 @@ Nathan decided on 2026-12-28 to add an optional `SETUP_CMD` to `auto-research.co
 
 ## Consequences
 
-- Each pair costs two extra `SETUP_CMD` runs.
-- A `SETUP_CMD` that fails, or that leaves different state on the two sides for reasons other than the trees, makes the run unreliable. A failing `SETUP_CMD` must stop the run without recording anything.
+- Each pair costs two extra `SETUP_CMD` runs, so the command must be idempotent and fast. For package managers, that means an offline install from a warm cache (`pnpm install --frozen-lockfile --offline`).
+- After a failed setup or a revert, untracked state can be the other tree's until the next `start` or `run`, which runs setup first. The exit-6 message says so.
+- A `SETUP_CMD` that fails, or that leaves different state on the two sides for reasons other than the trees, makes the run unreliable. A failing `SETUP_CMD` stops the run with exit 6, records nothing, and restores the tracked files.
 - `SETUP_CMD` is part of the conf, so changing it mid-run is refused like any other conf edit.
