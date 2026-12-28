@@ -51,6 +51,29 @@ rc=0; run_hook pre-push || rc=$?
 [ "$rc" = 7 ] || { echo "FAIL: a refusing gate does not block the push (exit $rc)"; exit 1; }
 cd "$hr"
 
+# --- a hook this script wrote before the `if` is repaired; anything else is left alone ---
+old_hook() {
+	printf '%s\n' '#!/usr/bin/env sh' \
+		"# Personal review-loop $1 (local, untracked). Delegates to the global" \
+		'# script; no-ops if that is absent (e.g. on a teammate machine).' \
+		"[ -x \"$2\" ] && \"$2\" \"\$@\""
+}
+or="$tmp/old-hook"; mkdir -p "$or/.husky/_"; cd "$or"
+git init -q; git config core.hooksPath .husky/_
+gate="$tmp/home-without/.git-hooks/review-gate.sh"
+carry="$tmp/home-without/.claude/skills/review-loop/carry-review.sh"
+old_hook gate "$gate" > .husky/pre-push
+{ old_hook "review-record carry" "$carry"; echo "echo mine"; } > .husky/post-rewrite
+cp .husky/post-rewrite "$tmp/edited"
+HOME="$tmp/home-without" "$script" >/dev/null
+run_hook pre-push || { echo "FAIL: an old generated hook was not repaired"; exit 1; }
+cmp -s .husky/post-rewrite "$tmp/edited" || { echo "FAIL: rewrote a hook someone had edited"; exit 1; }
+old_hook gate "$gate" > .husky/pre-push; cp .husky/pre-push "$tmp/tracked"
+git add -f .husky/pre-push
+HOME="$tmp/home-without" "$script" >/dev/null
+cmp -s .husky/pre-push "$tmp/tracked" || { echo "FAIL: rewrote a tracked hook"; exit 1; }
+cd "$hr"
+
 # --- idempotent: second run adds no duplicate exclude line, no change ---
 before=$(md5 -q .husky/pre-push 2>/dev/null || md5sum .husky/pre-push)
 "$script" >/dev/null

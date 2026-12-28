@@ -10,7 +10,8 @@
 # copied into ~/.git-hooks, which is untracked in either dotfiles repo.
 #
 # No-op unless this is a husky repo lacking a delegator. Never modifies an existing
-# hook (it may be tracked and team-owned) — just warns. Called by review-loop at
+# hook (it may be tracked and team-owned) — just warns. The one exception is an
+# untracked hook that is byte for byte what an older version of this script wrote. Called by review-loop at
 # Step 0.
 set -euo pipefail
 
@@ -33,6 +34,18 @@ install_delegator() {
 	local name="$1" script="$2" what="$3"
 	local hook="$root/.husky/$name"
 
+	local header
+	header=$(printf '%s\n' '#!/usr/bin/env sh' \
+		"# Personal review-loop $what (local, untracked). Delegates to the global" \
+		'# script; no-ops if that is absent (e.g. on a teammate machine).')
+	# As the last command this exits 1 when the script is absent, and a non-zero
+	# pre-push blocks every push. Hence the `if` below, and the repair of old hooks.
+	local old_call="[ -x \"$script\" ] && \"$script\" \"\$@\""
+	if [ -f "$hook" ] && [ "$(cat "$hook")" = "$header"$'\n'"$old_call" ] \
+		&& ! git -C "$root" ls-files --error-unmatch ".husky/$name" >/dev/null 2>&1; then
+		rm "$hook"
+	fi
+
 	if [ -f "$hook" ]; then
 		grep -qF "$(basename "$script")" "$hook" && return 0   # already delegating — done
 		echo "review-gate: $root/.husky/$name exists without the $what line; add it by hand if you want it here" >&2
@@ -40,11 +53,7 @@ install_delegator() {
 	fi
 
 	{
-		echo '#!/usr/bin/env sh'
-		echo "# Personal review-loop $what (local, untracked). Delegates to the global"
-		echo '# script; no-ops if that is absent (e.g. on a teammate machine).'
-		# `if`, not `[ -x … ] && …`: as the last command, that exits 1 when the script is
-		# absent, and a non-zero pre-push blocks every push.
+		echo "$header"
 		echo "if [ -x \"$script\" ]; then \"$script\" \"\$@\"; fi"
 	} > "$hook"
 	chmod +x "$hook"
