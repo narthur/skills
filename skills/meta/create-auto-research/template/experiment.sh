@@ -13,19 +13,23 @@ usage() {
   cat <<'EOF'
 Usage: experiment.sh <command>
 
-  start          Run CHECK_CMD, measure the current code 5 times, and record
-                 the baseline in an empty commit on a new branch
-                 auto-research/<NAME>-<timestamp>. Prints each metric's
-                 spread and what an experiment will cost. Needs a clean tree
-                 with this skill committed. Refuses (exit 2) when the checks
-                 or measuring move HEAD or leave files changed.
+  start          Run SETUP_CMD and CHECK_CMD, measure the current code 5
+                 times, and record the baseline in an empty commit on a new
+                 branch auto-research/<NAME>-<timestamp>. Prints each
+                 metric's spread and what an experiment will cost. Needs a
+                 clean tree with this skill committed. Refuses (exit 2) when
+                 setup, the checks or measuring move HEAD or leave files
+                 changed.
   run            Evaluate HEAD, exactly one experiment commit on top of the
                  baseline, a kept experiment or a revert. Needs a clean tree
                  (untracked files included). Verifies protected files are
-                 untouched since start and runs CHECK_CMD once. Then measures
-                 in pairs of the reference (HEAD^'s tree, checked out in
-                 place and restored afterwards) and the experiment, the
-                 reference first in odd pairs and second in even ones. Keeps
+                 untouched since start and runs SETUP_CMD and CHECK_CMD once.
+                 Then measures in pairs of the reference (HEAD^'s tree,
+                 checked out in place and restored afterwards) and the
+                 experiment, the reference first in odd pairs and second in
+                 even ones. SETUP_CMD runs again after every swap, into the
+                 reference and back, so each side is measured with its own
+                 untracked state (dependencies, generated code). Keeps
                  HEAD when MAIN_METRIC's pair gains, less MIN_GAIN, are
                  significantly positive (one-sided sign test, 5%) and no
                  guard is significantly worse than its limit. Takes 5 to 8
@@ -36,9 +40,9 @@ Usage: experiment.sh <command>
                  with limit 0 reverts on the first pair in which it got worse.
                  Records the verdict as trailers on HEAD, and reverts HEAD if
                  it lost. Refuses (exit 2) when an earlier verdict was
-                 reverted but its revert is missing, when the checks or
-                 measuring move HEAD or leave files changed (staged or not),
-                 when a local ignored file sits where the reference tracks a
+                 reverted but its revert is missing, when setup, the checks
+                 or measuring move HEAD or leave files changed (staged or
+                 not), when a local ignored file sits where the reference tracks a
                  file, when the experiment changes a submodule, or when an
                  earlier run was stopped with the reference checked out.
   revert REASON  Give up on HEAD without measuring (e.g. it breaks checks and
@@ -60,7 +64,10 @@ Usage: experiment.sh <command>
 Exit codes: 0 kept / ok, 1 reverted, 2 usage or state error,
 3 protected files changed since start, 4 CHECK_CMD failed,
 5 measure.sh failed, or a metric is missing, printed twice, not finite,
-  past 15 significant digits, or printed on only some measurements of the same code.
+  past 15 significant digits, or printed on only some measurements of the same code,
+6 SETUP_CMD failed. Nothing is recorded and the experiment's files are restored;
+  its untracked state may be the reference's until SETUP_CMD runs again, as the
+  next start or run does first.
 
 On exit 4 there are two ways forward. If the failing test was tied to the old
 implementation and behaviour is unchanged, fix the test, amend the experiment
@@ -88,6 +95,7 @@ MAIN_DIRECTION=${MAIN_DIRECTION:-lower}
 MIN_GAIN=${MIN_GAIN:-0}
 GUARDS=${GUARDS:-}
 CHECK_CMD=${CHECK_CMD:-}
+SETUP_CMD=${SETUP_CMD:-}
 PROTECT=${PROTECT:-}
 
 # A number: digits with at most one point, at least one digit, optional exponent.
@@ -302,6 +310,12 @@ record() { # amend HEAD's message with trailers; $@ = "Key: value" pairs
   git commit --amend --no-edit --no-verify --allow-empty --quiet "${args[@]}"
 }
 
+run_setup() { # $1 = where, for messages; brings untracked state in line with the tracked files
+  [ -n "$SETUP_CMD" ] || return 0
+  echo "setup ($1): $SETUP_CMD" >&2
+  bash -c "$SETUP_CMD" >&2 || die "SETUP_CMD failed on $1; nothing recorded" 6
+}
+
 run_checks() {
   [ -n "$CHECK_CMD" ] || return 0
   echo "check: $CHECK_CMD" >&2
@@ -344,6 +358,7 @@ cmd_start() {
     die "commit this skill first: the protected-file check compares against git"
   local head t0 t1 check_s i samples="" times=""
   head=$(git rev-parse HEAD)
+  run_setup "the current code"
   t0=$(now)
   run_checks || die "CHECK_CMD fails on unchanged code; fix that before starting" 4
   t1=$(now)
@@ -356,7 +371,7 @@ cmd_start() {
     times+="$(awk -v a="$t0" -v b="$t1" 'BEGIN { print b - a }') "
   done
   [ "$(git rev-parse HEAD)" = "$head" ] || die "HEAD moved while measuring the baseline; nothing recorded"
-  [ -z "$(git status --porcelain)" ] || die "CHECK_CMD or measure.sh left untracked files; gitignore them, or run will refuse every experiment: $(git status --porcelain | tr '\n' ' ')"
+  [ -z "$(git status --porcelain)" ] || die "SETUP_CMD, CHECK_CMD or measure.sh left untracked files; gitignore them, or run will refuse every experiment: $(git status --porcelain | tr '\n' ' ')"
 
   # Lines: "show text", "trailer Key: value".
   local stats
@@ -419,8 +434,8 @@ cmd_start() {
 }
 
 unchanged_since() { # $1 = HEAD when evaluation began; refuse to record if checks or measuring changed anything
-  [ "$(git rev-parse HEAD)" = "$1" ] || die "HEAD moved during evaluation (did CHECK_CMD or measure.sh commit?); nothing recorded. To get back to the experiment: git reset --hard $1"
-  [ -z "$(git status --porcelain)" ] || die "CHECK_CMD or measure.sh changed files during evaluation; nothing recorded. Gitignore or stop generating them: $(git status --porcelain | tr '\n' ' ')"
+  [ "$(git rev-parse HEAD)" = "$1" ] || die "HEAD moved during evaluation (did SETUP_CMD, CHECK_CMD or measure.sh commit?); nothing recorded. To get back to the experiment: git reset --hard $1"
+  [ -z "$(git status --porcelain)" ] || die "SETUP_CMD, CHECK_CMD or measure.sh changed files during evaluation; nothing recorded. Gitignore or stop generating them: $(git status --porcelain | tr '\n' ' ')"
 }
 
 # The reference is measured by checking HEAD^'s tree out over the experiment's,
@@ -495,11 +510,16 @@ measure_side() { # $1 = ref | exp, $2 = pair number; sets global sample
       die "could not write $swap_mark, so a kill while the reference is checked out could not be detected; nothing recorded"
     swapped=1
     git read-tree -u --reset "$ref_commit"
+    # A failure here exits through the EXIT trap, which restores the experiment.
+    run_setup "pair $2/$MAX_PAIRS, reference"
     measure_once "pair $2/$MAX_PAIRS, reference" ref
-    # Against the commit, so a change measure.sh staged is caught too.
+    # Against the commit, so a change SETUP_CMD or measure.sh staged is caught too.
     changed=$(git diff --name-only "$ref_commit")
     restore_experiment || exit 2
-    [ -z "$changed" ] || die "measure.sh changed tracked files while measuring the reference; nothing recorded: $(printf '%s\n' "$changed" | tr '\n' ' ')"
+    [ -z "$changed" ] || die "SETUP_CMD or measure.sh changed tracked files while measuring the reference; nothing recorded: $(printf '%s\n' "$changed" | tr '\n' ' ')"
+    # Back on the experiment's files, its untracked state comes back too, before
+    # the next measurement of either side.
+    run_setup "pair $2/$MAX_PAIRS, back to the experiment"
   else
     measure_once "pair $2/$MAX_PAIRS, experiment" exp
   fi
@@ -528,6 +548,7 @@ cmd_run() {
     git diff --stat "$start" HEAD -- "$skill_rel" $PROTECT >&2
     exit 3
   fi
+  run_setup "the experiment"
   run_checks || {
     echo "CHECK_CMD failed. See 'experiment.sh help' for the two ways forward." >&2
     exit 4
