@@ -72,7 +72,9 @@ cmp -s .husky/post-rewrite "$tmp/edited" || { echo "FAIL: rewrote a hook someone
 { old_hook gate "$gate" | sed '$d'; echo "[ -x \"$gate\" ] && ./lint.sh && \"$gate\" \"\$@\""; } > "$tmp/chained"
 { old_hook gate "$gate" | sed -n 1,2p; echo "npm test || exit 1"; old_hook gate "$gate" | sed 1,2d; } > "$tmp/inserted"
 printf '%s' "$(cat "$tmp/inserted")" > "$tmp/unterminated"
-for e in chained inserted unterminated; do
+printf '%s' "$(old_hook gate "$gate")" > "$tmp/no-final-newline"
+{ old_hook gate "$gate"; echo; } > "$tmp/blank-line-added"
+for e in chained inserted unterminated no-final-newline blank-line-added; do
 	cp "$tmp/$e" .husky/pre-push
 	HOME="$tmp/home-without" "$script" >/dev/null
 	cmp -s .husky/pre-push "$tmp/$e" || { echo "FAIL: rewrote a hook someone had edited ($e)"; exit 1; }
@@ -91,6 +93,10 @@ old_hook gate "$gate" > .husky/pre-push; cp .husky/pre-push "$tmp/tracked"
 git add -f .husky/pre-push
 HOME="$tmp/home-without" "$script" >/dev/null
 cmp -s .husky/pre-push "$tmp/tracked" || { echo "FAIL: rewrote a tracked hook"; exit 1; }
+# If git cannot say whether the hook is tracked, it is left alone.
+echo corrupt > .git/index
+HOME="$tmp/home-without" "$script" >/dev/null 2>&1 || true
+cmp -s .husky/pre-push "$tmp/tracked" || { echo "FAIL: rewrote a hook when git could not read the index"; exit 1; }
 cd "$hr"
 
 # --- idempotent: second run adds no duplicate exclude line, no change ---

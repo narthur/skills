@@ -55,17 +55,19 @@ def head_ref(diff_range):
 
 def changed_files(diff_range):
     """Added/modified files (skip deletions — no 'after' file to review)."""
-    out = subprocess.run(["git", "diff", "--name-status", diff_range],
-                         capture_output=True, text=True).stdout
+    # -z: without it git quotes any non-ASCII name, and the quoted name is not a path.
+    out = subprocess.run(["git", "diff", "--name-status", "-z", diff_range],
+                         capture_output=True).stdout
+    fields = iter(os.fsdecode(out).split("\0"))
     files = []
-    for line in out.splitlines():
-        parts = line.split("\t")
-        if len(parts) < 2:
-            continue
-        status = parts[0]
-        if status.startswith("D"):
-            continue
-        files.append(parts[-1])  # for renames (Rxxx) the new path is last
+    for status in fields:
+        if not status:
+            continue  # after the final NUL
+        path = next(fields)
+        if status[0] in "RC":
+            path = next(fields)  # renames and copies name the old path first
+        if status[0] != "D":
+            files.append(path)
     return files
 
 
@@ -76,7 +78,7 @@ def file_lines(head, path):
         return None  # missing/unreadable
     if b"\0" in p.stdout[:8000]:
         return None  # binary, by git's own test
-    return p.stdout.count(b"\n") + (0 if p.stdout.endswith(b"\n") or not p.stdout else 1)
+    return len(p.stdout.splitlines())
 
 
 def _norm(line):
@@ -222,10 +224,16 @@ def _selftest():
                 f.write(data)
 
         git("init", "-q")
-        git("commit", "-q", "--allow-empty", "-m", "base")
+        write("old.py", b"moved = 1\n" * 3)
+        git("add", ".")
+        git("commit", "-q", "-m", "base")
+        # Git quotes both of these names unless asked not to.
+        git("mv", "old.py", "d\u00e9plac\u00e9.py")
+        write("caf\u00e9.py", b"v = 5\n")
         write("a.py", b"x = 1\ny = 2\n")
         write("latin1.py", b"# caf\xe9\nz = 3\nw = 4")
         write("latin1b.py", b"# caf\xe8\nz = 3\nw = 4")
+        write("cr.py", b"x\r" * 2501)  # old Mac line endings still count
         write("icon.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
         git("add", ".")
         git("commit", "-q", "-m", "change")
@@ -235,8 +243,9 @@ def _selftest():
         out = json.loads(p.stdout)
         assert out["unreadable_skipped"] == ["icon.png"], out
         assert [sorted(b["files"]) for b in out["batches"]] == [
-            ["a.py", "latin1.py", "latin1b.py"]], out
-        assert out["batches"][0]["lines"] == 8, out
+            ["a.py", "caf\u00e9.py", "d\u00e9plac\u00e9.py", "latin1.py", "latin1b.py"]], out
+        assert out["batches"][0]["lines"] == 12, out
+        assert [(f["file"], f["lines"]) for f in out["oversized_fallback"]] == [("cr.py", 2501)], out
         # They differ in one undecodable byte, so they are not the same edit.
         assert out["near_duplicates"] == {}, out
     print("ok")

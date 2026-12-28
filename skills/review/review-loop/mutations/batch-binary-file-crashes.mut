@@ -8,7 +8,7 @@ why:    `git show` was decoded as text, so one PNG on the branch raised UnicodeD
         return None  # missing/unreadable
     if b"\0" in p.stdout[:8000]:
         return None  # binary, by git's own test
-    return p.stdout.count(b"\n") + (0 if p.stdout.endswith(b"\n") or not p.stdout else 1)
+    return len(p.stdout.splitlines())
 --- new
     p = subprocess.run(["git", "show", f"{head}:{path}"],
                        capture_output=True, text=True)

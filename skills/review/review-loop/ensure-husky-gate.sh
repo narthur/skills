@@ -44,10 +44,8 @@ stale_delegator() {
 # Personal review-loop gate (local, untracked). Delegates to the global gate;
 # no-ops if the shared script is absent (e.g. on a teammate machine).
 [ -x "$HOME/.git-hooks/review-gate.sh" ] && "$HOME/.git-hooks/review-gate.sh" "$@"'
-	case "$(cat "$1")" in
-		"$second" | "$first") return 0 ;;
-	esac
-	return 1
+	# cmp, not "$(cat)": command substitution drops trailing newlines.
+	printf '%s\n' "$second" | cmp -s - "$1" || printf '%s\n' "$first" | cmp -s - "$1"
 }
 
 # install <hook-name> <absolute script path> <what it does>
@@ -55,8 +53,10 @@ install_delegator() {
 	local name="$1" script="$2" what="$3"
 	local hook="$root/.husky/$name"
 
+	# Replace only on a clear "untracked": if git fails, it may be team-owned.
+	local tracked
 	if stale_delegator "$hook" "$script" "$what" \
-		&& ! git -C "$root" ls-files --error-unmatch ".husky/$name" >/dev/null 2>&1; then
+		&& tracked=$(git -C "$root" ls-files -- ".husky/$name" 2>/dev/null) && [ -z "$tracked" ]; then
 		rm "$hook"
 	fi
 
