@@ -27,6 +27,6 @@ Nathan decided on 2026-12-28 to add an optional `SETUP_CMD` to `auto-research.co
 ## Consequences
 
 - Each pair costs two extra `SETUP_CMD` runs, so the command must be idempotent and fast. For package managers, that means an offline install from a warm cache (`pnpm install --frozen-lockfile --offline`).
-- After a failed setup or a revert, untracked state can be the other tree's until the next `start` or `run`, which runs setup first. The exit-6 message says so.
+- After a revert, or a setup that failed mid-pair, untracked state can be the other tree's until the next `start` or `run`, which runs setup first. The mid-pair exit-6 message and `help` say so.
 - A `SETUP_CMD` that fails, or that leaves different state on the two sides for reasons other than the trees, makes the run unreliable. A failing `SETUP_CMD` stops the run with exit 6, records nothing, and restores the tracked files.
 - `SETUP_CMD` is part of the conf, so changing it mid-run is refused like any other conf edit.
