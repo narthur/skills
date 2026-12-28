@@ -1,0 +1,8 @@
+target: skills/review/review-loop/batch-files.py
+verify: python3 skills/review/review-loop/batch-files.py --selftest
+expect: a binary or non-UTF-8 file crashes the run
+why:    `git show` was decoded as text, so one PNG on the branch raised UnicodeDecodeError before any batch was printed, and the review had to be batched by hand. It shipped, and surfaced on PinePeakDigital/taskratchet#1624.
+--- old
+    p = subprocess.run(["git", "show", f"{head}:{path}"], capture_output=True)
+--- new
+    p = subprocess.run(["git", "show", f"{head}:{path}"], capture_output=True, text=True)

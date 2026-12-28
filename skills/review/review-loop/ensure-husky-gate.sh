@@ -43,7 +43,9 @@ install_delegator() {
 		echo '#!/usr/bin/env sh'
 		echo "# Personal review-loop $what (local, untracked). Delegates to the global"
 		echo '# script; no-ops if that is absent (e.g. on a teammate machine).'
-		echo "[ -x \"$script\" ] && \"$script\" \"\$@\""
+		# `if`, not `[ -x … ] && …`: as the last command, that exits 1 when the script is
+		# absent, and a non-zero pre-push blocks every push.
+		echo "if [ -x \"$script\" ]; then \"$script\" \"\$@\"; fi"
 	} > "$hook"
 	chmod +x "$hook"
 

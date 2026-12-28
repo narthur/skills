@@ -26,6 +26,30 @@ grep -q 'carry-review.sh' .husky/post-rewrite || { echo "FAIL: post-rewrite dele
 grep -qxF '.husky/post-rewrite' .git/info/exclude || { echo "FAIL: post-rewrite not excluded"; exit 1; }
 [ -x .husky/post-rewrite ] || { echo "FAIL: post-rewrite not executable"; exit 1; }
 
+# --- the delegators run: absent script → no-op, present script → its verdict stands ---
+# HOME is baked into the hook when it is written, so each case is its own repo. git runs a
+# hook through husky's `sh -e`, and a non-zero exit from pre-push blocks the push.
+run_hook() { sh -e ".husky/$1" origin url </dev/null; }
+no="$tmp/no-gate"; mkdir -p "$no/.husky/_" "$tmp/home-without"; cd "$no"
+git init -q; git config core.hooksPath .husky/_
+HOME="$tmp/home-without" "$script" >/dev/null
+for h in pre-push post-rewrite; do
+	run_hook "$h" || { echo "FAIL: $h fails when its global script is absent"; exit 1; }
+done
+
+hg="$tmp/home-with"; mkdir -p "$hg/.git-hooks"
+yes="$tmp/with-gate"; mkdir -p "$yes/.husky/_"; cd "$yes"
+git init -q; git config core.hooksPath .husky/_
+HOME="$hg" "$script" >/dev/null
+printf '#!/bin/sh\necho "$@" > "%s/args"\nexit 0\n' "$tmp" > "$hg/.git-hooks/review-gate.sh"
+chmod +x "$hg/.git-hooks/review-gate.sh"
+run_hook pre-push || { echo "FAIL: pre-push fails when the gate passes"; exit 1; }
+[ "$(cat "$tmp/args")" = "origin url" ] || { echo "FAIL: the gate did not get the hook's arguments"; exit 1; }
+printf '#!/bin/sh\nexit 7\n' > "$hg/.git-hooks/review-gate.sh"
+rc=0; run_hook pre-push || rc=$?
+[ "$rc" = 7 ] || { echo "FAIL: a refusing gate does not block the push (exit $rc)"; exit 1; }
+cd "$hr"
+
 # --- idempotent: second run adds no duplicate exclude line, no change ---
 before=$(md5 -q .husky/pre-push 2>/dev/null || md5sum .husky/pre-push)
 "$script" >/dev/null
