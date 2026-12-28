@@ -95,8 +95,9 @@ HOME="$tmp/home-without" "$script" >/dev/null
 cmp -s .husky/pre-push "$tmp/tracked" || { echo "FAIL: rewrote a tracked hook"; exit 1; }
 # If git cannot say whether the hook is tracked, it is left alone.
 echo corrupt > .git/index
-HOME="$tmp/home-without" "$script" >/dev/null 2>&1 || true
+HOME="$tmp/home-without" "$script" >/dev/null 2>"$tmp/warning" || true
 cmp -s .husky/pre-push "$tmp/tracked" || { echo "FAIL: rewrote a hook when git could not read the index"; exit 1; }
+grep -q "blocks every push" "$tmp/warning" || { echo "FAIL: left a broken hook without saying so"; exit 1; }
 cd "$hr"
 
 # --- idempotent: second run adds no duplicate exclude line, no change ---

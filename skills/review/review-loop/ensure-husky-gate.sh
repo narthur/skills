@@ -53,11 +53,14 @@ install_delegator() {
 	local name="$1" script="$2" what="$3"
 	local hook="$root/.husky/$name"
 
-	# Replace only on a clear "untracked": if git fails, it may be team-owned.
-	local tracked
-	if stale_delegator "$hook" "$script" "$what" \
-		&& tracked=$(git -C "$root" ls-files -- ".husky/$name" 2>/dev/null) && [ -z "$tracked" ]; then
-		rm "$hook"
+	if stale_delegator "$hook" "$script" "$what"; then
+		# Replace only on a clear "untracked": otherwise it may be team-owned.
+		local tracked
+		if tracked=$(git -C "$root" ls-files -- ".husky/$name" 2>/dev/null) && [ -z "$tracked" ]; then
+			rm "$hook"
+		else
+			echo "review-gate: left $hook alone (tracked, or git could not say), but it fails without $script, and a failing pre-push blocks every push" >&2
+		fi
 	fi
 
 	if [ -f "$hook" ]; then

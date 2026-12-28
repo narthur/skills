@@ -97,15 +97,18 @@ def fingerprint(diff_range, path):
     # :(top) because `changed_files` yields repo-root-relative paths while a bare
     # pathspec resolves against the cwd, which is not the root when run from a subdir.
     p = subprocess.run(["git", "diff", "-U0", diff_range, "--", f":(top){path}"],
-                       capture_output=True, text=True, errors="surrogateescape")
+                       capture_output=True)
     if p.returncode != 0:
         return "", 0
-    lines = [_norm(l) for l in p.stdout.splitlines()
-             if l[:1] in ("+", "-") and not l.startswith(("+++", "---"))]
-    if not lines:
+    # Split on LF alone, as git does: a lone CR is content, and what follows it would
+    # otherwise lose its +/- sign and be dropped from both the hash and the count.
+    hunk = [l for l in p.stdout.split(b"\n")
+            if l[:1] in (b"+", b"-") and not l.startswith((b"+++", b"---"))]
+    if not hunk:
         return "", 0
-    text = "\n".join(lines).encode(errors="surrogateescape")
-    return hashlib.sha1(text).hexdigest(), len(lines)
+    text = "\n".join(_norm(l.decode(errors="surrogateescape")) for l in hunk)
+    return (hashlib.sha1(text.encode(errors="surrogateescape")).hexdigest(),
+            sum(len(l.splitlines()) for l in hunk))
 
 
 def collapse(sizes, prints, hunks=None):
@@ -234,6 +237,7 @@ def _selftest():
         write("latin1.py", b"# caf\xe9\nz = 3\nw = 4")
         write("latin1b.py", b"# caf\xe8\nz = 3\nw = 4")
         write("cr.py", b"x\r" * 2501)  # old Mac line endings still count
+        write("cr2.py", b"x\r" + b"y\r" * 2500)  # differs only after the first CR
         write("icon.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
         git("add", ".")
         git("commit", "-q", "-m", "change")
@@ -245,8 +249,10 @@ def _selftest():
         assert [sorted(b["files"]) for b in out["batches"]] == [
             ["a.py", "caf\u00e9.py", "d\u00e9plac\u00e9.py", "latin1.py", "latin1b.py"]], out
         assert out["batches"][0]["lines"] == 12, out
-        assert [(f["file"], f["lines"]) for f in out["oversized_fallback"]] == [("cr.py", 2501)], out
-        # They differ in one undecodable byte, so they are not the same edit.
+        assert [(f["file"], f["lines"]) for f in out["oversized_fallback"]] == [
+            ("cr.py", 2501), ("cr2.py", 2501)], out
+        # latin1 and latin1b differ in one undecodable byte, cr and cr2 after a CR:
+        # neither pair is the same edit.
         assert out["near_duplicates"] == {}, out
     print("ok")
 
