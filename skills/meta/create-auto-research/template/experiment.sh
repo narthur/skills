@@ -49,8 +49,13 @@ Usage: experiment.sh <command>
                  short hash, verdict, subject, metrics (;-joined medians),
                  checks-adjusted, measured ("5 samples" or "6 pairs"; empty
                  on revert REASON records, which measure nothing).
-  report         The current run against its baseline. Experiments with a
-                 Checks-adjusted trailer are listed first, for human review.
+  report         The current run's records, oldest first: each one's own
+                 MAIN_METRIC median, and for experiments the median of their
+                 pair gains (the verdict's "median gain") and their pair wins
+                 (pairs whose gain beats MIN_GAIN, as the keep rule counts).
+                 The total sums the kept experiments' median pair gains, an
+                 estimate. Experiments with a Checks-adjusted trailer are
+                 listed first, for human review.
 
 Exit codes: 0 kept / ok, 1 reverted, 2 usage or state error,
 3 protected files changed since start, 4 CHECK_CMD failed,
@@ -589,9 +594,9 @@ cmd_revert() {
 }
 
 # Columns: hash, verdict, subject, metrics, checks-adjusted, measured.
+history_fmt="%h%x09%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%s%x09%(trailers:key=Metric,valueonly,separator=%x3B)%x09%(trailers:key=Checks-adjusted,valueonly,separator=%x3B)%x09%(trailers:key=Measured,valueonly,separator=%x3B)"
 history_tsv() { # $@ = extra git log args
-  git log --format="%h%x09%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%s%x09%(trailers:key=Metric,valueonly,separator=%x3B)%x09%(trailers:key=Checks-adjusted,valueonly,separator=%x3B)%x09%(trailers:key=Measured,valueonly,separator=%x3B)" \
-    --grep="^$key\$" "$@"
+  git log --format="$history_fmt" --grep="^$key\$" "$@"
 }
 
 cmd_history() {
@@ -602,26 +607,83 @@ cmd_report() {
   start=$(run_start)
   [ -n "$start" ] || die "no run on this branch"
   local rows
-  rows=$(history_tsv --reverse "$start^..HEAD")
+  # history's columns, then the Samples trailer.
+  rows=$(git log --format="$history_fmt%x09%(trailers:key=Samples,valueonly,separator=%x3B)" \
+    --grep="^$key\$" --reverse "$start^..HEAD")
+  # Pair gains and wins are recomputed with the conf as it is now. run refuses
+  # a conf change mid-run, but report does not, so say when they would differ
+  # from the settings the verdicts used.
+  git diff --quiet "$start" -- "$conf" ||
+    echo "warning: auto-research.conf changed since the run started; pair gains and wins below use the current MAIN_DIRECTION and MIN_GAIN, which may not be the ones the verdicts used." >&2
   local adjusted
-  adjusted=$(printf '%s\n' "$rows" | awk -F'\t' '$5 != "" { print "  " $1 "  " $3 "\n      Checks-adjusted: " $5 }')
+  # The note runs from column 5 to the two after it (Measured, Samples), so a
+  # tab inside it does not cut it short.
+  adjusted=$(printf '%s\n' "$rows" | awk -F'\t' '$5 != "" {
+    n = $5; for (i = 6; i <= NF - 2; i++) n = n " " $i
+    print "  " $1 "  " $3 "\n      Checks-adjusted: " n }')
   if [ -n "$adjusted" ]; then
     echo "Checks adjusted, review these before merging:"
     echo "$adjusted"
     echo
   fi
-  printf '%s\n' "$rows" | awk -F'\t' -v main="$MAIN_METRIC" -v dir="$MAIN_DIRECTION" '
-    function get(set, k,   n, a, i, kv) { n = split(set, a, ";"); for (i = 1; i <= n; i++) { split(a[i], kv, "="); if (kv[1] == k) return kv[2] } return "" }
-    {
-      v = get($4, main)
-      if ($2 == "baseline") base = v
-      d = (v == "" || base == "") ? "" : sprintf("%+.4g", (dir == "higher") ? v - base : base - v)
-      printf "%-9s %-10s %-12s %s  [%s]\n", $1, (v == "" ? "-" : v), d, $3, $2
-      if ($2 ~ /^kept/) last = v
+  # Each experiment's gain is the median of its pair differences, the statistic
+  # run's verdict prints, never its median against the baseline's: the two were
+  # measured at different times, so drift between them would read as gain.
+  printf '%s\n' "$rows" | awk -F'\t' -v main="$MAIN_METRIC" -v dir="$MAIN_DIRECTION" -v mingain="$MIN_GAIN" '
+    function get(set, k,   n, a, i, p) {
+      n = split(set, a, ";")
+      for (i = 1; i <= n; i++) { p = index(a[i], "="); if (substr(a[i], 1, p - 1) == k) return substr(a[i], p + 1) }
+      return ""
     }
-    END { if (base != "" && last != "") printf "\n%s: %s -> %s (gain %+.4g)\n", main, base, last, (dir == "higher") ? last - base : base - last }'
+    function num(s) { return sprintf("%.6g", s) }
+    # places and sub_ are copies of those in judge: a difference is rounded to the
+    # decimals of its operands, so float error cannot show in a gain.
+    function places(s,   m, e, p, d) {
+      m = s; e = 0; p = match(s, /[eE]/)
+      if (p) { m = substr(s, 1, p - 1); e = substr(s, p + 1) + 0 }
+      p = index(m, "."); d = (p ? length(m) - p : 0) - e
+      return d > 0 ? d : 0
+    }
+    function sub_(a, b,   pa, pb) {
+      pa = places(a); pb = places(b)
+      return sprintf("%." (pa > pb ? pa : pb) "f", a - b) + 0
+    }
+    function lowmed(v, n,   s, i, j, t) {
+      for (i = 1; i <= n; i++) s[i] = v[i]
+      for (i = 2; i <= n; i++) for (j = i; j > 1 && s[j - 1] + 0 > s[j] + 0; j--) { t = s[j]; s[j] = s[j - 1]; s[j - 1] = t }
+      return s[int((n + 1) / 2)]
+    }
+    BEGIN { printf "%-9s %-12s %-10s %-5s %s\n", "commit", "median", "pair gain", "wins", "subject  [verdict]" }
+    {
+      v = get($4, main); gain = "-"; wins = "-"
+      # Samples is the last column: a tab in a Checks-adjusted note shifts the
+      # columns after it, but $NF still finds Samples.
+      sm = ($2 == "baseline") ? "" : get($NF, main)
+      if (sm != "") {
+        np = split(sm, pr, ","); w = 0; split("", g)
+        for (j = 1; j <= np; j++) {
+          split(pr[j], re, "/")
+          g[j] = (dir == "higher") ? sub_(re[2], re[1]) : sub_(re[1], re[2])
+          # A win is a pair whose gain, less MIN_GAIN, is above 0: the shift
+          # judge applies before its sign test, so the wins explain the verdict.
+          if (g[j] - mingain > 0) w++
+        }
+        mg = lowmed(g, np); gain = (mg > 0 ? "+" : "") num(mg); wins = w "/" np
+        # The total is summed at full precision and formatted once, by num,
+        # whose %.6g also hides float error in the sum.
+        if ($2 ~ /^kept/) { total += mg; nkept++ }
+      }
+      printf "%-9s %-12s %-10s %-5s %s  [%s]\n", $1, (v == "" ? "-" : v), gain, wins, $3, $2
+    }
+    END {
+      if (nkept) printf "\n%s: total gain %s over %d kept experiment%s (estimate: the sum of each kept experiment'"'"'s median pair gain)\n",
+        main, num(total), nkept, (nkept == 1 ? "" : "s")
+    }'
   echo
-  echo "Values are medians: of the baseline samples, and of each experiment's own measurements."
+  echo "median: the baseline's median, or the experiment's own median. Rows were measured at different times, so compare them only loosely."
+  echo "'-' marks what a record lacks: the baseline has no pairs, and a revert REASON record measured nothing."
+  echo "pair gain: the median, over the experiment's pairs, of its $MAIN_METRIC difference from the reference measured beside it (MIN_GAIN not subtracted); positive is better ($MAIN_DIRECTION is better)."
+  echo "wins: the pairs in which the experiment beat its reference by more than MIN_GAIN (MIN_GAIN subtracted, as the keep rule does)."
   echo "Merge with a merge commit, not a squash: the trailers are the only record."
 }
 
