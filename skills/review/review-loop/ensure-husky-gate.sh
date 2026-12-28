@@ -29,16 +29,23 @@ root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 excl="$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"
 mkdir -p "$(dirname "$excl")"
 
-# stale_delegator <hook file> <script basename>: is this exactly the four lines an older
+# stale_delegator <hook file> <script path> <what it does>: is this exactly what an older
 # version of this script wrote? Their last line was `[ -x script ] && script`, which exits
-# 1 when the script is absent, and a non-zero pre-push blocks every push.
+# 1 when the script is absent, and a non-zero pre-push blocks every push. Compared whole,
+# never by pattern: a match is deleted, so it must not match a hook someone has edited.
 stale_delegator() {
-	[ -f "$1" ] && [ "$(wc -l < "$1")" -eq 4 ] || return 1
+	[ -f "$1" ] || return 1
+	local second="#!/usr/bin/env sh
+# Personal review-loop $3 (local, untracked). Delegates to the global
+# script; no-ops if that is absent (e.g. on a teammate machine).
+[ -x \"$2\" ] && \"$2\" \"\$@\""
+	# The first version wrote only pre-push, with $HOME unexpanded.
+	local first='#!/usr/bin/env sh
+# Personal review-loop gate (local, untracked). Delegates to the global gate;
+# no-ops if the shared script is absent (e.g. on a teammate machine).
+[ -x "$HOME/.git-hooks/review-gate.sh" ] && "$HOME/.git-hooks/review-gate.sh" "$@"'
 	case "$(cat "$1")" in
-		'#!/usr/bin/env sh
-# Personal review-loop '*'
-# '*'no-ops if '*' absent (e.g. on a teammate machine).
-[ -x "'*"/$2"'" ] && "'*"/$2"'" "$@"') return 0 ;;
+		"$second" | "$first") return 0 ;;
 	esac
 	return 1
 }
@@ -48,7 +55,7 @@ install_delegator() {
 	local name="$1" script="$2" what="$3"
 	local hook="$root/.husky/$name"
 
-	if stale_delegator "$hook" "$(basename "$script")" \
+	if stale_delegator "$hook" "$script" "$what" \
 		&& ! git -C "$root" ls-files --error-unmatch ".husky/$name" >/dev/null 2>&1; then
 		rm "$hook"
 	fi

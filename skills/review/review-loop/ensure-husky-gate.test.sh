@@ -68,6 +68,16 @@ cp .husky/post-rewrite "$tmp/edited"
 HOME="$tmp/home-without" "$script" >/dev/null
 run_hook pre-push || { echo "FAIL: an old generated hook was not repaired"; exit 1; }
 cmp -s .husky/post-rewrite "$tmp/edited" || { echo "FAIL: rewrote a hook someone had edited"; exit 1; }
+# Edits that keep the hook at four lines, or at four newlines, are still edits.
+{ old_hook gate "$gate" | sed '$d'; echo "[ -x \"$gate\" ] && ./lint.sh && \"$gate\" \"\$@\""; } > "$tmp/chained"
+{ old_hook gate "$gate" | sed -n 1,2p; echo "npm test || exit 1"; old_hook gate "$gate" | sed 1,2d; } > "$tmp/inserted"
+printf '%s' "$(cat "$tmp/inserted")" > "$tmp/unterminated"
+for e in chained inserted unterminated; do
+	cp "$tmp/$e" .husky/pre-push
+	HOME="$tmp/home-without" "$script" >/dev/null
+	cmp -s .husky/pre-push "$tmp/$e" || { echo "FAIL: rewrote a hook someone had edited ($e)"; exit 1; }
+done
+rm .husky/pre-push
 # The first version of the script worded it differently and left $HOME unexpanded.
 cat > .husky/pre-push <<'HOOK'
 #!/usr/bin/env sh
