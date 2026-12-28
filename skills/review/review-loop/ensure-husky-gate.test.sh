@@ -68,6 +68,15 @@ cp .husky/post-rewrite "$tmp/edited"
 HOME="$tmp/home-without" "$script" >/dev/null
 run_hook pre-push || { echo "FAIL: an old generated hook was not repaired"; exit 1; }
 cmp -s .husky/post-rewrite "$tmp/edited" || { echo "FAIL: rewrote a hook someone had edited"; exit 1; }
+# The first version of the script worded it differently and left $HOME unexpanded.
+cat > .husky/pre-push <<'HOOK'
+#!/usr/bin/env sh
+# Personal review-loop gate (local, untracked). Delegates to the global gate;
+# no-ops if the shared script is absent (e.g. on a teammate machine).
+[ -x "$HOME/.git-hooks/review-gate.sh" ] && "$HOME/.git-hooks/review-gate.sh" "$@"
+HOOK
+HOME="$tmp/home-without" "$script" >/dev/null
+HOME="$tmp/home-without" run_hook pre-push || { echo "FAIL: the first version's hook was not repaired"; exit 1; }
 old_hook gate "$gate" > .husky/pre-push; cp .husky/pre-push "$tmp/tracked"
 git add -f .husky/pre-push
 HOME="$tmp/home-without" "$script" >/dev/null

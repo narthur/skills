@@ -9,9 +9,9 @@
 # carry-review.sh is referenced at its versioned home in the skill rather than
 # copied into ~/.git-hooks, which is untracked in either dotfiles repo.
 #
-# No-op unless this is a husky repo lacking a delegator. Never modifies an existing
-# hook (it may be tracked and team-owned) — just warns. The one exception is an
-# untracked hook that is byte for byte what an older version of this script wrote. Called by review-loop at
+# No-op unless this is a husky repo lacking a delegator, or holding an untracked one
+# that an older version of this script wrote, which it replaces. Never modifies any
+# other existing hook (it may be tracked and team-owned) — just warns. Called by review-loop at
 # Step 0.
 set -euo pipefail
 
@@ -29,19 +29,26 @@ root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 excl="$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"
 mkdir -p "$(dirname "$excl")"
 
+# stale_delegator <hook file> <script basename>: is this exactly the four lines an older
+# version of this script wrote? Their last line was `[ -x script ] && script`, which exits
+# 1 when the script is absent, and a non-zero pre-push blocks every push.
+stale_delegator() {
+	[ -f "$1" ] && [ "$(wc -l < "$1")" -eq 4 ] || return 1
+	case "$(cat "$1")" in
+		'#!/usr/bin/env sh
+# Personal review-loop '*'
+# '*'no-ops if '*' absent (e.g. on a teammate machine).
+[ -x "'*"/$2"'" ] && "'*"/$2"'" "$@"') return 0 ;;
+	esac
+	return 1
+}
+
 # install <hook-name> <absolute script path> <what it does>
 install_delegator() {
 	local name="$1" script="$2" what="$3"
 	local hook="$root/.husky/$name"
 
-	local header
-	header=$(printf '%s\n' '#!/usr/bin/env sh' \
-		"# Personal review-loop $what (local, untracked). Delegates to the global" \
-		'# script; no-ops if that is absent (e.g. on a teammate machine).')
-	# As the last command this exits 1 when the script is absent, and a non-zero
-	# pre-push blocks every push. Hence the `if` below, and the repair of old hooks.
-	local old_call="[ -x \"$script\" ] && \"$script\" \"\$@\""
-	if [ -f "$hook" ] && [ "$(cat "$hook")" = "$header"$'\n'"$old_call" ] \
+	if stale_delegator "$hook" "$(basename "$script")" \
 		&& ! git -C "$root" ls-files --error-unmatch ".husky/$name" >/dev/null 2>&1; then
 		rm "$hook"
 	fi
@@ -53,7 +60,9 @@ install_delegator() {
 	fi
 
 	{
-		echo "$header"
+		echo '#!/usr/bin/env sh'
+		echo "# Personal review-loop $what (local, untracked). Delegates to the global"
+		echo '# script; no-ops if that is absent (e.g. on a teammate machine).'
 		echo "if [ -x \"$script\" ]; then \"$script\" \"\$@\"; fi"
 	} > "$hook"
 	chmod +x "$hook"
