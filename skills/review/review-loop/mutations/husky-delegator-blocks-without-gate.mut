@@ -1,0 +1,8 @@
+target: skills/review/review-loop/ensure-husky-gate.sh
+verify: bash skills/review/review-loop/ensure-husky-gate.test.sh
+expect: FAIL: pre-push fails when its global script is absent
+why:    the delegator's last command was `[ -x script ] && script`, which exits 1 when the script is absent. The hook's own comment promised a no-op there, but husky failed the hook and every push from that machine was blocked. It shipped, and surfaced on PinePeakDigital/taskratchet#1624.
+--- old
+		echo "if [ -x \"$script\" ]; then \"$script\" \"\$@\"; fi"
+--- new
+		echo "[ -x \"$script\" ] && \"$script\" \"\$@\""

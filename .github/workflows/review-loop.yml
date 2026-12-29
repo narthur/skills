@@ -214,11 +214,12 @@ jobs:
       # Raised from 14 to 15 deliberately: mutation-unmutated-tracked-file-unnamed, for a
       # changed tracked file no report covers. Raised from 15 to 18 deliberately: three for
       # PR #20's CodeRabbit fixes (a quoted diff path, stderr read after stdout, a stale
-      # verify verdict kept).
+      # verify verdict kept). Raised from 18 to 20 deliberately: batch-binary-file-crashes and
+      # husky-delegator-blocks-without-gate, both found reviewing taskratchet#1624.
       - name: no catalog entry has gone missing
         run: |
           n=$(ls skills/review/review-loop/mutations/*.mut | wc -l | tr -d ' ')
-          [ "$n" -ge 18 ] || { echo "only $n mutations, expected at least 18 — was one deleted?"; exit 1; }
+          [ "$n" -ge 20 ] || { echo "only $n mutations, expected at least 20 — was one deleted?"; exit 1; }
           echo "$n mutations present"
 
       # looper on PATH for the same reason as above: the entries that verify through the Stop

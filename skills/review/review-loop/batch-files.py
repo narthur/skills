@@ -38,9 +38,11 @@ bin-packing — batches are a soft budget, not a constraint to minimize.
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 
 
 def head_ref(diff_range):
@@ -53,26 +55,30 @@ def head_ref(diff_range):
 
 def changed_files(diff_range):
     """Added/modified files (skip deletions — no 'after' file to review)."""
-    out = subprocess.run(["git", "diff", "--name-status", diff_range],
-                         capture_output=True, text=True).stdout
+    # -z: without it git quotes any non-ASCII name, and the quoted name is not a path.
+    out = subprocess.run(["git", "diff", "--name-status", "-z", diff_range],
+                         capture_output=True).stdout
+    fields = iter(os.fsdecode(out).split("\0"))
     files = []
-    for line in out.splitlines():
-        parts = line.split("\t")
-        if len(parts) < 2:
-            continue
-        status = parts[0]
-        if status.startswith("D"):
-            continue
-        files.append(parts[-1])  # for renames (Rxxx) the new path is last
+    for status in fields:
+        if not status:
+            continue  # after the final NUL
+        path = next(fields)
+        if status[0] in "RC":
+            path = next(fields)  # renames and copies name the old path first
+        if status[0] != "D":
+            files.append(path)
     return files
 
 
 def file_lines(head, path):
-    p = subprocess.run(["git", "show", f"{head}:{path}"],
-                       capture_output=True, text=True)
+    # Bytes, not text: decoding a PNG, or source that is not UTF-8, raises.
+    p = subprocess.run(["git", "show", f"{head}:{path}"], capture_output=True)
     if p.returncode != 0:
-        return None  # binary/missing/unreadable
-    return p.stdout.count("\n") + (0 if p.stdout.endswith("\n") or not p.stdout else 1)
+        return None  # missing/unreadable
+    if b"\0" in p.stdout[:8000]:
+        return None  # binary, by git's own test
+    return len(p.stdout.splitlines())
 
 
 def _norm(line):
@@ -91,14 +97,18 @@ def fingerprint(diff_range, path):
     # :(top) because `changed_files` yields repo-root-relative paths while a bare
     # pathspec resolves against the cwd, which is not the root when run from a subdir.
     p = subprocess.run(["git", "diff", "-U0", diff_range, "--", f":(top){path}"],
-                       capture_output=True, text=True)
+                       capture_output=True)
     if p.returncode != 0:
         return "", 0
-    lines = [_norm(l) for l in p.stdout.splitlines()
-             if l[:1] in ("+", "-") and not l.startswith(("+++", "---"))]
-    if not lines:
+    # Split on LF alone, as git does: a lone CR is content, and what follows it would
+    # otherwise lose its +/- sign and be dropped from both the hash and the count.
+    hunk = [l for l in p.stdout.split(b"\n")
+            if l[:1] in (b"+", b"-") and not l.startswith((b"+++", b"---"))]
+    if not hunk:
         return "", 0
-    return hashlib.sha1("\n".join(lines).encode()).hexdigest(), len(lines)
+    text = "\n".join(_norm(l.decode(errors="surrogateescape")) for l in hunk)
+    return (hashlib.sha1(text.encode(errors="surrogateescape")).hexdigest(),
+            sum(len(l.splitlines()) for l in hunk))
 
 
 def collapse(sizes, prints, hunks=None):
@@ -203,6 +213,47 @@ def _selftest():
     kept, dups = collapse([("a", 10), ("b", 10)], {"a": "", "b": ""})
     assert sorted(p for p, _ in kept) == ["a", "b"], kept
     assert dups == {}, dups
+
+    # End to end over bytes that are not UTF-8. A PNG is named as skipped, and a
+    # Latin-1 source file is still a file to review; either one used to crash the run.
+    with tempfile.TemporaryDirectory() as d:
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                           cwd=d, check=True, capture_output=True)
+
+        def write(name, data):
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(data)
+
+        git("init", "-q")
+        write("old.py", b"moved = 1\n" * 3)
+        git("add", ".")
+        git("commit", "-q", "-m", "base")
+        # Git quotes both of these names unless asked not to.
+        git("mv", "old.py", "d\u00e9plac\u00e9.py")
+        write("caf\u00e9.py", b"v = 5\n")
+        write("a.py", b"x = 1\ny = 2\n")
+        write("latin1.py", b"# caf\xe9\nz = 3\nw = 4")
+        write("latin1b.py", b"# caf\xe8\nz = 3\nw = 4")
+        write("cr.py", b"x\r" * 2501)  # old Mac line endings still count
+        write("cr2.py", b"x\r" + b"y\r" * 2500)  # differs only after the first CR
+        write("icon.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+        git("add", ".")
+        git("commit", "-q", "-m", "change")
+        p = subprocess.run([sys.executable, os.path.abspath(__file__), "HEAD~1...HEAD"],
+                           cwd=d, capture_output=True, text=True)
+        assert p.returncode == 0, f"a binary or non-UTF-8 file crashes the run: {p.stderr}"
+        out = json.loads(p.stdout)
+        assert out["unreadable_skipped"] == ["icon.png"], out
+        assert [sorted(b["files"]) for b in out["batches"]] == [
+            ["a.py", "caf\u00e9.py", "d\u00e9plac\u00e9.py", "latin1.py", "latin1b.py"]], out
+        assert out["batches"][0]["lines"] == 12, out
+        assert [(f["file"], f["lines"]) for f in out["oversized_fallback"]] == [
+            ("cr.py", 2501), ("cr2.py", 2501)], out
+        # latin1 and latin1b differ in one undecodable byte, cr and cr2 after a CR:
+        # neither pair is the same edit.
+        assert out["near_duplicates"] == {}, out
     print("ok")
 
 

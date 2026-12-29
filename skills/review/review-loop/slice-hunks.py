@@ -12,9 +12,11 @@ findings cite and nothing else — the deterministic version of SKILL Step 6's
 
 Self-check: `slice-hunks.py --selftest`.
 """
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections import defaultdict
 
 
@@ -35,7 +37,7 @@ def _overlaps(r, start, end):
 def slice_file(diff_range, path, ranges):
     diff = subprocess.run(
         ["git", "diff", diff_range, "--", path],
-        capture_output=True, text=True,
+        capture_output=True, text=True, errors="replace",
     ).stdout
     if not diff.strip():
         return None
@@ -79,6 +81,22 @@ def _selftest():
     assert _overlaps((10, 20), 10, 10)
     assert not _overlaps((10, 20), 21, 30)
     assert not _overlaps((10, 20), 1, 9)
+    # Source that is not UTF-8 slices like any other.
+    with tempfile.TemporaryDirectory() as d:
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                           cwd=d, check=True, capture_output=True)
+
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "base")
+        with open(os.path.join(d, "a.py"), "wb") as f:
+            f.write(b"# caf\xe9\nz = 3\n")
+        git("add", ".")
+        git("commit", "-q", "-m", "change")
+        p = subprocess.run([sys.executable, os.path.abspath(__file__), "HEAD~1...HEAD", "a.py:2"],
+                           cwd=d, capture_output=True, text=True)
+        assert p.returncode == 0 and "+z = 3" in p.stdout, f"non-UTF-8 source: {p.stderr}"
     print("ok")
 
 
