@@ -3,8 +3,10 @@
 # come from files in the tree, or from fixed sequences outside it, then walks
 # the state checks, keep and revert on constant metrics, tampering,
 # checks-adjusted, the report and history, restoring the experiment after a
-# failure, and one fixed-sequence scenario per metric type from the ADR
-# (docs/adr/0001-auto-research-keep-rule.md). Nothing here is random.
+# failure, one fixed-sequence scenario per metric type from the ADR
+# (docs/adr/0001-auto-research-keep-rule.md), and SETUP_CMD (empty, before
+# the check, after every swap, exit 6 on failure; ADR 0002). Nothing here is
+# random.
 # Run both: bash test/test-experiment.sh
 #           BASH_BIN=/bin/bash /bin/bash test/test-experiment.sh   (bash 3.2)
 set -euo pipefail
@@ -59,6 +61,10 @@ emit score
 [ ! -f dup ] || echo "score=1"
 [ ! -f gen ] || echo x >generated
 [ ! -f move ] || git commit --quiet --allow-empty -m moved
+# imports lists modules the code needs installed in the untracked node_mods, as
+# code fails without its dependencies; deps counts what is installed there.
+for m in $(cat imports 2>/dev/null); do [ -f "node_mods/$m" ] || { echo "cannot find module $m" >&2; exit 1; }; done
+[ ! -f imports ] || echo "deps=$(ls node_mods | wc -l | tr -d ' ')"
 [ -f nocalls ] || emit calls
 emit tests
 emit mem
@@ -877,6 +883,109 @@ measured
 [ $rc -eq 2 ] && grep -q 'the experiment changes submodule mod newsub,' <<<"$out" && [ "$(measures)" = 0 ] &&
   [ "$(git rev-parse HEAD)" = "$before" ] && [ -z "$(git status --porcelain)" ] &&
   ok "an experiment that changes a submodule is refused before measuring" || bad "submodule rc=$rc $(measures) $out"
+
+# --- SETUP_CMD: untracked state per tree -----------------------------------
+# deps is a tracked lockfile, node_mods the ignored install it makes. The
+# experiment drops the dependency nock, which the reference still imports.
+git switch --quiet main
+git config --unset diff.ignoreSubmodules
+unset SEQ_DIR
+setup_conf() { # $1 = SETUP_CMD
+  cat >"$d/auto-research.conf" <<EOF
+NAME=demo
+MAIN_METRIC=deps
+MAIN_DIRECTION=lower
+MIN_GAIN=0
+GUARDS=""
+SETUP_CMD='$1'
+CHECK_CMD='[ -z "\${CHECK_LOG:-}" ] || echo check >>"\$CHECK_LOG"; for m in \$(cat imports); do test -f "node_mods/\$m"; done'
+EOF
+}
+# Logs "setup", fails on the SETUP_FAIL_AT-th setup when set, edits the tracked
+# file .gitignore on the SETUP_TOUCH_AT-th, then installs deps.
+# shellcheck disable=SC2016 # expanded by the runner's bash -c, not here
+install_cmd='[ -z "${CHECK_LOG:-}" ] || echo setup >>"$CHECK_LOG"; sleep "${SETUP_SLEEP:-0}"; [ -z "${SETUP_FAIL_AT:-}" ] || [ "$(grep -cx setup "$CHECK_LOG")" != "$SETUP_FAIL_AT" ] || exit 1; [ -z "${SETUP_TOUCH_AT:-}" ] || [ "$(grep -cx setup "$CHECK_LOG")" != "$SETUP_TOUCH_AT" ] || echo touched >>.gitignore; rm -rf node_mods; mkdir node_mods; for m in $(cat deps); do touch "node_mods/$m"; done'
+log_line() { sed -n "$1p" "$check_log"; }
+setup_count() { grep -cx setup "$check_log" || true; }
+
+# Empty SETUP_CMD: nothing is set up, as before. With the experiment's
+# dependencies installed, the reference cannot find nock: exit 5.
+setup_conf ""
+echo node_mods >>.gitignore
+echo "a b nock" >deps
+echo "a b nock" >imports
+echo nodeps >variant
+git add -A && git commit --quiet -m "setup conf, empty"
+rm -rf node_mods && mkdir node_mods && touch node_mods/a node_mods/b node_mods/nock
+: >"$check_log"
+CHECK_LOG=$check_log fresh_start
+[ $rc -eq 0 ] && [ "$(checks)" = 1 ] && [ "$(log_line 1)" = check ] && ! grep -q '^setup' <<<"$out" ||
+  bad "empty SETUP_CMD start rc=$rc $(cat "$check_log") $out"
+experiment "perf: drop nock, no setup" variant=nonock deps="a b" imports="a b"
+rm node_mods/nock
+measured
+[ $rc -eq 5 ] && grep -q 'cannot find module nock' <<<"$out" && grep -q 'measure.sh exited 1 on pair 1/8, reference' <<<"$out" &&
+  [ "$(checks)" = 1 ] && [ "$(log_line 1)" = check ] && ! grep -q '^setup' <<<"$out" && [ -z "$(tr_ Verdict)" ] &&
+  ok "empty SETUP_CMD sets nothing up: the reference misses a dependency only the experiment dropped" || bad "empty SETUP_CMD rc=$rc $(cat "$check_log") $out"
+code revert "no setup"
+[ $rc -eq 1 ] || bad "no setup revert rc=$rc $out"
+
+# With SETUP_CMD, a fresh checkout (no node_mods) starts: setup runs before
+# the check, which needs the install, and its time is not counted.
+git switch --quiet main
+setup_conf "$install_cmd"
+git add -A && git commit --quiet -m "setup conf"
+rm -rf node_mods
+: >"$check_log"
+SETUP_SLEEP=1 CHECK_LOG=$check_log fresh_start
+[ $rc -eq 0 ] && [ "$(log_line 1)" = setup ] && [ "$(log_line 2)" = check ] && [ "$(setup_count)" = 1 ] &&
+  grep -q '\(^\|;\)deps=3\(;\|$\)' <<<"$(tr_ Metric)" &&
+  ok "start runs SETUP_CMD before CHECK_CMD on a fresh checkout" || bad "setup start rc=$rc $(cat "$check_log") $(tr_ Metric) $out"
+grep -Eq 'took about 0\.[0-9] s and the check 0\.[0-9] s; setup took 1\.[0-9] s' <<<"$out" &&
+  grep -Eq 'Expected cost per experiment: about [0-9]+ s \(1 check, 5 setups, 4 measurements\)' <<<"$out" &&
+  ok "start leaves SETUP_CMD's time out of the measurement and check times, and counts it in the cost" || bad "setup time counted: $out"
+
+# Each side is measured with its own install: 3 deps against 2, kept after two
+# pairs. Setup runs before the check, then after each of the 4 swaps.
+experiment "perf: drop nock" variant=nonock deps="a b" imports="a b"
+measured
+[ $rc -eq 0 ] && [ "$(tr_ Samples | cut -d';' -f1)" = "deps=3/2,3/2" ] && [ "$(log_line 1)" = setup ] && [ "$(log_line 2)" = check ] &&
+  [ "$(setup_count)" = 5 ] && [ -f node_mods/a ] && [ -f node_mods/b ] && [ ! -e node_mods/nock ] && [ -z "$(git status --porcelain)" ] &&
+  ok "SETUP_CMD after every swap measures a dependency removal on both sides" || bad "setup run rc=$rc $(setup_count) setups $(tr_ Samples) $out"
+
+# A failing SETUP_CMD stops with exit 6 and records nothing: before the check
+# (which never runs), on the reference (restored from the swap), and back on
+# the experiment.
+experiment "perf: drop b" variant=nob deps="a" imports="a"
+for at in 1 2 3; do
+  case $at in 1) where="the experiment" ;; 2) where="pair 1/8, reference" ;; 3) where="pair 1/8, back to the experiment" ;; esac
+  : >"$check_log"
+  SETUP_FAIL_AT=$at CHECK_LOG=$check_log code run
+  [ $rc -eq 6 ] && grep -Fq "SETUP_CMD failed on $where; nothing recorded" <<<"$out" && [ -z "$(tr_ Verdict)" ] &&
+    [ "$(cat variant)" = nob ] && [ -z "$(git status --porcelain)" ] && [ ! -e .git/auto-research-swap ] &&
+    { [ $at != 1 ] || ! grep -qx check "$check_log"; } &&
+    ok "a SETUP_CMD failing on $where records nothing and leaves the experiment checked out" ||
+    bad "setup fail at $at rc=$rc $(cat variant) $(git status --porcelain) $(cat "$check_log") $out"
+done
+# A SETUP_CMD that edits a tracked file on the reference is refused, and the
+# experiment is restored.
+: >"$check_log"
+SETUP_TOUCH_AT=2 CHECK_LOG=$check_log code run
+[ $rc -eq 2 ] && grep -q 'SETUP_CMD or measure.sh changed tracked files while measuring the reference' <<<"$out" &&
+  [ -z "$(tr_ Verdict)" ] && [ "$(cat variant)" = nob ] && [ -z "$(git status --porcelain)" ] && [ ! -e .git/auto-research-swap ] &&
+  ok "a SETUP_CMD that edits a tracked file on the reference records nothing" || bad "setup touch rc=$rc $(git status --porcelain) $out"
+measured
+[ $rc -eq 0 ] && [ "$(tr_ Samples | cut -d';' -f1)" = "deps=2/1,2/1" ] && ok "the run after a SETUP_CMD failure measures normally" || bad "after setup fail rc=$rc $(tr_ Samples) $out"
+
+# A failing SETUP_CMD in start exits 6 before the check, makes no branch and
+# commits nothing.
+git switch --quiet main
+head=$(git rev-parse HEAD)
+: >"$check_log"
+SETUP_FAIL_AT=1 CHECK_LOG=$check_log fresh_start
+[ $rc -eq 6 ] && grep -Fq 'SETUP_CMD failed on the current code; nothing recorded' <<<"$out" && ! grep -qx check "$check_log" &&
+  [ "$(git branch --show-current)" = main ] && [ "$(git rev-parse HEAD)" = "$head" ] &&
+  ok "a SETUP_CMD failing in start records nothing" || bad "setup fail in start rc=$rc $(git branch --show-current) $out"
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
