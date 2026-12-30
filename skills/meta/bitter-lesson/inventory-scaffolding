@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Emits a structured inventory of Claude Code scaffolding (skills, hooks, settings)
+# Emits a structured inventory of Claude Code scaffolding (skills, rules, hooks, settings)
 # for the bitter-lesson audit. One JSON object per line under labeled sections.
 
 USER_SKILLS="$HOME/.claude/skills"
@@ -36,14 +36,16 @@ emit_skills() {
       lines=0
     fi
     files="$(find "$skill" -type f | wc -l | tr -d ' ')"
+    # Below, read each pipe to the end (no grep -q or head): under pipefail, closing it early on a
+    # skill with thousands of files kills the script or gives a false negative.
     # has_scripts: any executable file, or any non-markdown file outside references/
-    if find "$skill" -type f \( -perm -u+x -o ! -name '*.md' \) ! -path '*/references/*' | grep -q .; then
+    if find "$skill" -type f \( -perm -u+x -o ! -name '*.md' \) ! -path '*/references/*' | grep . >/dev/null; then
       has_scripts=true
     else
       has_scripts=false
     fi
     # most recent mtime of any file in the skill dir (staleness signal)
-    mtime="$(find "$skill" -type f -exec stat -f '%m' {} \; 2>/dev/null | sort -nr | head -1)"
+    mtime="$(find "$skill" -type f -exec stat -f '%m' {} \; 2>/dev/null | sort -nr | sed -n 1p)"
     if [ -n "$mtime" ]; then
       mtime="$(date -r "$mtime" '+%Y-%m-%d' 2>/dev/null || echo unknown)"
     else
@@ -67,6 +69,17 @@ echo "=== SKILLS_PROJECT ==="
 if [ "$PROJ_SKILLS" != "$USER_SKILLS" ]; then
   emit_skills "$PROJ_SKILLS" project
 fi
+
+echo "=== RULES ==="
+for src in "$HOME/.claude/CLAUDE.md" "$HOME"/.claude/projects/*/memory/ \
+           "$USER_SKILLS/pilot/sources.md" "$USER_SKILLS/pilot/decisions.md"; do
+  [ -e "$src" ] || continue
+  find "$src" -name '*.md' | sort | while IFS= read -r f; do
+    jq -nc --arg path "$f" --argjson lines "$(wc -l < "$f" | tr -d ' ')" \
+      --argjson bytes "$(wc -c < "$f" | tr -d ' ')" --arg mtime "$(date -r "$f" '+%Y-%m-%d')" \
+      '{path:$path, lines:$lines, bytes:$bytes, last_modified:$mtime}'
+  done
+done
 
 echo "=== HOOKS ==="
 if [ -f "$SETTINGS" ]; then
