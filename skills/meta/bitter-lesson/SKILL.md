@@ -120,7 +120,9 @@ Be honest about uncertainty and about any category you sampled rather than fully
 
 Then review the rules. Read every file in the inventory's `RULES` section and give each rule in it
 a DELETE, MERGE, or KEEP proposal, per "Reviewing rules" in `references/audit-criteria.md`. List rules that
-are stale, duplicated, or already enforced by a hook first.
+are stale, never loaded, duplicated, or already enforced by a hook first. `RULES` omits a source that
+doesn't exist, so if global CLAUDE.md, the memory folders, or either pilot file is absent, report it as
+not reviewed.
 
 Hooks and settings are triaged only where a skill or rule overlaps them; their health is `/doctor`'s
 job (see Scope). Pass through anything `/doctor` flagged that you're not acting on, so the
@@ -153,7 +155,8 @@ Present the report and ask which actions to take. Then:
 - **MERGE (skill)** — fold per the plan, then refine the survivor.
 - **DELETE / MERGE (rule)** — edit the rule's file. When a memory file is removed or merged, update its
   line in that folder's `MEMORY.md` too. Record the outcome in the audit log only: memories are
-  private and this skill's repo is public.
+  private and this skill's repo is public. For the same reason, never merge a private rule into a skill
+  in a public repo.
 - Record confirmed skill deletions/merges in `references/native-capabilities.md`
   ("Superseded-in-this-setup") so they're not re-proposed.
 
@@ -168,7 +171,8 @@ reasonable way to keep this from going stale — offer it, don't impose it.
 - The whole-library scan is parallelizable — for a thorough pass, dispatch `Explore`/`Agent`
   readers across batches of skills and rule files and have each return verdicts, rather than
   reading hundreds of files inline. Compare rules across batches yourself, since a reader can't see
-  duplicates outside its own batch.
+  duplicates outside its own batch. Tell each reader to return proposals only and change no file: it
+  doesn't see the constraints above.
 - Weight recent friction heavily. A skill Nathan complained about last week is a better lead
   than one that's merely long.
 - Resist the urge to delete correctness guardrails just because the model "could" do it — that

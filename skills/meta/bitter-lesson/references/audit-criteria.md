@@ -62,13 +62,17 @@ List these first:
 
 - **Stale → DELETE.** What it describes was abandoned, removed, or fixed. Check the thing itself (the
   file, job, tool, or decision); age alone is not evidence. Memories sometimes record that another
-  rule is stale. Example: a memory noted in 2026-10 that global CLAUDE.md still pointed at a file from
-  an abandoned experiment, and the rule was still loading at the end of December.
+  rule is stale. Example: a memory says a tool was uninstalled, but global CLAUDE.md still tells every
+  session to run it. An entry that exists to record that something is dead or was declined is not
+  stale: KEEP it while it stops the thing from being tried or suggested again.
+- **Never loads → MERGE.** A project's memories load only for sessions in that project's path, which the
+  folder name encodes (`-Users-me-code-app` is `/Users/me/code/app`). If the project moved, they
+  load nowhere. Propose moving each rule that still holds into the memory folder for the project's
+  current path, and DELETE the rest.
 - **Duplicated → MERGE, or DELETE the redundant copy.** Another rule or a skill already says it.
-  Example: two memories in one folder recording the same fact about one person, filed under a
-  nickname and a full name. Name the survivor and any detail it must absorb. A project's memories
-  load only for that project, so copies in two folders are redundant only if the survivor loads
-  everywhere the rule is needed.
+  Example: two memories in one folder recording the same build quirk under different file names. Name
+  the survivor and any detail it must absorb. A project's memories load only for that project, so
+  copies in two folders are redundant only if the survivor loads everywhere the rule is needed.
 - **Enforced by a hook → DELETE.** Read the hook and confirm that it is registered in `settings.json`
   and covers the whole rule. The 2026-06-19 audit found a guard hook that existed but wasn't
   registered.
