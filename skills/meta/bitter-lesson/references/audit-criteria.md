@@ -65,10 +65,13 @@ List these first:
   rule is stale. Example: a memory says a tool was uninstalled, but global CLAUDE.md still tells every
   session to run it. An entry that exists to record that something is dead or was declined is not
   stale: KEEP it while it stops the thing from being tried or suggested again.
-- **Never loads → MERGE.** A project's memories load only for sessions in that project's path, which the
-  folder name encodes (`-Users-me-code-app` is `/Users/me/code/app`). If the project moved, they
-  load nowhere. Propose moving each rule that still holds into the memory folder for the project's
-  current path, and DELETE the rest.
+- **Never loads → MERGE.** A project's memories load only for sessions in that project's path, so if the
+  project moved or was removed, they load nowhere. The folder is named after the path with every
+  non-alphanumeric character turned into `-`, so don't decode the name: `-Users-me-code-my-app` could be
+  `code/my-app`, `code/my.app`, or `code/my/app`. Treat it as never loading only when no existing directory
+  encodes to that name; if unsure, KEEP and say so. Propose moving each rule that still holds to where
+  it will load: the memory folder for the project's current path, or global CLAUDE.md if the project is gone
+  and the rule applies elsewhere. DELETE the rest.
 - **Duplicated → MERGE, or DELETE the redundant copy.** Another rule or a skill already says it.
   Example: two memories in one folder recording the same build quirk under different file names. Name
   the survivor and any detail it must absorb. A project's memories load only for that project, so

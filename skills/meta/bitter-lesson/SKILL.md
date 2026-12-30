@@ -154,7 +154,8 @@ Present the report and ask which actions to take. Then:
 - **SIMPLIFY / FIX** — invoke the `refine-skill` skill on each, one at a time.
 - **MERGE (skill)** — fold per the plan, then refine the survivor.
 - **DELETE / MERGE (rule)** — edit the rule's file. When a memory file is removed or merged, update its
-  line in that folder's `MEMORY.md` too. Record the outcome in the audit log only: memories are
+  line in that folder's `MEMORY.md` too. When one moves to another folder, also add its line to the
+  `MEMORY.md` there, creating it if needed. Record the outcome in the audit log only: memories are
   private and this skill's repo is public. For the same reason, never merge a private rule into a skill
   in a public repo.
 - Record confirmed skill deletions/merges in `references/native-capabilities.md`
