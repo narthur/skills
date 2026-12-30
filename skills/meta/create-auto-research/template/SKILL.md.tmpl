@@ -39,12 +39,12 @@ Argument: number of experiments, default 10.
 
 ## Rejecting a kept experiment in review
 
-A kept experiment's `history.tsv` line is inside its own commit, so a plain `git revert` of that commit either takes the line out, and the experiment disappears from `history` and `report`, or stops with a conflict on `history.tsv` when later lines follow it. Revert it keeping the line. The first command may report that conflict; the second resolves it.
+A kept experiment's `history.tsv` line is inside its own commit, so a plain `git revert` of that commit either takes the line out, and the experiment disappears from `history` and `report`, or stops with a conflict on `history.tsv` when later lines follow it. Revert it keeping the line. The first command may report that conflict; the second resolves it, and `--cleanup=strip` keeps git's conflict notes out of the message.
 
 ```sh
 git revert --no-commit <commit>
 git restore --source=HEAD --staged --worktree -- ':/.claude/skills/{{NAME}}/history.tsv'
-git commit --no-edit
+git commit --no-edit --cleanup=strip
 ```
 
 The line still reads `kept`: `history` does not show that the idea was rejected in review.

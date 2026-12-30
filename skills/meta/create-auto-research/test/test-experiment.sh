@@ -293,14 +293,14 @@ git config core.hooksPath "$hooks"
 code run
 git config core.hooksPath /dev/null
 rm -rf "$hooks"
-[ $rc -eq 2 ] && grep -q 'the revert is staged and not committed' <<<"$out" && grep -Fq "git add -f -- ':/$hist' && git commit --no-edit" <<<"$out" &&
+[ $rc -eq 2 ] && grep -q 'the revert is staged and not committed' <<<"$out" && grep -Fq "git add -f -- ':/$hist' && git commit --no-edit --no-verify" <<<"$out" &&
   [ "$(git status --porcelain -- "$hist")" = "M  $hist" ] && grep -q 'perf: hook rejects the revert' "$hist" &&
   [ "$(git log -1 --format=%s)" = "perf: hook rejects the revert" ] &&
   ok "a failed revert commit leaves the revert and its line staged and says how to finish" || bad "failed revert rc=$rc $out / $(git status --porcelain)"
 reverted=$(git rev-parse --short HEAD)
 code run
 [ $rc -eq 2 ] && grep -q 'revert was not committed' <<<"$out" && ok "run refuses until the staged revert is committed" || bad "run before recovery rc=$rc $out"
-(cd "$(dirname "$hist")" && git add -f -- ":/$hist" && git commit --quiet --no-edit)
+(cd "$(dirname "$hist")" && git add -f -- ":/$hist" && git commit --quiet --no-edit --no-verify)
 [ "$(git diff HEAD~1 HEAD -- "$hist" | grep -c '^+[^+]')" = 1 ] && [ "$(grep -c 'perf: hook rejects the revert' "$hist")" = 1 ] &&
   [ "$(ex history | awk -F'\t' 'END { print $1, $3 }')" = "$reverted perf: hook rejects the revert" ] && [ -z "$(git status --porcelain)" ] &&
   git log -1 --format=%B | grep -q 'This reverts commit' &&
