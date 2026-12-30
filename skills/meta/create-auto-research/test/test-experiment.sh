@@ -268,6 +268,43 @@ git merge --squash --quiet "$run_a" >/dev/null && git commit --quiet -m "squash 
 [ "$(ex history | awk -F'\t' 'END { print $3 }')" = "perf: run A" ] && grep -q 'perf: run B  \[reverted' <<<"$(ex report)" &&
   ok "report shows the newest run whatever order the runs were merged in" || bad "reversed merge: $(cat "$hist") / $(ex report 2>&1)"
 
+# NAME may change between runs, so the newest run is found by the start time at
+# the end of its id, not by the whole id: zeta started before alpha.
+git switch --quiet -c renamed main
+mkdir -p "$(dirname "$hist")"
+printf '%s\n' $'auto-research/zeta-20260101-000000\t-\tbaseline\trun zeta\tscore=10\t\t5 samples\t\tx' \
+  $'auto-research/alpha-20260102-000000\t-\tbaseline\trun alpha\tscore=10\t\t5 samples\t\tx' >"$hist"
+git add -f "$hist" && git commit --quiet -m "two runs, renamed"
+grep -q 'run alpha  \[baseline\]' <<<"$(ex report 2>&1)" && ! grep -q 'run zeta' <<<"$(ex report 2>&1)" &&
+  ok "report orders runs by start time even when NAME changed" || bad "renamed run: $(ex report 2>&1)"
+
+# A revert that fails after the verdict is recorded (here a hook rejects its
+# message) must not lose the line: it is already in history.tsv, and the
+# recovery the message gives commits it into the revert, once.
+git switch --quiet -c hookfail main
+fresh_start
+experiment "perf: hook rejects the revert" calls=4
+hooks=$(mktemp -d "${TMPDIR:-/tmp}/auto-research-hooks.XXXXXX")
+# shellcheck disable=SC2016 # $1 is the hook's argument, expanded when it runs
+printf '#!/bin/sh\n! grep -q "This reverts commit" "$1"\n' >"$hooks/prepare-commit-msg"
+chmod +x "$hooks/prepare-commit-msg"
+git config core.hooksPath "$hooks"
+code run
+git config core.hooksPath /dev/null
+[ $rc -eq 2 ] && grep -q 'git revert failed' <<<"$out" && grep -Fq "git restore --source=HEAD --staged --worktree -- . ':(exclude)$hist'; git revert --no-edit HEAD" <<<"$out" &&
+  [ "$(git status --porcelain -- "$hist")" = " M $hist" ] && grep -q 'perf: hook rejects the revert' "$hist" &&
+  ok "a failed revert leaves the verdict's line written and says how to finish" || bad "failed revert rc=$rc $out / $(git status --porcelain)"
+reverted=$(git rev-parse --short HEAD)
+git restore --source=HEAD --staged --worktree -- . ":(exclude)$hist"
+git revert --no-edit --quiet HEAD >/dev/null
+git add -f "$hist" && git commit --quiet --amend --no-edit
+[ "$(git diff HEAD~1 HEAD -- "$hist" | grep -c '^+[^+]')" = 1 ] && [ "$(grep -c 'perf: hook rejects the revert' "$hist")" = 1 ] &&
+  [ "$(ex history | awk -F'\t' 'END { print $1, $3 }')" = "$reverted perf: hook rejects the revert" ] && [ -z "$(git status --porcelain)" ] &&
+  ok "the recovery puts the line in the revert once" || bad "recovery: $(git diff HEAD~1 HEAD -- "$hist") / $(git status --porcelain)"
+experiment "perf: after the recovery" score=8
+code run
+[ $rc -eq 0 ] && ok "the run continues after the recovery" || bad "after recovery rc=$rc $out"
+
 # Before any run there is no history.tsv: history prints nothing, report refuses.
 git switch --quiet main
 code history

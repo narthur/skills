@@ -327,9 +327,12 @@ record() { # amend HEAD's message with trailers; $@ = "Key: value" pairs
 # measured, samples, conf (git hash-object of auto-research.conf). Lines
 # starting with # are comments. Tabs and newlines inside a value become spaces.
 hist_header=$'# run\tcommit\tverdict\tsubject\tmetrics\tchecks-adjusted\tmeasured\tsamples\tconf'
-append_history() { # $1 = commit whose trailers make the line, $2 = commit column, $3 = run; adds the line to HEAD
-  local f v line="$3"$'\t'"$2"
-  local fail="verdict recorded in trailers but not in $hist_rel; make sure it holds the line once, then run: git add -f $hist_rel; git commit --amend --no-edit"
+# Finishes a revert that failed after the verdict was recorded. The restore
+# clears what the failed revert left staged; the line written before it stays.
+finish_revert="git restore --source=HEAD --staged --worktree -- . ':(exclude)$hist_rel'; git revert --no-edit HEAD; then, if git status shows $hist_rel changed: git add -f $hist_rel; git commit --amend --no-edit"
+hist_fail="verdict recorded in trailers but not in $hist_rel; make sure it holds the line once, then run: git add -f $hist_rel; git commit --amend --no-edit"
+write_history() { # $1 = commit whose trailers make the line, $2 = commit column, $3 = run; appends the line to the file only
+  local f v line="$3"$'\t'"$2" fail=$hist_fail
   # One git log per field, so no byte inside a value can be read as a separator.
   for f in Verdict %s Metric Checks-adjusted Measured Samples; do
     [ "$f" = %s ] || f="%(trailers:key=$f,valueonly,unfold,separator=%x3B)"
@@ -339,9 +342,15 @@ append_history() { # $1 = commit whose trailers make the line, $2 = commit colum
   v=$(git hash-object "$conf") || die "$fail"
   { [ -s "$hist" ] || printf '%s\n' "$hist_header" >"$hist"; } || die "$fail"
   printf '%s\t%s\n' "$line" "$v" >>"$hist" || die "$fail"
+}
+commit_history() { # amends the written line into HEAD
   # -f: a broad ignore rule such as *.tsv must not keep the record out of git.
-  git add -f -- "$hist" || die "$fail"
-  git commit --amend --no-edit --no-verify --quiet || die "$fail"
+  git add -f -- "$hist" || die "$hist_fail"
+  git commit --amend --no-edit --no-verify --quiet || die "$hist_fail"
+}
+append_history() { # same arguments as write_history; adds the line to HEAD
+  write_history "$@"
+  commit_history
 }
 
 run_id() { # $1 = the run's baseline commit
@@ -373,7 +382,7 @@ need_experiment_head() { # sets global start
   check_interrupted
   start=$(run_start)
   [ -n "$start" ] || die "no run in progress on this branch; use: experiment.sh start"
-  case "$(trailer HEAD Verdict)" in reverted*) die "HEAD was judged reverted but the revert never happened; run: git revert --no-edit HEAD" ;; esac
+  case "$(trailer HEAD Verdict)" in reverted*) die "HEAD was judged reverted but the revert never happened; run: $finish_revert" ;; esac
   ! settled HEAD || die "HEAD is already settled (baseline, verdict or revert); commit the next experiment first"
   case "$(trailer HEAD^ Verdict)" in reverted*) die "HEAD^ was judged reverted but the revert never happened; move HEAD's change aside (git reset --soft HEAD^ && git stash), run git revert --no-edit HEAD, then git stash pop and commit it again" ;; esac
   settled HEAD^ || die "HEAD must be exactly one experiment commit on top of the last verdict or revert; squash, or run the earlier one first"
@@ -659,9 +668,13 @@ conclude_reverted() { # $1 = reason, rest = extra trailers
   local reason=$1
   shift
   record "$key" "Verdict: reverted ($reason)" "$@"
-  git revert --no-edit --quiet HEAD || die "verdict recorded but git revert failed; revert HEAD by hand"
-  # The line goes into the revert, so reverting the experiment cannot take it out.
-  append_history HEAD^ "$(git rev-parse --short HEAD^)" "$(run_id "$start")"
+  # The line goes into the revert, so reverting the experiment cannot take it
+  # out. It is written before the revert, which leaves an unstaged file alone,
+  # so a failed revert cannot lose it, and committed into the revert after.
+  write_history HEAD "$(git rev-parse --short HEAD)" "$(run_id "$start")"
+  git revert --no-edit --quiet HEAD ||
+    die "verdict recorded and its line written to $hist_rel, but git revert failed. Fix the cause, then run: $finish_revert"
+  commit_history
   echo "VERDICT: reverted ($reason)"
   streak_hint
   exit 1
@@ -687,9 +700,10 @@ cmd_history() { # columns: commit, verdict, subject, metrics, checks-adjusted, m
 cmd_report() {
   local run rows
   # The newest run: run ids are auto-research/<NAME>-<YYYYMMDD-HHMMSS>, so
-  # they sort by start time. File order does not, since a merge can put an
-  # older run's lines last.
-  run=$(history_lines | awk -F'\t' '$3 == "baseline" { print $1 }' | sort | tail -n 1)
+  # their last 15 characters sort by start time. The whole id does not, since
+  # NAME may change between runs, and file order does not, since a merge can
+  # put an older run's lines last.
+  run=$(history_lines | awk -F'\t' '$3 == "baseline" { print substr($1, length($1) - 14) "\t" $1 }' | LC_ALL=C sort | tail -n 1 | cut -f 2)
   [ -n "$run" ] || die "no run recorded in $hist_rel"
   # history's columns, then Samples.
   rows=$(history_lines | awk -F'\t' -v OFS='\t' -v r="$run" '$1 == r { print $2, $3, $4, $5, $6, $7, $8 }')

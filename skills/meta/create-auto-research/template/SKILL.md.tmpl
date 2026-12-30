@@ -36,3 +36,15 @@ Argument: number of experiments, default 10.
    - **6 setup failed:** nothing was recorded. If it failed on the experiment (`SETUP_CMD failed on the experiment` or `... back to the experiment`) because of the change, such as a broken lockfile, fix it and amend, or `revert` with the reason. If it failed on the reference or for reasons outside the change (network, disk), fix the cause and `run` again; the setup command itself is protected, so changing it means stopping the run and starting a new one.
    - **`HINT: re-profile`:** three or more failures in a row. Profile again before choosing the next experiment; it is not a reason to stop.
 5. `.claude/skills/{{NAME}}/scripts/experiment.sh report`, and present it. Put experiments with a Checks-adjusted trailer first, for the human to review before merging.
+
+## Rejecting a kept experiment in review
+
+A kept experiment's `history.tsv` line is inside its own commit, so a plain `git revert` of that commit can take the line out, and the experiment then disappears from `history` and `report`. Revert it keeping the line:
+
+```sh
+git revert --no-commit <commit>
+git restore --source=HEAD --staged --worktree -- .claude/skills/{{NAME}}/history.tsv
+git commit --no-edit
+```
+
+The line still reads `kept`: `history` does not show that the idea was rejected in review.
