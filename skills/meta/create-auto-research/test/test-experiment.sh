@@ -493,7 +493,7 @@ git merge --abort
 GIT_SEQUENCE_EDITOR="sed -i.bak s/^pick/edit/" git rebase --quiet -i HEAD~1 >/dev/null 2>&1 || true
 [ -d .git/rebase-merge ] || bad "guards: the rebase did not stop"
 code reject "$dels_c" "mid-rebase"
-[ $rc -eq 2 ] && grep -q 'a rebase, git am, or cherry-pick or revert sequence is in progress (rebase-merge exists)' <<<"$out" && [ "$(git rev-parse HEAD)" = "$head" ] &&
+[ $rc -eq 2 ] && grep -q 'a rebase or git am is in progress (rebase-merge exists)' <<<"$out" && [ "$(git rev-parse HEAD)" = "$head" ] &&
   [ -z "$(git status --porcelain)" ] && [ -d .git/rebase-merge ] &&
   ok "reject refuses while a rebase is in progress, changing nothing" || bad "reject mid-rebase rc=$rc $out"
 git rebase --abort
@@ -513,7 +513,7 @@ git cherry-pick "$e1" "$e2" >/dev/null 2>&1 || true
 git reset --quiet --hard
 [ -d .git/sequencer ] && ! git rev-parse --quiet --verify CHERRY_PICK_HEAD >/dev/null || bad "guards: no bare sequencer left"
 code reject "$dels_c" "mid-sequence"
-[ $rc -eq 2 ] && grep -q 'sequence is in progress (sequencer exists)' <<<"$out" && unchanged && [ -d .git/sequencer ] &&
+[ $rc -eq 2 ] && grep -q 'sequence is left over (sequencer exists); finish it, or drop it with git cherry-pick --quit' <<<"$out" && unchanged && [ -d .git/sequencer ] &&
   ok "reject refuses while a cherry-pick sequence is left over, changing nothing" || bad "reject mid-sequence rc=$rc $out"
 git cherry-pick --quit
 # An ignored local file where the revert brings back keepme is not overwritten.

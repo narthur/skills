@@ -64,12 +64,14 @@ Usage: experiment.sh <command>
                  after a squash merge, as long as COMMIT is in the repository
                  (fetch it from the run's pull request: git fetch origin
                  pull/<n>/head). Refuses, changing nothing, on a dirty tree,
-                 a merge, cherry-pick, revert, rebase or git am in progress,
-                 an empty REASON, a commit that is not a kept experiment of
-                 this skill, one already rejected, a kept line with no id
+                 a merge, cherry-pick, revert, rebase or git am in progress
+                 (or a cherry-pick or revert sequence left over), an empty
+                 REASON, a commit that is not a kept experiment of this
+                 skill, one already rejected, a kept line with no id
                  (recorded before history.tsv had an id column), a local
-                 untracked or ignored file where the revert would bring back
-                 a path, or a revert that conflicts outside history.tsv.
+                 untracked or ignored file at any path the revert would write
+                 that HEAD does not track, or a revert that conflicts outside
+                 history.tsv. Needs git 2.40 or newer.
   history        Every record in history.tsv (baselines and experiments, all
                  runs), oldest first, tab-separated: commit (the short hash
                  of a reverted or rejected experiment, '-' for a baseline or
@@ -736,12 +738,15 @@ cmd_reject() {
     ! git rev-parse --quiet --verify "${op#*:}" >/dev/null ||
       die "a ${op%%:*} is in progress (${op#*:} exists); finish it or run git ${op%%:*} --abort first; nothing changed"
   done
-  # A stopped rebase (or git am) leaves none of those refs, only its directory,
-  # and so does a cherry-pick or revert of several commits after a reset.
-  for op in rebase-merge rebase-apply sequencer; do
+  # A stopped rebase (or git am) leaves none of those refs, only its directory.
+  for op in rebase-merge rebase-apply; do
     [ ! -d "$(git rev-parse --git-path "$op")" ] ||
-      die "a rebase, git am, or cherry-pick or revert sequence is in progress ($op exists); finish it or abort it first; nothing changed"
+      die "a rebase or git am is in progress ($op exists); finish it or abort it first; nothing changed"
   done
+  # So does a cherry-pick or revert of several commits after a reset. Its
+  # --abort would move the branch back to where the sequence started.
+  [ ! -d "$(git rev-parse --git-path sequencer)" ] ||
+    die "a cherry-pick or revert sequence is left over (sequencer exists); finish it, or drop it with git cherry-pick --quit (not --abort, which moves the branch back to where the sequence started); nothing changed"
   c=$(git rev-parse --verify --quiet "$1^{commit}") ||
     die "commit $1 not found. After a squash merge, the experiment's commit is only in the run's pull request; fetch it with git fetch origin pull/<n>/head, where <n> is that pull request's number, then run reject again"
   short=$(git rev-parse --short "$c")
