@@ -71,7 +71,8 @@ List these first:
   `code/my-app`, `code/my.app`, or `code/my/app`. Treat it as never loading only when no existing directory
   encodes to that name; if unsure, KEEP and say so. Propose moving each rule that still holds to where
   it will load: the memory folder for the project's current path, or global CLAUDE.md if the project is gone
-  and the rule applies elsewhere. DELETE the rest.
+  and the rule applies elsewhere. DELETE the rest. If the new home is tracked in a public repo, which
+  global CLAUDE.md can be, don't propose moving a rule that holds private detail there: KEEP it and say why.
 - **Duplicated → MERGE, or DELETE the redundant copy.** Another rule or a skill already says it.
   Example: two memories in one folder recording the same build quirk under different file names. Name
   the survivor and any detail it must absorb. A project's memories load only for that project, so

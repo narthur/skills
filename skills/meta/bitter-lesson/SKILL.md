@@ -156,8 +156,9 @@ Present the report and ask which actions to take. Then:
 - **DELETE / MERGE (rule)** — edit the rule's file. When a memory file is removed or merged, update its
   line in that folder's `MEMORY.md` too. When one moves to another folder, also add its line to the
   `MEMORY.md` there, creating it if needed. Record the outcome in the audit log only: memories are
-  private and this skill's repo is public. For the same reason, never merge a private rule into a skill
-  in a public repo.
+  private and this skill's repo is public. For the same reason, never move or merge private
+  detail into a file tracked in a public repo. That covers skills, and global CLAUDE.md if a public
+  dotfiles repo tracks it, so check first.
 - Record confirmed skill deletions/merges in `references/native-capabilities.md`
   ("Superseded-in-this-setup") so they're not re-proposed.
 
