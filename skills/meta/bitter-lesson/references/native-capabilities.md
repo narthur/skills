@@ -69,9 +69,10 @@ _First full audit run 2026-06-19 on v2.1.183 (same version as baseline). Changel
   → **This audit should delegate the hooks + `settings.json` health dimension to `/doctor`**
   rather than re-deriving it. Run `/doctor` first, then audit what it doesn't cover.
 - **`/doctor` proposes trimming checked-in `CLAUDE.md` files** by cutting content Claude could
-  derive from the codebase (v2.1.206). Obsoletes the CLAUDE.md-bloat dimension of this audit.
-  → Hand CLAUDE.md trimming to `/doctor`. Keep bitter-lesson focused on what it does _not_ do:
-  skill **content** quality, over-engineering, and staleness against model capability.
+  derive from the codebase (v2.1.206). Obsoletes the checked-in-CLAUDE.md dimension of this audit.
+  → Hand checked-in CLAUDE.md trimming to `/doctor`. Keep bitter-lesson focused on what it does _not_
+  do: skill **content** (quality, over-engineering, staleness against model capability) and
+  accumulated **rules** (global CLAUDE.md, memories, pilot's notes).
 - **Startup warning for `Write(path)` / `NotebookEdit(path)` / `Glob(path)` permission rules**
   (v2.1.210) — prefer `Edit(path)` / `Read(path)`. Settings-hygiene now self-reporting.
 

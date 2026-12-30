@@ -2,7 +2,7 @@
 
 The governing idea (Richard Sutton's Bitter Lesson, applied to personal scaffolding):
 **as the model and harness get smarter, the specific ways you told them to do things get
-dumber.** Scaffolding is a depreciating asset. Every skill, hook, and setting is a
+dumber.** Scaffolding is a depreciating asset. Every skill, rule, hook, and setting is a
 standing liability — context cost, a maintenance burden, and a place for stale assumptions
 to hide. The default verdict is therefore *suspicion*, and the bias is toward **deleting and
 simplifying**, not preserving.
@@ -14,7 +14,8 @@ be kept. The audit is the act of separating the two.
 
 ## Verdicts
 
-Assign each skill/hook one verdict plus a one-line rationale and a confidence (high/med/low):
+Assign each skill/hook one verdict plus a one-line rationale and a confidence (high/med/low).
+Rules use only DELETE, MERGE, and KEEP (see "Reviewing rules"):
 
 - **DELETE** — the harness or model now does this natively, OR it's unused, OR it duplicates
   another skill. Net liability.
@@ -51,7 +52,39 @@ current capability baseline in `native-capabilities.md`:
 - A script reimplements something now native — replace the script call with the native tool.
 - Defensive hedging ("you might want to consider possibly…") — make it direct or cut it.
 
-## What protects a skill from deletion (KEEP)
+## Reviewing rules
+
+A rule is one standing instruction or remembered fact: a section or bullet in `~/.claude/CLAUDE.md`,
+a memory file, or an entry in pilot's `sources.md` or `decisions.md`. When only part of a rule is
+wrong, propose deleting that part and keeping the rest.
+
+List these first:
+
+- **Stale → DELETE.** What it describes was abandoned, removed, or fixed. Check the thing itself (the
+  file, job, tool, or decision); age alone is not evidence. Memories sometimes record that another
+  rule is stale. Example: a memory says a tool was uninstalled, but global CLAUDE.md still tells every
+  session to run it. An entry that exists to record that something is dead or was declined is not
+  stale: KEEP it while it stops the thing from being tried or suggested again.
+- **Never loads → MERGE.** A project's memories load only for sessions in that project's path, so if the
+  project moved or was removed, they load nowhere. The folder is named after the path with every
+  non-alphanumeric character turned into `-`, so don't decode the name: `-Users-me-code-my-app` could be
+  `code/my-app`, `code/my.app`, or `code/my/app`. Treat it as never loading only when no existing directory
+  encodes to that name; if unsure, KEEP and say so. Propose moving each rule that still holds to where
+  it will load: the memory folder for the project's current path, or global CLAUDE.md if the project is gone
+  and the rule applies elsewhere. DELETE the rest. If the new home is tracked in a public repo, which
+  global CLAUDE.md can be, don't propose moving a rule that holds private detail there: KEEP it and say why.
+- **Duplicated → MERGE, or DELETE the redundant copy.** Another rule or a skill already says it.
+  Example: two memories in one folder recording the same build quirk under different file names. Name
+  the survivor and any detail it must absorb. A project's memories load only for that project, so
+  copies in two folders are redundant only if the survivor loads everywhere the rule is needed.
+- **Enforced by a hook → DELETE.** Read the hook and confirm that it is registered in `settings.json`
+  and covers the whole rule. The 2026-06-19 audit found a guard hook that existed but wasn't
+  registered.
+
+Then the rest: DELETE what the model does unprompted or what no longer affects any decision, MERGE
+narrow rules that are instances of one broader rule, and KEEP what the next section protects.
+
+## What protects a skill or rule from deletion (KEEP)
 
 - **Credentials / connection details** the model can't know (DB DSNs, API endpoints, account
   IDs, org-specific config).
