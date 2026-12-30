@@ -69,9 +69,9 @@ Usage: experiment.sh <command>
                  outside history.tsv.
   history        Every record in history.tsv (baselines and experiments, all
                  runs), oldest first, tab-separated: commit (the short hash
-                 of a reverted experiment, '-' for a baseline or kept one,
-                 whose line is inside its own commit), verdict, subject,
-                 metrics (;-joined medians), checks-adjusted, measured
+                 of a reverted or rejected experiment, '-' for a baseline or
+                 kept one, whose line is inside its own commit), verdict,
+                 subject, metrics (;-joined medians), checks-adjusted, measured
                  ("5 samples" or "6 pairs"; empty on revert REASON and
                  reject records, which measure nothing). A rejected line
                  names the experiment's commit and follows its kept line.
@@ -80,8 +80,9 @@ Usage: experiment.sh <command>
                  pair gains (the verdict's "median gain") and their pair wins
                  (pairs whose gain beats MIN_GAIN, as the keep rule counts).
                  The total sums the kept experiments' median pair gains, an
-                 estimate, leaving out those rejected in review. Experiments with a Checks-adjusted trailer are
-                 listed first, for human review.
+                 estimate, leaving out those rejected in review.
+                 Experiments with a Checks-adjusted trailer are listed
+                 first, for human review.
 
 Exit codes: 0 kept / ok, 1 reverted, 2 usage or state error,
 3 protected files changed since start, or the experiment edits history.tsv,
@@ -326,9 +327,13 @@ run_start() { # commit of the current run's baseline
 }
 
 ref_metrics() { # $1 = start; metrics of the newest kept experiment or the baseline
-  git log --format="%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%(trailers:key=Metric,valueonly,separator=%x3B)" \
+  # A kept experiment that reject has reverted no longer describes the tree.
+  local rejected
+  rejected=$(git log --format=%B --all-match --grep="^$key\$" --grep='^Verdict: rejected' "$1^..HEAD~1" |
+    sed -n 's/^This reverts commit \([0-9a-f]*\)\..*/\1/p' | tr '\n' ' ')
+  git log --format="%H%x09%(trailers:key=Verdict,valueonly,separator=%x3B)%x09%(trailers:key=Metric,valueonly,separator=%x3B)" \
     --grep="^$key\$" "$1^..HEAD~1" |
-    awk -F'\t' '!found && $1 ~ /^(kept|baseline)/ { print $2; found = 1 }' # read to EOF: an early exit can SIGPIPE git log
+    awk -F'\t' -v skip=" $rejected" '!found && $2 ~ /^(kept|baseline)/ && !index(skip, " " $1 " ") { print $3; found = 1 }' # read to EOF: an early exit can SIGPIPE git log
 }
 
 record() { # amend HEAD's message with trailers; $@ = "Key: value" pairs
@@ -383,7 +388,7 @@ run_checks() {
   bash -c "$CHECK_CMD" >&2
 }
 
-settled() { # $1 = commit; true if it is a baseline, kept, or the revert of a judged commit
+settled() { # $1 = commit; true if it is a baseline, kept, a rejection in review, or the revert of a judged commit
   case "$(trailer "$1" Verdict)" in reverted*) return 1 ;; ?*) return 0 ;; esac
   case "$(git log -1 --format=%B "$1")" in *"This reverts commit"*) [ -n "$(trailer "$1^" Verdict)" ] ;; *) return 1 ;; esac
 }
@@ -706,9 +711,9 @@ cmd_revert() {
 # line follows it, with the experiment's run, subject and samples, which is how
 # report tells which kept line it rejects.
 cmd_reject() {
-  [ $# -eq 2 ] || die "usage: experiment.sh reject <commit> \"<reason>\""
+  [ $# -eq 2 ] && [ "${1#-}" = "$1" ] || die "usage: experiment.sh reject <commit> \"<reason>\""
   local reason c short kept run_col subj samples line fail
-  reason=$(printf '%s' "$2" | tr '\n\r\t' '   ')
+  reason=$(printf '%s' "$2" | tr '\n\r\t\037' '    ')
   [[ $reason =~ [^[:space:]] ]] || die "give a reason: experiment.sh reject <commit> \"<reason>\""
   check_interrupted
   [ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes; commit or stash them first"
@@ -726,11 +731,11 @@ cmd_reject() {
   run_col=$(printf '%s\n' "$kept" | cut -f 1)
   subj=$(printf '%s\n' "$kept" | cut -f 4)
   samples=$(printf '%s\n' "$kept" | cut -f 8)
-  history_lines | awk -F'\t' -v c="$c" -v r="$run_col" -v s="$subj" -v m="$samples" '
-    $3 ~ /^rejected/ && (($2 != "" && index(c, $2) == 1) || ($1 == r && $4 == s && $8 == m)) { found = 1 }
+  history_lines | awk -F'\t' -v c="$c" '
+    $3 ~ /^rejected/ && $2 != "-" && $2 != "" && index(c, $2) == 1 { found = 1 }
     END { exit !found }' && die "$short is already rejected in $hist_rel; nothing changed"
   grep -Fxq -- "$kept" "$hist" 2>/dev/null ||
-    die "$short's kept line is not in $hist_rel at HEAD (was the experiment reverted by hand?); nothing changed"
+    die "$short's kept line is not in $hist_rel at HEAD; nothing changed. If the experiment was reverted by hand, revert that revert first (git revert <its hash>), then run reject again"
   if ! git revert --no-commit --quiet "$c" >/dev/null 2>&1; then
     # A conflict on history.tsv alone is expected when later lines follow the
     # kept one; HEAD's version replaces it below. Any other failure is undone.
@@ -742,9 +747,9 @@ cmd_reject() {
       die "git revert $short failed${conflicts:+ with conflicts in $conflicts}; nothing changed. Revert it by hand, keeping $hist_rel as it is at HEAD, or resolve what blocks the revert and run reject again"
     fi
   fi
-  git checkout HEAD -- "$hist"
-  line=$run_col$'\t'$short$'\t'"rejected: $reason"$'\t'$subj$'\t\t\t\t'$samples$'\t'$(git hash-object "$conf")
   fail="the revert of $short and its rejected line are staged but not committed. Make sure $hist_rel ends with that line once, then run: git add -f -- ':/$hist_rel' && git commit --no-edit --no-verify --cleanup=strip --trailer $(printf '%q' "$key") --trailer $(printf '%q' "Verdict: rejected: $reason")"
+  git checkout HEAD -- "$hist" || die "$fail"
+  line=$run_col$'\t'$short$'\t'"rejected: $reason"$'\t'$subj$'\t\t\t\t'$samples$'\t'$(git hash-object "$conf") || die "$fail"
   printf '%s\n' "$line" >>"$hist" || die "$fail"
   git add -f -- "$hist" || die "$fail"
   # The trailers make the commit settled, so run accepts an experiment on top.
@@ -777,8 +782,16 @@ cmd_report() {
   [ "$(history_lines | awk -F'\t' -v r="$run" '$1 == r && $3 == "baseline" { print $9 }')" = "$(git hash-object "$conf")" ] ||
     echo "warning: auto-research.conf changed since the run started; pair gains and wins below use the current MAIN_DIRECTION and MIN_GAIN, which may not be the ones the verdicts used." >&2
   local adjusted
-  adjusted=$(printf '%s\n' "$rows" | awk -F'\t' '$5 != "" {
-    print "  " ($1 == "-" ? "" : $1 "  ") $3 "\n      Checks-adjusted: " $5 }')
+  # A kept experiment rejected in review is reverted, so nothing to review.
+  adjusted=$(printf '%s\n' "$rows" | awk -F'\t' '{ n++; a[n] = $0; if ($2 ~ /^rejected/) rej[$3 "\t" $7]++ }
+    END {
+      for (i = 1; i <= n; i++) {
+        split(a[i], f, "\t"); k = f[3] "\t" f[7]
+        if (f[5] == "") continue
+        if (f[2] ~ /^kept/ && rej[k] > 0) { rej[k]--; continue }
+        print "  " (f[1] == "-" ? "" : f[1] "  ") f[3] "\n      Checks-adjusted: " f[5]
+      }
+    }')
   if [ -n "$adjusted" ]; then
     echo "Checks adjusted, review these before merging:"
     echo "$adjusted"

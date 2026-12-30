@@ -329,8 +329,9 @@ experiment "perf: kept and stays" score=8
 code run
 [ $rc -eq 0 ] || bad "reject setup 1 rc=$rc $out"
 experiment "perf: kept then rejected" score=6 rejfile=1
+git commit --quiet --amend --no-edit --trailer "Checks-adjusted: note on a rejected one"
 code run
-[ $rc -eq 0 ] || bad "reject setup 2 rc=$rc $out"
+[ $rc -eq 0 ] && grep -q 'note on a rejected one' <<<"$(ex report)" || bad "reject setup 2 rc=$rc $out"
 rej_c=$(git rev-parse --short HEAD)
 experiment "perf: reverted after it" calls=4  # its revert's line follows the kept line
 code run
@@ -341,6 +342,8 @@ code reject "$rej_c" $' \n\t'
 [ $rc -eq 2 ] && grep -q 'give a reason' <<<"$out" && unchanged && ok "reject refuses an empty reason" || bad "reject empty reason rc=$rc $out"
 code reject "$rej_c"
 [ $rc -eq 2 ] && grep -q 'usage: experiment.sh reject' <<<"$out" && unchanged && ok "reject refuses a missing reason" || bad "reject no reason rc=$rc $out"
+code reject --help "why"
+[ $rc -eq 2 ] && grep -q 'usage: experiment.sh reject' <<<"$out" && unchanged && ok "reject refuses an option as its commit" || bad "reject option rc=$rc $out"
 code reject "$(git rev-parse --short "$rej_c~2")" "not an experiment"
 [ $rc -eq 2 ] && grep -q 'is not a kept experiment of demo' <<<"$out" && unchanged && ok "reject refuses a baseline" || bad "reject baseline rc=$rc $out"
 code reject "$(git rev-parse --short HEAD~1)" "reverted already"
@@ -367,13 +370,14 @@ code reject "$rej_c" $'too\nclever'
 out=$(ex report)
 grep -q '^score: total gain 2 over 1 kept experiment, not counting 1 rejected in review (estimate: ' <<<"$out" &&
   grep -q 'perf: kept then rejected  \[kept, rejected in review\]' <<<"$out" && grep -q 'perf: kept then rejected  \[rejected: too clever\]' <<<"$out" &&
-  ok "report leaves a rejected experiment out of its total" || bad "report after reject: $out"
+  ! grep -q 'note on a rejected one' <<<"$out" &&
+  ok "report leaves a rejected experiment out of its total and its checks-adjusted list" || bad "report after reject: $out"
 head=$(git rev-parse HEAD)
 code reject "$rej_c" "again"
 [ $rc -eq 2 ] && grep -q 'already rejected' <<<"$out" && unchanged && ok "reject refuses an experiment already rejected" || bad "reject twice rc=$rc $out"
 experiment "perf: after a reject" score=5
 code run
-[ $rc -eq 0 ] && ok "run accepts the next experiment on top of a reject" || bad "run after reject rc=$rc $out"
+[ $rc -eq 0 ] && grep -q "constant" <<<"$out" && ok "run accepts the next experiment on top of a reject, measured against the tree the reject left" || bad "run after reject rc=$rc $out"
 after_c=$(git rev-parse --short HEAD)
 # Reverting the first experiment now conflicts on score, which the later one
 # changed: reject undoes the revert and changes nothing.
@@ -394,7 +398,7 @@ code reject "$after_c" "regresses startup"
 [ $rc -eq 2 ] && grep -Fq 'git fetch origin pull/<n>/head' <<<"$out" && [ -z "$(git status --porcelain)" ] &&
   ok "after a squash merge, reject of an unfetched commit says how to fetch it" || bad "squash reject unfetched rc=$rc $out"
 git fetch --quiet origin pull/7/head
-code reject "$after_c" "regresses startup"
+code reject "$after_c" $'regresses\tstartup'
 [ $rc -eq 0 ] && [ "$(cat score)" = 8 ] && [ "$(git log -1 --format=%P)" = "$(git rev-parse HEAD~1)" ] &&
   [ "$(ex history | awk -F'\t' 'END { print $1 "|" $2 "|" $3 }')" = "$after_c|rejected: regresses startup|perf: after a reject" ] &&
   grep -q '^score: total gain 2 over 1 kept experiment, not counting 2 rejected in review' <<<"$(ex report)" &&
