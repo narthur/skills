@@ -2,7 +2,7 @@
 
 SKILL Step 13.5 holds the trigger and skip conditions. This file is the 13.5a → 13.5b → 13.5c procedure, run only when the gate is active.
 
-Like Step 13, the gate runs **before the push, whether or not a PR exists**. The plan, the commit that carries it and the Taskwarrior follow-up need no PR. Only posting the plan to the PR waits: with no PR yet, it goes into the pending report and is posted when the PR appears (Step 0c).
+Like Step 13, the gate runs **before the push, whether or not a PR exists**. The plan, the commit that carries it and the follow-up task need no PR. Only posting the plan to the PR waits: with no PR yet, it goes into the pending report and is posted when the PR appears (Step 0c).
 
 Step 13 asks "does it work?". This gate asks **"when this is live, how will we know whether it helped?"** — and it is the last moment that question can still be answered, because the fix for a wrong answer is *code in this PR*. Instrumentation added after merge cannot produce a pre-ship baseline, and a threshold picked after seeing the data is not a threshold.
 
@@ -48,14 +48,10 @@ Anything failing is a **gap**, and a gap blocks the push until it is instrumente
 
    - ⚠️ **Skip the extra commit only when step 1 put the plan in the PR description and the repo is set to `PR_BODY`**: the description then reaches the commit, and a second copy would duplicate it. Check with `gh api repos/{owner}/{repo} --jq .squash_merge_commit_message`. With no PR yet the plan goes out as a comment, which the squash drops, so commit it.
 
-3. ⭐⭐ **SCHEDULE THE READ, OR THE WINDOW IS DECORATION.** A threshold nobody returns to is worth nothing: the numbers exist during the window and are gone afterwards, which is the single most common way impact evidence is lost. **Before passing the gate, file the follow-up:**
+3. ⭐⭐ **SCHEDULE THE READ, OR THE WINDOW IS DECORATION.** A threshold nobody returns to is worth nothing: the numbers exist during the window and are gone afterwards, which is the single most common way impact evidence is lost. **Before passing the gate, file the follow-up task** in the user's task list (load their `tasks` skill if there is one): title "Read impact metric for <repo> PR <pr>", due at the window's end, project `impact`, and in the body the exact query and "comment the result on the PR".
 
-   ```bash
-   task add due:<window end> project:impact "read impact metric for <repo>#<pr>, then comment the result on the PR: <the exact query>"
-   ```
-
-   With no PR yet, name the branch instead of `#<pr>` (`<repo> branch <branch>`): the PR number does not exist when the task is filed.
-   **Put the literal query in the task, not a description of it** — future-you must be able to run it without reconstructing anything. If Taskwarrior isn't available in the environment, write the same line into the PR as a checklist item, or with no PR yet into the narrative's `## Impact measurement` section, and say in the report that the read is unscheduled.
+   With no PR yet, name the branch instead of the PR (`<repo> branch <branch>`): the PR number does not exist when the task is filed.
+   **Put the literal query in the task, not a description of it** — future-you must be able to run it without reconstructing anything. If the environment has no task list, write the same line into the PR as a checklist item, or with no PR yet into the narrative's `## Impact measurement` section, and say in the report that the read is unscheduled.
 
    **When the read is done, post it as a comment on that PR** (`## Impact measurement: read-back`) — the PR is where the plan and threshold live, so the result belongs next to them. Include: the windows read, with counts and rates against the baseline; the verdict by the pre-registered threshold; every caveat that weakens it (traffic concentrated in a burst, a shifted window landing in a different verdict band, a baseline that doesn't reproduce, renamed environments); and links to the queries. Read the comment back after posting.
 
