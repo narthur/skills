@@ -56,19 +56,31 @@ Usage: experiment.sh <command>
   revert REASON  Give up on HEAD without measuring (e.g. it breaks checks and
                  adjusting the tests would not be legitimate). Records the
                  verdict and reverts; the history.tsv line goes in the revert.
+  reject COMMIT REASON
+                 For a human reviewing a run: give up a kept experiment of
+                 this skill. Reverts COMMIT and appends a line whose verdict
+                 is "rejected: REASON" in the same commit, keeping the kept
+                 line, so history shows both. Works on the run's branch and
+                 after a squash merge, as long as COMMIT is in the repository
+                 (fetch it from the run's pull request: git fetch origin
+                 pull/<n>/head). Refuses, changing nothing, on a dirty tree,
+                 an empty REASON, a commit that is not a kept experiment of
+                 this skill, one already rejected, or a revert that conflicts
+                 outside history.tsv.
   history        Every record in history.tsv (baselines and experiments, all
                  runs), oldest first, tab-separated: commit (the short hash
                  of a reverted experiment, '-' for a baseline or kept one,
                  whose line is inside its own commit), verdict, subject,
                  metrics (;-joined medians), checks-adjusted, measured
-                 ("5 samples" or "6 pairs"; empty on revert REASON records,
-                 which measure nothing).
+                 ("5 samples" or "6 pairs"; empty on revert REASON and
+                 reject records, which measure nothing). A rejected line
+                 names the experiment's commit and follows its kept line.
   report         The newest run in history.tsv, oldest first: each one's own
                  MAIN_METRIC median, and for experiments the median of their
                  pair gains (the verdict's "median gain") and their pair wins
                  (pairs whose gain beats MIN_GAIN, as the keep rule counts).
                  The total sums the kept experiments' median pair gains, an
-                 estimate. Experiments with a Checks-adjusted trailer are
+                 estimate, leaving out those rejected in review. Experiments with a Checks-adjusted trailer are
                  listed first, for human review.
 
 Exit codes: 0 kept / ok, 1 reverted, 2 usage or state error,
@@ -687,6 +699,59 @@ cmd_revert() {
   conclude_reverted "$(printf '%s' "$1" | tr '\n\r\t' '   ')"
 }
 
+# A human rejecting a kept experiment in review. Like conclude_reverted, the
+# revert and the new line go in one commit, but history.tsv keeps HEAD's
+# version first: the experiment's commit is where its kept line was added, so
+# reverting it would take that line out. The kept line stays and the rejected
+# line follows it, with the experiment's run, subject and samples, which is how
+# report tells which kept line it rejects.
+cmd_reject() {
+  [ $# -eq 2 ] || die "usage: experiment.sh reject <commit> \"<reason>\""
+  local reason c short kept run_col subj samples line fail
+  reason=$(printf '%s' "$2" | tr '\n\r\t' '   ')
+  [[ $reason =~ [^[:space:]] ]] || die "give a reason: experiment.sh reject <commit> \"<reason>\""
+  check_interrupted
+  [ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes; commit or stash them first"
+  c=$(git rev-parse --verify --quiet "$1^{commit}") ||
+    die "commit $1 not found. After a squash merge, the experiment's commit is only in the run's pull request; fetch it with git fetch origin pull/<n>/head, where <n> is that pull request's number, then run reject again"
+  short=$(git rev-parse --short "$c")
+  [ "$(trailer "$c" Auto-Research)" = "$NAME" ] && [ "$(trailer "$c" Verdict)" = kept ] ||
+    die "$short is not a kept experiment of $NAME (no Verdict: kept and $key trailers)"
+  # The kept line is the one line the experiment's commit added to history.tsv.
+  kept=$(awk 'FILENAME == ARGV[1] { a[$0]++; next } !(a[$0]-- > 0)' \
+    <(git show "$c^:$hist_rel" 2>/dev/null) <(git show "$c:$hist_rel" 2>/dev/null))
+  [ -n "$kept" ] && [ "$(printf '%s\n' "$kept" | wc -l | tr -d ' ')" = 1 ] &&
+    [ "$(printf '%s\n' "$kept" | cut -f 3)" = kept ] ||
+    die "$short does not add one kept line to $hist_rel, so its record cannot be found; nothing changed"
+  run_col=$(printf '%s\n' "$kept" | cut -f 1)
+  subj=$(printf '%s\n' "$kept" | cut -f 4)
+  samples=$(printf '%s\n' "$kept" | cut -f 8)
+  history_lines | awk -F'\t' -v c="$c" -v r="$run_col" -v s="$subj" -v m="$samples" '
+    $3 ~ /^rejected/ && (($2 != "" && index(c, $2) == 1) || ($1 == r && $4 == s && $8 == m)) { found = 1 }
+    END { exit !found }' && die "$short is already rejected in $hist_rel; nothing changed"
+  grep -Fxq -- "$kept" "$hist" 2>/dev/null ||
+    die "$short's kept line is not in $hist_rel at HEAD (was the experiment reverted by hand?); nothing changed"
+  if ! git revert --no-commit --quiet "$c" >/dev/null 2>&1; then
+    # A conflict on history.tsv alone is expected when later lines follow the
+    # kept one; HEAD's version replaces it below. Any other failure is undone.
+    local conflicts
+    conflicts=$(git diff --name-only --diff-filter=U)
+    if [ -z "$conflicts" ] || printf '%s\n' "$conflicts" | grep -qvFx -- "$hist_rel"; then
+      conflicts=$(printf '%s' "$conflicts" | tr '\n' ' ')
+      git revert --abort >/dev/null 2>&1 || git reset --quiet --hard HEAD
+      die "git revert $short failed${conflicts:+ with conflicts in $conflicts}; nothing changed. Revert it by hand, keeping $hist_rel as it is at HEAD, or resolve what blocks the revert and run reject again"
+    fi
+  fi
+  git checkout HEAD -- "$hist"
+  line=$run_col$'\t'$short$'\t'"rejected: $reason"$'\t'$subj$'\t\t\t\t'$samples$'\t'$(git hash-object "$conf")
+  fail="the revert of $short and its rejected line are staged but not committed. Make sure $hist_rel ends with that line once, then run: git add -f -- ':/$hist_rel' && git commit --no-edit --no-verify --cleanup=strip --trailer $(printf '%q' "$key") --trailer $(printf '%q' "Verdict: rejected: $reason")"
+  printf '%s\n' "$line" >>"$hist" || die "$fail"
+  git add -f -- "$hist" || die "$fail"
+  # The trailers make the commit settled, so run accepts an experiment on top.
+  git commit --no-edit --no-verify --quiet --cleanup=strip --trailer "$key" --trailer "Verdict: rejected: $reason" || die "$fail"
+  echo "rejected $short ($subj): $reason"
+}
+
 history_lines() { # history.tsv without comments; nothing when there is no file yet
   [ -f "$hist" ] || return 0
   awk '!/^#/ && NF' "$hist"
@@ -747,40 +812,52 @@ cmd_report() {
       return s[int((n + 1) / 2)]
     }
     BEGIN { printf "%-9s %-12s %-10s %-5s %s\n", "commit", "median", "pair gain", "wins", "subject  [verdict]" }
-    {
-      v = get($4, main); gain = "-"; wins = "-"
-      sm = ($2 == "baseline") ? "" : get($7, main)
-      if (sm != "") {
-        np = split(sm, pr, ","); w = 0; split("", g)
-        for (j = 1; j <= np; j++) {
-          split(pr[j], re, "/")
-          g[j] = (dir == "higher") ? sub_(re[2], re[1]) : sub_(re[1], re[2])
-          # A win is a pair whose gain, less MIN_GAIN, is above 0: the shift
-          # judge applies before its sign test, so the wins explain the verdict.
-          if (g[j] - mingain > 0) w++
-        }
-        mg = lowmed(g, np); gain = (mg > 0 ? "+" : "") num(mg); wins = w "/" np
-        # The total is summed at full precision and formatted once, by num,
-        # whose %.6g also hides float error in the sum.
-        if ($2 ~ /^kept/) { total += mg; nkept++ }
-      }
-      printf "%-9s %-12s %-10s %-5s %s  [%s]\n", $1, (v == "" ? "-" : v), gain, wins, $3, $2
-    }
+    # A rejected line carries its kept line'"'"'s subject and samples. Read every
+    # row first, so a kept row knows whether a later line rejects it.
+    { n++; for (i = 1; i <= 7; i++) row[n, i] = $i; if ($2 ~ /^rejected/) rej[$3 "\t" $7]++ }
     END {
-      if (nkept) printf "\n%s: total gain %s over %d kept experiment%s (estimate: the sum of each kept experiment'"'"'s median pair gain)\n",
-        main, num(total), nkept, (nkept == 1 ? "" : "s")
+      for (r = 1; r <= n; r++) {
+        v = get(row[r, 4], main); gain = "-"; wins = "-"; vd = row[r, 2]
+        sm = (vd == "baseline") ? "" : get(row[r, 7], main)
+        if (sm != "") {
+          np = split(sm, pr, ","); w = 0; split("", g)
+          for (j = 1; j <= np; j++) {
+            split(pr[j], re, "/")
+            g[j] = (dir == "higher") ? sub_(re[2], re[1]) : sub_(re[1], re[2])
+            # A win is a pair whose gain, less MIN_GAIN, is above 0: the shift
+            # judge applies before its sign test, so the wins explain the verdict.
+            if (g[j] - mingain > 0) w++
+          }
+          mg = lowmed(g, np); gain = (mg > 0 ? "+" : "") num(mg); wins = w "/" np
+          # The total is summed at full precision and formatted once, by num,
+          # whose %.6g also hides float error in the sum. A kept experiment
+          # rejected in review is left out.
+          if (vd ~ /^kept/) {
+            k = row[r, 3] "\t" row[r, 7]
+            if (rej[k] > 0) { rej[k]--; nrej++; vd = vd ", rejected in review" }
+            else { total += mg; nkept++ }
+          }
+        }
+        printf "%-9s %-12s %-10s %-5s %s  [%s]\n", row[r, 1], (v == "" ? "-" : v), gain, wins, row[r, 3], vd
+      }
+      if (nkept || nrej) printf "\n%s: total gain %s over %d kept experiment%s%s (estimate: the sum of each kept experiment'"'"'s median pair gain)\n",
+        main, num(total), nkept, (nkept == 1 ? "" : "s"), (nrej ? sprintf(", not counting %d rejected in review", nrej) : "")
     }'
   echo
   echo "median: the baseline's median, or the experiment's own median. Rows were measured at different times, so compare them only loosely."
   echo "'-' marks what a record lacks: the baseline has no pairs, a revert REASON record measured nothing, and a baseline or kept record names no commit, since its history.tsv line is inside that commit."
   echo "pair gain: the median, over the experiment's pairs, of its $MAIN_METRIC difference from the reference measured beside it (MIN_GAIN not subtracted); positive is better ($MAIN_DIRECTION is better)."
   echo "wins: the pairs in which the experiment beat its reference by more than MIN_GAIN (MIN_GAIN subtracted, as the keep rule does)."
+  if printf '%s\n' "$rows" | cut -f 2 | grep -q '^rejected'; then
+    echo "rejected: a kept experiment given up in review with experiment.sh reject. Its row repeats the kept row's pairs; neither counts in the total."
+  fi
 }
 
 case "${1:-help}" in
   start) cmd_start ;;
   run) cmd_run ;;
   revert) shift; cmd_revert "$@" ;;
+  reject) shift; cmd_reject "$@" ;;
   history) cmd_history ;;
   report) cmd_report ;;
   help | -h | --help) usage ;;
