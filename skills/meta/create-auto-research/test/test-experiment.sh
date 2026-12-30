@@ -405,6 +405,25 @@ code reject "$after_c" $'regresses\tstartup'
   ok "after a squash merge, reject works once the commit is fetched" || bad "squash reject rc=$rc $out / $(ex history) / $(ex report)"
 cd "$repo"
 rm -rf "$clone"
+# A rejection pairs with the kept row above it, not with a retry kept after it
+# with the same subject and samples, whose Checks-adjusted note still shows.
+git switch --quiet -c retry main
+fresh_start
+experiment "perf: tried twice" score=6
+code run
+[ $rc -eq 0 ] || bad "retry setup 1 rc=$rc $out"
+code reject HEAD "first try"
+[ $rc -eq 0 ] || bad "retry setup 2 rc=$rc $out"
+experiment "perf: tried twice" score=6 retried=1
+git commit --quiet --amend --no-edit --trailer "Checks-adjusted: note on the retry"
+code run
+[ $rc -eq 0 ] || bad "retry setup 3 rc=$rc $out"
+out=$(ex report)
+[ "$(ex history | awk -F'\t' '$3 == "perf: tried twice" { n++ } END { print n }')" = 3 ] &&
+  [ "$(grep -c 'perf: tried twice' "$hist")" = 3 ] && [ "$(awk -F'\t' '$4 == "perf: tried twice" { print $8 }' "$hist" | sort -u | wc -l | tr -d ' ')" = 1 ] &&
+  grep -q '^      Checks-adjusted: note on the retry$' <<<"$out" && grep -q 'perf: tried twice  \[kept, rejected in review\]' <<<"$out" &&
+  grep -q 'perf: tried twice  \[kept\]$' <<<"$out" && grep -q '^score: total gain 4 over 1 kept experiment, not counting 1 rejected in review' <<<"$out" &&
+  ok "a rejection pairs with the kept row above it, not a retry kept after it" || bad "retry: $out / $(cat "$hist")"
 
 # Before any run there is no history.tsv: history prints nothing, report refuses.
 git switch --quiet main

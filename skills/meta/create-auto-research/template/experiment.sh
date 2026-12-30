@@ -781,14 +781,21 @@ cmd_report() {
   # from the settings the verdicts used.
   [ "$(history_lines | awk -F'\t' -v r="$run" '$1 == r && $3 == "baseline" { print $9 }')" = "$(git hash-object "$conf")" ] ||
     echo "warning: auto-research.conf changed since the run started; pair gains and wins below use the current MAIN_DIRECTION and MIN_GAIN, which may not be the ones the verdicts used." >&2
-  local adjusted
+  local adjusted match_rejects
+  # A rejected line copies its kept line's subject and samples and follows it,
+  # so it rejects the nearest kept row above it with both; gone[NR] marks that
+  # row. A retry kept after the rejection is a row of its own.
+  # shellcheck disable=SC2016 # an awk program
+  match_rejects='{ k = $3 "\t" $7
+    if ($2 ~ /^kept/) open_[k] = open_[k] " " NR
+    else if ($2 ~ /^rejected/ && open_[k] != "") { m = split(open_[k], s, " "); gone[s[m]] = 1; sub(/ [0-9]+$/, "", open_[k]) } }'
   # A kept experiment rejected in review is reverted, so nothing to review.
-  adjusted=$(printf '%s\n' "$rows" | awk -F'\t' '{ n++; a[n] = $0; if ($2 ~ /^rejected/) rej[$3 "\t" $7]++ }
+  adjusted=$(printf '%s\n' "$rows" | awk -F'\t' "$match_rejects"'
+    { a[NR] = $0 }
     END {
-      for (i = 1; i <= n; i++) {
-        split(a[i], f, "\t"); k = f[3] "\t" f[7]
-        if (f[5] == "") continue
-        if (f[2] ~ /^kept/ && rej[k] > 0) { rej[k]--; continue }
+      for (i = 1; i <= NR; i++) {
+        split(a[i], f, "\t")
+        if (f[5] == "" || gone[i]) continue
         print "  " (f[1] == "-" ? "" : f[1] "  ") f[3] "\n      Checks-adjusted: " f[5]
       }
     }')
@@ -800,7 +807,7 @@ cmd_report() {
   # Each experiment's gain is the median of its pair differences, the statistic
   # run's verdict prints, never its median against the baseline's: the two were
   # measured at different times, so drift between them would read as gain.
-  printf '%s\n' "$rows" | awk -F'\t' -v main="$MAIN_METRIC" -v dir="$MAIN_DIRECTION" -v mingain="$MIN_GAIN" '
+  printf '%s\n' "$rows" | awk -F'\t' -v main="$MAIN_METRIC" -v dir="$MAIN_DIRECTION" -v mingain="$MIN_GAIN" "$match_rejects"'
     function get(set, k,   n, a, i, p) {
       n = split(set, a, ";")
       for (i = 1; i <= n; i++) { p = index(a[i], "="); if (substr(a[i], 1, p - 1) == k) return substr(a[i], p + 1) }
@@ -825,9 +832,8 @@ cmd_report() {
       return s[int((n + 1) / 2)]
     }
     BEGIN { printf "%-9s %-12s %-10s %-5s %s\n", "commit", "median", "pair gain", "wins", "subject  [verdict]" }
-    # A rejected line carries its kept line'"'"'s subject and samples. Read every
-    # row first, so a kept row knows whether a later line rejects it.
-    { n++; for (i = 1; i <= 7; i++) row[n, i] = $i; if ($2 ~ /^rejected/) rej[$3 "\t" $7]++ }
+    # Read every row first, so a kept row knows whether a later line rejects it.
+    { n++; for (i = 1; i <= 7; i++) row[n, i] = $i }
     END {
       for (r = 1; r <= n; r++) {
         v = get(row[r, 4], main); gain = "-"; wins = "-"; vd = row[r, 2]
@@ -846,8 +852,7 @@ cmd_report() {
           # whose %.6g also hides float error in the sum. A kept experiment
           # rejected in review is left out.
           if (vd ~ /^kept/) {
-            k = row[r, 3] "\t" row[r, 7]
-            if (rej[k] > 0) { rej[k]--; nrej++; vd = vd ", rejected in review" }
+            if (gone[r]) { nrej++; vd = vd ", rejected in review" }
             else { total += mg; nkept++ }
           }
         }
