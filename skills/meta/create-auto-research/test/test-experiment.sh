@@ -5,13 +5,15 @@
 # checks-adjusted, the report and history, restoring the experiment after a
 # failure, one fixed-sequence scenario per metric type from the ADR
 # (docs/adr/0001-auto-research-keep-rule.md), and SETUP_CMD (empty, before
-# the check, after every swap, exit 6 on failure; ADR 0002). Nothing here is
-# random.
+# the check, after every swap, exit 6 on failure; ADR 0002), and history.tsv
+# (a squash merge keeps every record, a revert keeps its own line; ADR 0003).
+# Nothing here is random.
 # Run both: bash test/test-experiment.sh
 #           BASH_BIN=/bin/bash /bin/bash test/test-experiment.sh   (bash 3.2)
 set -euo pipefail
 
-src=$(cd "$(dirname "$0")/.." && pwd)/template/experiment.sh
+tpl=$(cd "$(dirname "$0")/.." && pwd)/template
+src=$tpl/experiment.sh
 bash_bin=${BASH_BIN:-bash}
 repo=$(mktemp -d "${TMPDIR:-/tmp}/auto-research-test.XXXXXX")
 cd "$repo"
@@ -27,6 +29,7 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 d=.claude/skills/demo
 mkdir -p "$d/scripts"
 cp "$src" "$d/scripts/experiment.sh"
+cp "$tpl/gitattributes" "$d/.gitattributes"
 # The fake measure.sh. The tracked file `variant` names the code being
 # measured, so the reference (HEAD^'s tree) and the experiment read different
 # sequences. Each MEASURE_LOG line is one measurement, naming its variant.
@@ -97,6 +100,7 @@ fresh_start() {
   code start
   last_start=$(date +%s)
 }
+hist=$d/history.tsv
 tr_() { git log -1 --format="%(trailers:key=$1,valueonly,separator=%x3B)" "${2:-HEAD}"; }
 verdict() { tr_ Verdict HEAD~1; }
 
@@ -144,6 +148,12 @@ measured
 experiment "perf: score 8 to 7.5" variant=e2 score=7.5
 measured
 [ $rc -eq 1 ] && [ "$(cat score)" = 8 ] && [ "$(measures)" = 4 ] && ok "gain inside MIN_GAIN reverted after two pairs" || bad "min gain rc=$rc $out"
+# The reverted experiment's line is in the revert commit, not in the commit it
+# reverts, so it stays; it names the reverted commit.
+line=$(git diff HEAD~1 HEAD -- "$hist" | sed -n 's/^+\([^+]\)/\1/p')
+[ "$(printf '%s\n' "$line" | awk -F'\t' '{ print NF, $2, $3, $4 }')" = "9 $(git rev-parse --short HEAD~1) reverted (score gain 0.5 not past MIN_GAIN 1) perf: score 8 to 7.5" ] &&
+  ! git show HEAD~1:"$hist" | grep -q 'perf: score 8 to 7.5' && grep -Fxq -- "$line" "$hist" &&
+  ok "a reverted experiment's line lands in its revert and survives it" || bad "reverted line: $line / $(cat "$hist")"
 
 experiment "perf: score to 6 but more calls" variant=e3 score=6 calls=6
 measured
@@ -160,6 +170,15 @@ echo 'echo score=0; echo calls=0' >"$d/scripts/measure.sh"
 git add -A && git commit --quiet --amend --no-edit
 code run
 [ $rc -eq 3 ] && ok "edited measure.sh refused" || bad "tamper rc=$rc $out"
+git reset --quiet --hard HEAD~1
+
+# history.tsv is left out of the comparison with start, since every verdict
+# appends to it, but an experiment may not touch it.
+experiment "perf: rewrite history" score=1
+echo "forged line" >>"$hist"
+git add -A && git commit --quiet --amend --no-edit
+code run
+[ $rc -eq 3 ] && grep -q 'the experiment changes .*history.tsv' <<<"$out" && ok "an experiment that edits history.tsv is refused" || bad "history tamper rc=$rc $out"
 git reset --quiet --hard HEAD~1
 
 experiment "perf: score to 5, breaks a test" score=5 broken=1
@@ -198,6 +217,47 @@ out=$(ex history)
 [ "$(wc -l <<<"$out" | tr -d ' ')" = 7 ] && [ "$(awk -F'\t' 'NR == 1 { print $6 } NR == 2 { print $6 }' <<<"$out" | tr '\n' ,)" = "5 samples,2 pairs," ] &&
   [ "$(awk -F'\t' '$3 == "perf: hopeless" { print NF ":" $6 }' <<<"$out")" = "6:" ] &&
   ok "history lists baseline + 6 experiments with what each measured" || bad "history: $out"
+reverted=$(git log --format=%h --grep='^Verdict: reverted' --reverse HEAD | tr '\n' ' ')
+[ "$(awk -F'\t' '{ print $1 }' <<<"$out" | tr '\n' ' ')" = "- - $(cut -d' ' -f1-3 <<<"$reverted") - $(cut -d' ' -f4 <<<"$reverted") " ] &&
+  ok "history names reverted commits and marks the others -" || bad "history commits: $out"
+
+# A squash merge drops every trailer, but history.tsv comes along: history and
+# report on the squashed branch print what they printed on the run's branch.
+run_branch=$(git branch --show-current)
+hist_before=$out
+rep_before=$(ex report 2>&1)
+git switch --quiet -c squashed main
+git merge --squash --quiet "$run_branch" >/dev/null
+git commit --quiet -m "squash the run"
+[ -z "$(git log --grep='^Auto-Research: ' --format=%h HEAD)" ] || bad "squash kept trailers"
+[ "$(ex history)" = "$hist_before" ] && [ "$(ex report 2>&1)" = "$rep_before" ] &&
+  [ "$(ex history | wc -l | tr -d ' ')" = 7 ] && grep -q 'perf: hopeless  \[reverted' <<<"$rep_before" &&
+  grep -q 'perf: score 10 to 8  \[kept\]' <<<"$rep_before" &&
+  ok "after a squash merge, history and report still list every experiment" || bad "squash: $(ex history) / $(ex report 2>&1)"
+
+# Two runs on separate branches both add history.tsv. The skill's
+# .gitattributes merges it with union, so squashing one run and then the other
+# keeps both runs' lines without a conflict, and report shows the newer run.
+git switch --quiet main
+fresh_start
+run_a=$(git branch --show-current)
+experiment "perf: run A" score=8
+code run
+[ $rc -eq 0 ] || bad "union run A rc=$rc $out"
+git switch --quiet main
+fresh_start
+run_b=$(git branch --show-current)
+experiment "perf: run B" calls=4  # score unchanged, so reverted
+code run
+[ $rc -eq 1 ] || bad "union run B rc=$rc $out"
+git switch --quiet -c both main
+git merge --squash --quiet "$run_a" >/dev/null && git commit --quiet -m "squash run A"
+set +e; merge_out=$(git merge --squash "$run_b" 2>&1); merge_rc=$?; set -e
+git commit --quiet -m "squash run B" || git merge --abort 2>/dev/null || git reset --quiet --hard
+[ $merge_rc -eq 0 ] && [ "$(ex history | awk -F'\t' '{ print $3 }' | tr '\n' ,)" = "auto-research(demo): baseline,perf: run A,auto-research(demo): baseline,perf: run B," ] &&
+  [ "$(ex report | grep -c 'auto-research(demo): baseline')" = 1 ] && grep -q 'perf: run B  \[reverted' <<<"$(ex report)" &&
+  ok "two runs' history.tsv lines merge without a conflict; report shows the newer run" || bad "union merge rc=$merge_rc $merge_out / $(cat "$hist") / $(ex report 2>&1)"
+git switch --quiet "$run_branch"
 
 code run
 [ $rc -eq 2 ] && grep -q 'already settled' <<<"$out" && [ ! -f broken ] && ok "the revert commit is not a new experiment" || bad "run on revert rc=$rc $out"

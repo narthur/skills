@@ -11,8 +11,9 @@ What gets written, to `.claude/skills/<name>/`:
 
 | File | Source |
 | --- | --- |
-| `scripts/experiment.sh` | `template/experiment.sh`, copied **unchanged**. It is tested here (`test/test-experiment.sh`; run it under both `bash` and `/bin/bash` after changing the runner) and holds all the logic: the protected-file check, the setup and check commands, measuring in pairs, the keep/revert rule, trailers, history and the report. The rule's design and reasons are in the narthur/skills repo, `docs/adr/0001-auto-research-keep-rule.md`. Run it with `help` for its interface. |
+| `scripts/experiment.sh` | `template/experiment.sh`, copied **unchanged**. It is tested here (`test/test-experiment.sh`; run it under both `bash` and `/bin/bash` after changing the runner) and holds all the logic: the protected-file check, the setup and check commands, measuring in pairs, the keep/revert rule, trailers, history and the report. Each verdict is also appended to `history.tsv` in the skill's folder, which `start` creates; `history` and `report` read it, so the record survives a squash merge (`docs/adr/0003-auto-research-history-file.md`). The rule's design and reasons are in the narthur/skills repo, `docs/adr/0001-auto-research-keep-rule.md`. Run it with `help` for its interface. |
 | `scripts/measure.sh` | Written fresh for this project. One measurement per call: prints `name=value` lines on stdout, each name once and the same names on every call (if two measurements of the same code print different names, `start` or `run` stops with exit 5; an experiment may add or drop a metric that is not judged; names `[A-Za-z_][A-Za-z0-9_]*`, plain numbers; other lines are ignored and reported), everything else on stderr, and exits nonzero on failure. Keep its stderr short: it is printed on every measurement. `template/measure.example.sh` shows the shape. `run` also measures the reference by checking out the previous commit's files in place, so measure.sh must not depend on anything an experiment commit can't change back, other than untracked state SETUP_CMD rebuilds from the tracked files. |
+| `.gitattributes` | `template/gitattributes`, copied **unchanged**. It merges `history.tsv` with union, so two runs' appended lines don't conflict. |
 | `auto-research.conf` | `template/auto-research.conf`, filled in. Its comments define every setting. |
 | `SKILL.md` | `template/SKILL.md.tmpl`, with every `{{...}}` filled. |
 
@@ -36,4 +37,4 @@ Ask each step's questions one at a time, with a recommended answer.
 
    Then `git switch add-<name>-skill` and delete the branch `start` made. If the output calls for a change to the conf or measure.sh, amend the commit there and run `start` again the same way. Don't push.
 
-Afterwards, tell the user how to start a run (invoke the new skill, optionally with a number of experiments). Also tell them to merge each run's branch with a merge commit, because a squash merge deletes the per-experiment records.
+Afterwards, tell the user how to start a run (invoke the new skill, optionally with a number of experiments).

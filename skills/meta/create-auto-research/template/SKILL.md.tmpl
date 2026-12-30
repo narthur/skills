@@ -5,7 +5,7 @@ description: "Run auto-research experiments that {{GOAL, e.g. 'cut this repo's w
 
 # {{TITLE}}
 
-An agent tries one change at a time, measures it, and keeps it only if **{{MAIN_METRIC}}** ({{DIRECTION}} is better) improves significantly without any guard getting significantly worse than its limit. `run` measures in pairs of the code before the change and the change, alternating which goes first, so noise and drift are measured on every experiment, not configured. Every experiment is a commit, and its results are trailers on that commit, so the git history is the full record of what was tried.
+An agent tries one change at a time, measures it, and keeps it only if **{{MAIN_METRIC}}** ({{DIRECTION}} is better) improves significantly without any guard getting significantly worse than its limit. `run` measures in pairs of the code before the change and the change, alternating which goes first, so noise and drift are measured on every experiment, not configured. Every experiment is a commit with its results as trailers. Every verdict is also one line in `history.tsv` in this skill's folder, so the record of what was tried survives any merge method, squash included.
 
 - **Main metric:** {{MAIN_METRIC}}: {{what it measures and how}}.
 - **Guards:** {{one line per guard: name, what it protects against, e.g. "fetch_calls: stands in for cold-cache build time; cold builds load a third party's servers"}}.
@@ -20,12 +20,12 @@ Argument: number of experiments, default 10.
 - Measure only through `scripts/experiment.sh`. Never edit `scripts/`, `auto-research.conf`{{, PROTECT paths}} during a run: `run` refuses to record a result if they changed since the baseline. Changing how something is measured happens between runs, and starts a new baseline.
 {{SIDE-EFFECT RULES, one bullet each, e.g. "- Never clear the fetch cache: a cold build sends every request to a third party's servers."}}
 - One change per experiment commit, with the subject `perf: <what changed>`. The subject is the record of what was tried.
-- Merge the run's branch with a merge commit, never a squash. The trailers on the experiment commits are the only record of results.
+- Never edit `history.tsv`. `experiment.sh` appends to it with each verdict, and `run` refuses an experiment that changes it.
 
 ## Loop
 
 1. `.claude/skills/{{NAME}}/scripts/experiment.sh start`: runs the setup command and the checks, measures the baseline, and creates the run's branch.
-2. `.claude/skills/{{NAME}}/scripts/experiment.sh history`: everything tried before, in any run. Skip an idea that was reverted unless the code it touched has changed since. A revert whose reason says `on pair <n>, limit 0` (a guard with limit 0 regressed in one pair) may not have judged the main metric, so it does not rule out the idea: retry it without the change that broke the guard.
+2. `.claude/skills/{{NAME}}/scripts/experiment.sh history`: everything tried before, in any run, read from `history.tsv`. Its first column is a reverted experiment's commit; after a squash merge, fetch it from the run's pull request (`git fetch origin pull/<n>/head`) to see what it changed. Skip an idea that was reverted unless the code it touched has changed since. A revert whose reason says `on pair <n>, limit 0` (a guard with limit 0 regressed in one pair) may not have judged the main metric, so it does not rule out the idea: retry it without the change that broke the guard.
 3. Profile: `{{PROFILE_CMD}}`. Choose the next experiment from where the cost actually is, not from a generic list.
 4. Repeat until N experiments have a verdict, whatever the verdicts are. Never stop early. For each: make one change, commit it as a single commit, then `.claude/skills/{{NAME}}/scripts/experiment.sh run`. While it measures the code before the change, `run` checks out the previous commit's files in place, and it puts the experiment back afterwards, even on an error or interrupt. It runs the setup command after every swap, so each side is measured with its own dependencies. Don't edit files while it runs.
    - **0 kept, 1 reverted:** continue. After a revert, untracked state (dependencies, generated code) is still the experiment's until the next `run` sets it up again, so run the setup command, if the conf sets one, before profiling.
