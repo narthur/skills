@@ -405,8 +405,9 @@ code reject "$after_c" $'regresses\tstartup'
   ok "after a squash merge, reject works once the commit is fetched" || bad "squash reject rc=$rc $out / $(ex history) / $(ex report)"
 cd "$repo"
 rm -rf "$clone"
-# A rejection pairs with the kept row above it, not with a retry kept after it
-# with the same subject and samples, whose Checks-adjusted note still shows.
+# A rejection pairs with its kept row by id, so a retry kept after it with the
+# same subject and samples has an id of its own and its Checks-adjusted note
+# still shows.
 git switch --quiet -c retry main
 fresh_start
 experiment "perf: tried twice" score=6
@@ -423,7 +424,7 @@ out=$(ex report)
   [ "$(grep -c 'perf: tried twice' "$hist")" = 3 ] && [ "$(awk -F'\t' '$4 == "perf: tried twice" { print $8 }' "$hist" | sort -u | wc -l | tr -d ' ')" = 1 ] &&
   grep -q '^      Checks-adjusted: note on the retry$' <<<"$out" && grep -q 'perf: tried twice  \[kept, rejected in review\]' <<<"$out" &&
   grep -q 'perf: tried twice  \[kept\]$' <<<"$out" && grep -q '^score: total gain 4 over 1 kept experiment, not counting 1 rejected in review' <<<"$out" &&
-  ok "a rejection pairs with the kept row above it, not a retry kept after it" || bad "retry: $out / $(cat "$hist")"
+  ok "a rejection pairs with its own kept row, not a retry kept after it" || bad "retry: $out / $(cat "$hist")"
 
 # A rejection names its kept line by id, so of two kept experiments with the
 # same subject and samples, rejecting the first leaves the second, and its
@@ -488,6 +489,22 @@ code reject "$dels_c" "mid-merge"
 [ $rc -eq 2 ] && grep -q 'a merge is in progress' <<<"$out" && unchanged && git rev-parse --quiet --verify MERGE_HEAD >/dev/null &&
   ok "reject refuses while a merge is in progress, changing nothing" || bad "reject mid-merge rc=$rc $out"
 git merge --abort
+# A rebase stopped at an edit leaves no MERGE_HEAD, only its directory.
+GIT_SEQUENCE_EDITOR="sed -i.bak s/^pick/edit/" git rebase --quiet -i HEAD~1 >/dev/null 2>&1 || true
+[ -d .git/rebase-merge ] || bad "guards: the rebase did not stop"
+code reject "$dels_c" "mid-rebase"
+[ $rc -eq 2 ] && grep -q 'a rebase or git am is in progress' <<<"$out" && [ "$(git rev-parse HEAD)" = "$head" ] &&
+  [ -z "$(git status --porcelain)" ] && [ -d .git/rebase-merge ] &&
+  ok "reject refuses while a rebase is in progress, changing nothing" || bad "reject mid-rebase rc=$rc $out"
+git rebase --abort
+[ "$(git branch --show-current)" = "$guards_run" ] || bad "guards: rebase --abort left $(git branch --show-current)"
+# Reverting an empty commit leaves REVERT_HEAD and a clean status.
+git revert --quiet --no-commit empty-side
+git rev-parse --quiet --verify REVERT_HEAD >/dev/null || bad "guards: the revert left no REVERT_HEAD"
+code reject "$dels_c" "mid-revert"
+[ $rc -eq 2 ] && grep -q 'a revert is in progress' <<<"$out" && unchanged && git rev-parse --quiet --verify REVERT_HEAD >/dev/null &&
+  ok "reject refuses while a revert is in progress, changing nothing" || bad "reject mid-revert rc=$rc $out"
+git revert --abort
 # An ignored local file where the revert brings back keepme is not overwritten.
 echo local >keepme
 echo keepme >>.git/info/exclude
@@ -505,6 +522,21 @@ code reject "$adds_c" "too many conflicts"
 code reject "$dels_c" "now it can"
 [ $rc -eq 0 ] && [ "$(cat keepme)" = tracked ] && [ -z "$(git status --porcelain)" ] &&
   ok "reject brings the deleted file back once nothing is in its way" || bad "reject after collision rc=$rc $out"
+
+# A kept line recorded before history.tsv had the id column cannot be rejected:
+# report could not tell which kept line the rejection names.
+git switch --quiet -c no-id main
+fresh_start
+experiment "perf: before ids" score=8
+code run
+[ $rc -eq 0 ] || bad "no-id setup rc=$rc $out"
+n=$(wc -l <"$hist")
+awk -F'\t' -v OFS='\t' -v n="$n" 'NR == n { $10 = "" } 1' "$hist" >"$hist.new" && mv "$hist.new" "$hist"
+git commit --quiet --amend --no-edit "$hist"
+head=$(git rev-parse HEAD)
+code reject HEAD "old line"
+[ $rc -eq 2 ] && grep -q 'has no id' <<<"$out" && unchanged &&
+  ok "reject refuses a kept line with no id, changing nothing" || bad "reject no id rc=$rc $out"
 
 # Before any run there is no history.tsv: history prints nothing, report refuses.
 git switch --quiet main

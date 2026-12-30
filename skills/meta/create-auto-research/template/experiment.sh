@@ -64,9 +64,11 @@ Usage: experiment.sh <command>
                  after a squash merge, as long as COMMIT is in the repository
                  (fetch it from the run's pull request: git fetch origin
                  pull/<n>/head). Refuses, changing nothing, on a dirty tree,
-                 a merge, cherry-pick or revert in progress, an empty REASON,
-                 a commit that is not a kept experiment of this skill, one
-                 already rejected, a local untracked or ignored file where
+                 a merge, cherry-pick, revert, rebase or git am in progress,
+                 an empty REASON, a commit that is not a kept experiment of
+                 this skill, one already rejected, a kept line with no id
+                 (recorded before history.tsv had one), a local untracked or
+                 ignored file where
                  the revert would bring back a path, or a revert that
                  conflicts outside history.tsv.
   history        Every record in history.tsv (baselines and experiments, all
@@ -345,10 +347,11 @@ record() { # amend HEAD's message with trailers; $@ = "Key: value" pairs
 }
 
 # history.tsv columns: run, commit, verdict, subject, metrics, checks-adjusted,
-# measured, samples, conf (git hash-object of auto-research.conf), id. The id
-# is set on kept lines only: the hash the experiment's commit had before its
-# line was amended in, which names that experiment and no other (its final hash
-# cannot be in its own line). A rejected line copies its kept line's id. Lines
+# measured, samples, conf (git hash-object of auto-research.conf), id. A kept
+# line's id is the hash the experiment's commit had before its line was amended
+# in, which names that experiment and no other (its final hash cannot be in its
+# own line). A rejected line copies its kept line's id; other lines leave it
+# empty. Lines
 # starting with # are comments. Tabs and newlines inside a value become spaces.
 hist_header=$'# run\tcommit\tverdict\tsubject\tmetrics\tchecks-adjusted\tmeasured\tsamples\tconf\tid'
 # ':/' makes the path work from any directory in the repository.
@@ -726,12 +729,17 @@ cmd_reject() {
   [[ $reason =~ [^[:space:]] ]] || die "give a reason: experiment.sh reject <commit> \"<reason>\""
   check_interrupted
   [ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes; commit or stash them first"
-  # A clean status does not rule out a merge, cherry-pick or revert waiting to
-  # be committed; reject's commit would complete it.
+  # A clean status does not rule out a merge, cherry-pick, revert or rebase
+  # waiting to be committed; reject's commit would land inside it.
   local op
   for op in merge:MERGE_HEAD cherry-pick:CHERRY_PICK_HEAD revert:REVERT_HEAD; do
     ! git rev-parse --quiet --verify "${op#*:}" >/dev/null ||
       die "a ${op%%:*} is in progress (${op#*:} exists); finish it or run git ${op%%:*} --abort first; nothing changed"
+  done
+  # A stopped rebase (or git am) leaves none of those refs, only its directory.
+  for op in rebase-merge rebase-apply; do
+    [ ! -d "$(git rev-parse --git-path "$op")" ] ||
+      die "a rebase or git am is in progress ($op exists); finish it or abort it first; nothing changed"
   done
   c=$(git rev-parse --verify --quiet "$1^{commit}") ||
     die "commit $1 not found. After a squash merge, the experiment's commit is only in the run's pull request; fetch it with git fetch origin pull/<n>/head, where <n> is that pull request's number, then run reject again"
@@ -749,8 +757,8 @@ cmd_reject() {
   samples=$(printf '%s\n' "$kept" | cut -f 8)
   id=$(printf '%s\n' "$kept" | cut -f 10)
   [ -n "$id" ] || die "$short's kept line in $hist_rel has no id, so report could not tell which kept line a rejection names; nothing changed"
-  history_lines | awk -F'\t' -v c="$c" '
-    $3 ~ /^rejected/ && $2 != "-" && $2 != "" && index(c, $2) == 1 { found = 1 }
+  history_lines | awk -F'\t' -v id="$id" '
+    $3 ~ /^rejected/ && $10 == id { found = 1 }
     END { exit !found }' && die "$short is already rejected in $hist_rel; nothing changed"
   grep -Fxq -- "$kept" "$hist" 2>/dev/null ||
     die "$short's kept line is not in $hist_rel at HEAD; nothing changed. If the experiment was reverted by hand, revert that revert first (git revert <its hash>), then run reject again"
