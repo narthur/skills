@@ -6,7 +6,8 @@
 # failure, one fixed-sequence scenario per metric type from the ADR
 # (docs/adr/0001-auto-research-keep-rule.md), and SETUP_CMD (empty, before
 # the check, after every swap, exit 6 on failure; ADR 0002), and history.tsv
-# (a squash merge keeps every record, a revert keeps its own line; ADR 0003).
+# (a squash merge keeps every record, a revert keeps its own line even when
+# its commit fails, report picks the newest run by start time; ADR 0003).
 # Nothing here is random.
 # Run both: bash test/test-experiment.sh
 #           BASH_BIN=/bin/bash /bin/bash test/test-experiment.sh   (bash 3.2)
@@ -291,19 +292,32 @@ chmod +x "$hooks/prepare-commit-msg"
 git config core.hooksPath "$hooks"
 code run
 git config core.hooksPath /dev/null
-[ $rc -eq 2 ] && grep -q 'git revert failed' <<<"$out" && grep -Fq "git restore --source=HEAD --staged --worktree -- . ':(exclude)$hist'; git revert --no-edit HEAD" <<<"$out" &&
-  [ "$(git status --porcelain -- "$hist")" = " M $hist" ] && grep -q 'perf: hook rejects the revert' "$hist" &&
-  ok "a failed revert leaves the verdict's line written and says how to finish" || bad "failed revert rc=$rc $out / $(git status --porcelain)"
+rm -rf "$hooks"
+[ $rc -eq 2 ] && grep -q 'the revert is staged and not committed' <<<"$out" && grep -Fq "git add -f -- ':/$hist' && git commit --no-edit" <<<"$out" &&
+  [ "$(git status --porcelain -- "$hist")" = "M  $hist" ] && grep -q 'perf: hook rejects the revert' "$hist" &&
+  [ "$(git log -1 --format=%s)" = "perf: hook rejects the revert" ] &&
+  ok "a failed revert commit leaves the revert and its line staged and says how to finish" || bad "failed revert rc=$rc $out / $(git status --porcelain)"
 reverted=$(git rev-parse --short HEAD)
-git restore --source=HEAD --staged --worktree -- . ":(exclude)$hist"
-git revert --no-edit --quiet HEAD >/dev/null
-git add -f "$hist" && git commit --quiet --amend --no-edit
+code run
+[ $rc -eq 2 ] && grep -q 'revert was not committed' <<<"$out" && ok "run refuses until the staged revert is committed" || bad "run before recovery rc=$rc $out"
+(cd "$(dirname "$hist")" && git add -f -- ":/$hist" && git commit --quiet --no-edit)
 [ "$(git diff HEAD~1 HEAD -- "$hist" | grep -c '^+[^+]')" = 1 ] && [ "$(grep -c 'perf: hook rejects the revert' "$hist")" = 1 ] &&
   [ "$(ex history | awk -F'\t' 'END { print $1, $3 }')" = "$reverted perf: hook rejects the revert" ] && [ -z "$(git status --porcelain)" ] &&
-  ok "the recovery puts the line in the revert once" || bad "recovery: $(git diff HEAD~1 HEAD -- "$hist") / $(git status --porcelain)"
+  git log -1 --format=%B | grep -q 'This reverts commit' &&
+  ok "the recovery, run from a subdirectory, commits the revert with the line once" || bad "recovery: $(git diff HEAD~1 HEAD -- "$hist") / $(git status --porcelain)"
 experiment "perf: after the recovery" score=8
 code run
 [ $rc -eq 0 ] && ok "the run continues after the recovery" || bad "after recovery rc=$rc $out"
+
+# An experiment that edits history.tsv itself is still reverted by hand, and
+# the revert takes the edit out and adds the verdict's line once.
+git switch --quiet -c histedit main
+fresh_start
+experiment "perf: edits the record" calls=4
+echo '# note' >>"$hist" && git add -f "$hist" && git commit --quiet --amend --no-edit
+code revert "edits history"
+[ $rc -eq 1 ] && ! grep -q '^# note' "$hist" && [ "$(grep -c 'perf: edits the record' "$hist")" = 1 ] && [ -z "$(git status --porcelain)" ] &&
+  ok "revert of an experiment that edits history.tsv drops the edit and keeps one line" || bad "histedit rc=$rc $out / $(cat "$hist")"
 
 # Before any run there is no history.tsv: history prints nothing, report refuses.
 git switch --quiet main
@@ -395,7 +409,7 @@ code run
 r1=$rc o1=$out
 experiment "perf: stacked" score=2
 code run
-[ $r1 -eq 2 ] && grep -q 'revert never happened' <<<"$o1" && [ $rc -eq 2 ] && grep -q "HEAD^ was judged reverted" <<<"$out" && ok "unfinished revert blocks the next run" || bad "unfinished revert r1=$r1 rc=$rc $o1 $out"
+[ $r1 -eq 2 ] && grep -q 'revert was not committed' <<<"$o1" && [ $rc -eq 2 ] && grep -q "HEAD^ was judged reverted" <<<"$out" && ok "unfinished revert blocks the next run" || bad "unfinished revert r1=$r1 rc=$rc $o1 $out"
 git reset --quiet --hard HEAD~1 && git revert --no-edit --quiet HEAD >/dev/null
 
 experiment "perf: precise" score=1.23456789012
