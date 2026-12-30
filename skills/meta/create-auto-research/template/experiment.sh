@@ -555,10 +555,11 @@ check_interrupted() { # refuse while an earlier run's reference may still be che
   die "an earlier run was stopped while the reference's files were checked out over experiment $was, so the files and index may be the reference's; do not commit them. If HEAD is still that experiment, restore it with: git read-tree -u --reset $was (this discards uncommitted changes to tracked files). If HEAD has moved on, check the files, then delete $swap_mark"
 }
 
-# Paths the reference tracks, the experiment does not, and that exist on disk
-# untracked. $1 = the experiment, $2 = the reference (default: run's $head and
-# $ref_commit). Whether a path is tracked now is read from the index, which is
-# HEAD's on the clean tree run and reject require.
+# Paths $2 tracks, $1 does not, and that exist on disk untracked. $1 is what is
+# checked out, $2 what replaces it: run's $head and $ref_commit by default,
+# HEAD and the revert's result tree for reject. Whether a path is tracked now
+# is read from the index, which is HEAD's on the clean tree run and reject
+# require.
 ignored_collisions() {
   local p q nl=$'\n'
   local seen=$nl
@@ -723,7 +724,7 @@ cmd_revert() {
 # line's id, which is how report tells which kept line it rejects.
 cmd_reject() {
   [ $# -eq 2 ] && [ "${1#-}" = "$1" ] || die "usage: experiment.sh reject <commit> \"<reason>\""
-  local reason c short kept run_col subj samples id line fail collide
+  local reason c short kept run_col subj samples id line fail collide mt mt_rc=0
   reason=$(printf '%s' "$2" | tr '\n\r\t\037' '    ')
   [[ $reason =~ [^[:space:]] ]] || die "give a reason: experiment.sh reject <commit> \"<reason>\""
   check_interrupted
@@ -735,10 +736,11 @@ cmd_reject() {
     ! git rev-parse --quiet --verify "${op#*:}" >/dev/null ||
       die "a ${op%%:*} is in progress (${op#*:} exists); finish it or run git ${op%%:*} --abort first; nothing changed"
   done
-  # A stopped rebase (or git am) leaves none of those refs, only its directory.
-  for op in rebase-merge rebase-apply; do
+  # A stopped rebase (or git am) leaves none of those refs, only its directory,
+  # and so does a cherry-pick or revert of several commits after a reset.
+  for op in rebase-merge rebase-apply sequencer; do
     [ ! -d "$(git rev-parse --git-path "$op")" ] ||
-      die "a rebase or git am is in progress ($op exists); finish it or abort it first; nothing changed"
+      die "a rebase, git am, or cherry-pick or revert sequence is in progress ($op exists); finish it or abort it first; nothing changed"
   done
   c=$(git rev-parse --verify --quiet "$1^{commit}") ||
     die "commit $1 not found. After a squash merge, the experiment's commit is only in the run's pull request; fetch it with git fetch origin pull/<n>/head, where <n> is that pull request's number, then run reject again"
@@ -761,10 +763,15 @@ cmd_reject() {
     END { exit !found }' && die "$short is already rejected in $hist_rel; nothing changed"
   grep -Fxq -- "$kept" "$hist" 2>/dev/null ||
     die "$short's kept line is not in $hist_rel at HEAD; nothing changed. If the experiment was reverted by hand, revert that revert first (git revert <its hash>), then run reject again"
-  # git revert overwrites an ignored file where it brings back a path the
-  # experiment deleted (it refuses only for untracked, unignored files).
-  collide=$(ignored_collisions "$c" "$c^")
-  [ -z "$collide" ] || die "reverting $short brings back ${collide% }, which $short deleted, and a local untracked or ignored file is there that the revert would overwrite or delete. Move it aside and run reject again; nothing changed"
+  # git revert overwrites an ignored file where it brings back a path HEAD does
+  # not track (it refuses only for untracked, unignored files). Such a path can
+  # be one the experiment deleted, one it changed that HEAD deleted later, or
+  # either under a directory HEAD renamed, so read them from the revert's own
+  # result tree. merge-tree exits 1 on conflicts and still prints the tree.
+  mt=$(git merge-tree --write-tree --merge-base="$c" HEAD "$c^" 2>/dev/null) || mt_rc=$?
+  [ "$mt_rc" -le 1 ] || die "could not work out what reverting $short would write (git merge-tree --merge-base needs git 2.40 or newer); nothing changed"
+  collide=$(ignored_collisions HEAD "${mt%%$'\n'*}")
+  [ -z "$collide" ] || die "reverting $short brings back ${collide% }, which HEAD does not track, and a local untracked or ignored file is there that the revert would overwrite or delete. Move it aside and run reject again; nothing changed"
   if ! git revert --no-commit --quiet "$c" >/dev/null 2>&1; then
     # A conflict on history.tsv alone is expected when later lines follow the
     # kept one; HEAD's version replaces it below. Any other failure is undone.

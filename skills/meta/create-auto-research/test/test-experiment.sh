@@ -493,7 +493,7 @@ git merge --abort
 GIT_SEQUENCE_EDITOR="sed -i.bak s/^pick/edit/" git rebase --quiet -i HEAD~1 >/dev/null 2>&1 || true
 [ -d .git/rebase-merge ] || bad "guards: the rebase did not stop"
 code reject "$dels_c" "mid-rebase"
-[ $rc -eq 2 ] && grep -q 'a rebase or git am is in progress' <<<"$out" && [ "$(git rev-parse HEAD)" = "$head" ] &&
+[ $rc -eq 2 ] && grep -q 'a rebase, git am, or cherry-pick or revert sequence is in progress (rebase-merge exists)' <<<"$out" && [ "$(git rev-parse HEAD)" = "$head" ] &&
   [ -z "$(git status --porcelain)" ] && [ -d .git/rebase-merge ] &&
   ok "reject refuses while a rebase is in progress, changing nothing" || bad "reject mid-rebase rc=$rc $out"
 git rebase --abort
@@ -505,6 +505,17 @@ code reject "$dels_c" "mid-revert"
 [ $rc -eq 2 ] && grep -q 'a revert is in progress' <<<"$out" && unchanged && git rev-parse --quiet --verify REVERT_HEAD >/dev/null &&
   ok "reject refuses while a revert is in progress, changing nothing" || bad "reject mid-revert rc=$rc $out"
 git revert --abort
+# Picking several commits stops at the first empty one; a reset then clears
+# CHERRY_PICK_HEAD but leaves the sequencer directory.
+e1=$(git commit-tree "HEAD^{tree}" -p HEAD -m e1)
+e2=$(git commit-tree "HEAD^{tree}" -p "$e1" -m e2)
+git cherry-pick "$e1" "$e2" >/dev/null 2>&1 || true
+git reset --quiet --hard
+[ -d .git/sequencer ] && ! git rev-parse --quiet --verify CHERRY_PICK_HEAD >/dev/null || bad "guards: no bare sequencer left"
+code reject "$dels_c" "mid-sequence"
+[ $rc -eq 2 ] && grep -q 'sequence is in progress (sequencer exists)' <<<"$out" && unchanged && [ -d .git/sequencer ] &&
+  ok "reject refuses while a cherry-pick sequence is left over, changing nothing" || bad "reject mid-sequence rc=$rc $out"
+git cherry-pick --quit
 # An ignored local file where the revert brings back keepme is not overwritten.
 echo local >keepme
 echo keepme >>.git/info/exclude
@@ -537,6 +548,29 @@ head=$(git rev-parse HEAD)
 code reject HEAD "old line"
 [ $rc -eq 2 ] && grep -q 'has no id' <<<"$out" && unchanged &&
   ok "reject refuses a kept line with no id, changing nothing" || bad "reject no id rc=$rc $out"
+
+# The revert can write a path the experiment's own diff does not show: a file
+# HEAD deleted after the experiment changed it, or one the experiment deleted
+# under a directory HEAD renamed since.
+git switch --quiet -c reject-moved main
+mkdir old && echo stay >old/stay && echo gone >old/gone && echo v1 >modf
+git add -A && git commit --quiet -m "moved setup"
+fresh_start
+git rm --quiet old/gone
+experiment "perf: drops old/gone" score=8 modf=v2
+code run
+[ $rc -eq 0 ] || bad "moved setup rc=$rc $out"
+moved_c=$(git rev-parse --short HEAD)
+git mv old new && git rm --quiet modf && git commit --quiet -m "rename old, drop modf"
+head=$(git rev-parse HEAD)
+for p in new/gone modf; do
+  echo local >"$p" && echo "$p" >>.git/info/exclude
+  code reject "$moved_c" "moved"
+  [ $rc -eq 2 ] && grep -q "brings back $p," <<<"$out" && [ "$(cat "$p")" = local ] && unchanged &&
+    ok "reject refuses to overwrite an ignored $p the revert would write" || bad "reject moved $p rc=$rc $out / $(cat "$p")"
+  rm -f "$p"
+  { grep -vFx -- "$p" .git/info/exclude || true; } >.git/info/exclude.new && mv .git/info/exclude.new .git/info/exclude
+done
 
 # Before any run there is no history.tsv: history prints nothing, report refuses.
 git switch --quiet main
