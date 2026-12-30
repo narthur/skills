@@ -152,8 +152,11 @@ measured
 # reverts, so it stays; it names the reverted commit.
 line=$(git diff HEAD~1 HEAD -- "$hist" | sed -n 's/^+\([^+]\)/\1/p')
 [ "$(printf '%s\n' "$line" | awk -F'\t' '{ print NF, $2, $3, $4 }')" = "9 $(git rev-parse --short HEAD~1) reverted (score gain 0.5 not past MIN_GAIN 1) perf: score 8 to 7.5" ] &&
-  ! git show HEAD~1:"$hist" | grep -q 'perf: score 8 to 7.5' && grep -Fxq -- "$line" "$hist" &&
+  git cat-file -e HEAD~1:"$hist" && ! git show HEAD~1:"$hist" | grep -q 'perf: score 8 to 7.5' && grep -Fxq -- "$line" "$hist" &&
   ok "a reverted experiment's line lands in its revert and survives it" || bad "reverted line: $line / $(cat "$hist")"
+# Every line of the run carries the baseline's run id and the conf's blob hash.
+[ "$(awk -F'\t' '!/^#/ { print $1, $9 }' "$hist" | sort -u)" = "$(git branch --show-current) $(git hash-object "$d/auto-research.conf")" ] &&
+  ok "history.tsv lines carry the run id and the conf hash" || bad "run and conf columns: $(cat "$hist")"
 
 experiment "perf: score to 6 but more calls" variant=e3 score=6 calls=6
 measured
@@ -257,6 +260,32 @@ git commit --quiet -m "squash run B" || git merge --abort 2>/dev/null || git res
 [ $merge_rc -eq 0 ] && [ "$(ex history | awk -F'\t' '{ print $3 }' | tr '\n' ,)" = "auto-research(demo): baseline,perf: run A,auto-research(demo): baseline,perf: run B," ] &&
   [ "$(ex report | grep -c 'auto-research(demo): baseline')" = 1 ] && grep -q 'perf: run B  \[reverted' <<<"$(ex report)" &&
   ok "two runs' history.tsv lines merge without a conflict; report shows the newer run" || bad "union merge rc=$merge_rc $merge_out / $(cat "$hist") / $(ex report 2>&1)"
+# Merged the other way round, run A's lines come last, and report still shows
+# run B, which started later.
+git switch --quiet -c both-reversed main
+git merge --squash --quiet "$run_b" >/dev/null && git commit --quiet -m "squash run B"
+git merge --squash --quiet "$run_a" >/dev/null && git commit --quiet -m "squash run A"
+[ "$(ex history | awk -F'\t' 'END { print $3 }')" = "perf: run A" ] && grep -q 'perf: run B  \[reverted' <<<"$(ex report)" &&
+  ok "report shows the newest run whatever order the runs were merged in" || bad "reversed merge: $(cat "$hist") / $(ex report 2>&1)"
+
+# Before any run there is no history.tsv: history prints nothing, report refuses.
+git switch --quiet main
+code history
+[ $rc -eq 0 ] && [ -z "$out" ] && ok "history with no history.tsv prints nothing" || bad "history, no file rc=$rc $out"
+code report
+[ $rc -eq 2 ] && grep -q 'no run recorded in .*history.tsv' <<<"$out" && ok "report with no history.tsv says no run is recorded" || bad "report, no file rc=$rc $out"
+
+# A broad ignore rule must not keep history.tsv out of the verdict commits, and
+# no byte in a subject (here a unit separator and a CR) can split a field.
+git switch --quiet -c ignored main
+echo '*.tsv' >.gitignore
+git add .gitignore && git commit --quiet -m "ignore tsv"
+fresh_start
+experiment $'perf: odd\037sub\rject' calls=4
+code run
+[ $rc -eq 1 ] && git ls-files --error-unmatch "$hist" >/dev/null 2>&1 &&
+  [ "$(awk -F'\t' 'END { print NF "|" $4 }' "$hist")" = "9|perf: odd sub ject" ] &&
+  ok "history.tsv is committed under an ignore rule and a subject cannot split its fields" || bad "ignored/odd subject rc=$rc $out / $(cat -v "$hist")"
 git switch --quiet "$run_branch"
 
 code run
@@ -495,7 +524,7 @@ for ((i = 1; i <= 101; i++)); do
 done | git fast-import --quiet
 experiment "perf: after a long run" variant=long score=1
 measured
-[ $rc -eq 0 ] && [ "$(tr_ Verdict)" = kept ] && ok "a run with 101 records reads its history without SIGPIPE" || bad "long history rc=$rc $out"
+[ $rc -eq 0 ] && [ "$(tr_ Verdict)" = kept ] && ok "a run with 101 records reads its trailers without SIGPIPE" || bad "long history rc=$rc $out"
 
 # --- scenarios: one fixed sequence per metric type -------------------------
 # The ADR's metric types: noisy timings, deterministic values, counts near

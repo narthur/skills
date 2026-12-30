@@ -17,12 +17,12 @@ usage() {
 Usage: experiment.sh <command>
 
   start          Run SETUP_CMD and CHECK_CMD, measure the current code 5
-                 times, and record the baseline in an empty commit on a new
-                 branch auto-research/<NAME>-<timestamp>. Prints each
-                 metric's spread and what an experiment will cost. Needs a
-                 clean tree with this skill committed. Refuses (exit 2) when
-                 setup, the checks or measuring move HEAD or leave files
-                 changed.
+                 times, and record the baseline in a commit on a new branch
+                 auto-research/<NAME>-<timestamp>, with history.tsv's first
+                 line for the run. Prints each metric's spread and what an
+                 experiment will cost. Needs a clean tree with this skill
+                 committed. Refuses (exit 2) when setup, the checks or
+                 measuring move HEAD or leave files changed.
   run            Evaluate HEAD, exactly one experiment commit on top of the
                  baseline, a kept experiment or a revert. Needs a clean tree
                  (untracked files included). Verifies protected files are
@@ -53,7 +53,7 @@ Usage: experiment.sh <command>
                  earlier run was stopped with the reference checked out.
   revert REASON  Give up on HEAD without measuring (e.g. it breaks checks and
                  adjusting the tests would not be legitimate). Records the
-                 verdict and reverts.
+                 verdict and reverts; the history.tsv line goes in the revert.
   history        Every record in history.tsv (baselines and experiments, all
                  runs), oldest first, tab-separated: commit (the short hash
                  of a reverted experiment, '-' for a baseline or kept one,
@@ -327,14 +327,21 @@ record() { # amend HEAD's message with trailers; $@ = "Key: value" pairs
 # measured, samples, conf (git hash-object of auto-research.conf). Lines
 # starting with # are comments. Tabs and newlines inside a value become spaces.
 hist_header=$'# run\tcommit\tverdict\tsubject\tmetrics\tchecks-adjusted\tmeasured\tsamples\tconf'
-append_history() { # $1 = commit whose trailers make the line, $2 = commit column, $3 = run; stages the line
-  local fields
-  fields=$(git log -1 --format="%(trailers:key=Verdict,valueonly,unfold,separator=%x3B)%x1f%s%x1f%(trailers:key=Metric,valueonly,unfold,separator=%x3B)%x1f%(trailers:key=Checks-adjusted,valueonly,unfold,separator=%x3B)%x1f%(trailers:key=Measured,valueonly,unfold,separator=%x3B)%x1f%(trailers:key=Samples,valueonly,unfold,separator=%x3B)" "$1" |
-    tr '\t\r\n' '   ' | tr '\037' '\t')
-  fields=${fields% }
-  [ -s "$hist" ] || printf '%s\n' "$hist_header" >"$hist"
-  printf '%s\t%s\t%s\t%s\n' "$3" "$2" "$fields" "$(git hash-object "$conf")" >>"$hist"
-  git add -- "$hist"
+append_history() { # $1 = commit whose trailers make the line, $2 = commit column, $3 = run; adds the line to HEAD
+  local f v line="$3"$'\t'"$2"
+  local fail="verdict recorded in trailers but not in $hist_rel; make sure it holds the line once, then run: git add -f $hist_rel; git commit --amend --no-edit"
+  # One git log per field, so no byte inside a value can be read as a separator.
+  for f in Verdict %s Metric Checks-adjusted Measured Samples; do
+    [ "$f" = %s ] || f="%(trailers:key=$f,valueonly,unfold,separator=%x3B)"
+    v=$(git log -1 --format="$f" "$1" | tr '\t\r\n\037' '    ') || die "$fail"
+    line+=$'\t'"${v% }"
+  done
+  v=$(git hash-object "$conf") || die "$fail"
+  { [ -s "$hist" ] || printf '%s\n' "$hist_header" >"$hist"; } || die "$fail"
+  printf '%s\t%s\n' "$line" "$v" >>"$hist" || die "$fail"
+  # -f: a broad ignore rule such as *.tsv must not keep the record out of git.
+  git add -f -- "$hist" || die "$fail"
+  git commit --amend --no-edit --no-verify --quiet || die "$fail"
 }
 
 run_id() { # $1 = the run's baseline commit
@@ -474,7 +481,6 @@ cmd_start() {
   git commit --allow-empty --no-verify --quiet -m "auto-research($NAME): baseline"
   record "$key" "Verdict: baseline" "Run: $branch" "${trailers[@]}" "Measured: $BASELINE_SAMPLES samples"
   append_history HEAD - "$branch"
-  git commit --amend --no-edit --no-verify --quiet || die "verdict recorded in trailers but not in $hist_rel; append it and amend by hand"
   echo "branch: $branch"
   printf '%s\n' "$stats" | awk -F'\t' '$1 == "show" { print $2 }'
 }
@@ -641,7 +647,6 @@ cmd_run() {
   if [ "$verdict" = keep ]; then
     record "$key" "Verdict: kept" "${trailers[@]}"
     append_history HEAD - "$(run_id "$start")"
-    git commit --amend --no-edit --no-verify --quiet || die "verdict recorded in trailers but not in $hist_rel; append it and amend by hand"
     echo "VERDICT: kept"
     streak_hint
     exit 0
@@ -657,7 +662,6 @@ conclude_reverted() { # $1 = reason, rest = extra trailers
   git revert --no-edit --quiet HEAD || die "verdict recorded but git revert failed; revert HEAD by hand"
   # The line goes into the revert, so reverting the experiment cannot take it out.
   append_history HEAD^ "$(git rev-parse --short HEAD^)" "$(run_id "$start")"
-  git commit --amend --no-edit --no-verify --quiet || die "verdict recorded in trailers but not in $hist_rel; append it and amend by hand"
   echo "VERDICT: reverted ($reason)"
   streak_hint
   exit 1
@@ -682,8 +686,10 @@ cmd_history() { # columns: commit, verdict, subject, metrics, checks-adjusted, m
 
 cmd_report() {
   local run rows
-  # The newest run is the one with the last baseline line.
-  run=$(history_lines | awk -F'\t' '$3 == "baseline" { r = $1 } END { print r }')
+  # The newest run: run ids are auto-research/<NAME>-<YYYYMMDD-HHMMSS>, so
+  # they sort by start time. File order does not, since a merge can put an
+  # older run's lines last.
+  run=$(history_lines | awk -F'\t' '$3 == "baseline" { print $1 }' | sort | tail -n 1)
   [ -n "$run" ] || die "no run recorded in $hist_rel"
   # history's columns, then Samples.
   rows=$(history_lines | awk -F'\t' -v OFS='\t' -v r="$run" '$1 == r { print $2, $3, $4, $5, $6, $7, $8 }')
