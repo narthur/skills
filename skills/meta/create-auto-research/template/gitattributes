@@ -1,0 +1,4 @@
+# Copied by create-auto-research to .gitattributes in the project skill's folder.
+# experiment.sh appends one line per verdict to history.tsv. Two runs on
+# separate branches both append to it, so a merge keeps both sides' lines.
+history.tsv merge=union

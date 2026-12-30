@@ -5,13 +5,16 @@
 # checks-adjusted, the report and history, restoring the experiment after a
 # failure, one fixed-sequence scenario per metric type from the ADR
 # (docs/adr/0001-auto-research-keep-rule.md), and SETUP_CMD (empty, before
-# the check, after every swap, exit 6 on failure; ADR 0002). Nothing here is
-# random.
+# the check, after every swap, exit 6 on failure; ADR 0002), and history.tsv
+# (a squash merge keeps every record, a revert keeps its own line even when
+# its commit fails, report picks the newest run by start time; ADR 0003).
+# Nothing here is random.
 # Run both: bash test/test-experiment.sh
 #           BASH_BIN=/bin/bash /bin/bash test/test-experiment.sh   (bash 3.2)
 set -euo pipefail
 
-src=$(cd "$(dirname "$0")/.." && pwd)/template/experiment.sh
+tpl=$(cd "$(dirname "$0")/.." && pwd)/template
+src=$tpl/experiment.sh
 bash_bin=${BASH_BIN:-bash}
 repo=$(mktemp -d "${TMPDIR:-/tmp}/auto-research-test.XXXXXX")
 cd "$repo"
@@ -27,6 +30,7 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 d=.claude/skills/demo
 mkdir -p "$d/scripts"
 cp "$src" "$d/scripts/experiment.sh"
+cp "$tpl/gitattributes" "$d/.gitattributes"
 # The fake measure.sh. The tracked file `variant` names the code being
 # measured, so the reference (HEAD^'s tree) and the experiment read different
 # sequences. Each MEASURE_LOG line is one measurement, naming its variant.
@@ -97,6 +101,7 @@ fresh_start() {
   code start
   last_start=$(date +%s)
 }
+hist=$d/history.tsv
 tr_() { git log -1 --format="%(trailers:key=$1,valueonly,separator=%x3B)" "${2:-HEAD}"; }
 verdict() { tr_ Verdict HEAD~1; }
 
@@ -144,6 +149,15 @@ measured
 experiment "perf: score 8 to 7.5" variant=e2 score=7.5
 measured
 [ $rc -eq 1 ] && [ "$(cat score)" = 8 ] && [ "$(measures)" = 4 ] && ok "gain inside MIN_GAIN reverted after two pairs" || bad "min gain rc=$rc $out"
+# The reverted experiment's line is in the revert commit, not in the commit it
+# reverts, so it stays; it names the reverted commit.
+line=$(git diff HEAD~1 HEAD -- "$hist" | sed -n 's/^+\([^+]\)/\1/p')
+[ "$(printf '%s\n' "$line" | awk -F'\t' '{ print NF, $2, $3, $4 }')" = "10 $(git rev-parse --short HEAD~1) reverted (score gain 0.5 not past MIN_GAIN 1) perf: score 8 to 7.5" ] &&
+  git cat-file -e HEAD~1:"$hist" && ! git show HEAD~1:"$hist" | grep -q 'perf: score 8 to 7.5' && grep -Fxq -- "$line" "$hist" &&
+  ok "a reverted experiment's line lands in its revert and survives it" || bad "reverted line: $line / $(cat "$hist")"
+# Every line of the run carries the baseline's run id and the conf's blob hash.
+[ "$(awk -F'\t' '!/^#/ { print $1, $9 }' "$hist" | sort -u)" = "$(git branch --show-current) $(git hash-object "$d/auto-research.conf")" ] &&
+  ok "history.tsv lines carry the run id and the conf hash" || bad "run and conf columns: $(cat "$hist")"
 
 experiment "perf: score to 6 but more calls" variant=e3 score=6 calls=6
 measured
@@ -160,6 +174,15 @@ echo 'echo score=0; echo calls=0' >"$d/scripts/measure.sh"
 git add -A && git commit --quiet --amend --no-edit
 code run
 [ $rc -eq 3 ] && ok "edited measure.sh refused" || bad "tamper rc=$rc $out"
+git reset --quiet --hard HEAD~1
+
+# history.tsv is left out of the comparison with start, since every verdict
+# appends to it, but an experiment may not touch it.
+experiment "perf: rewrite history" score=1
+echo "forged line" >>"$hist"
+git add -A && git commit --quiet --amend --no-edit
+code run
+[ $rc -eq 3 ] && grep -q 'the experiment changes .*history.tsv' <<<"$out" && ok "an experiment that edits history.tsv is refused" || bad "history tamper rc=$rc $out"
 git reset --quiet --hard HEAD~1
 
 experiment "perf: score to 5, breaks a test" score=5 broken=1
@@ -198,6 +221,376 @@ out=$(ex history)
 [ "$(wc -l <<<"$out" | tr -d ' ')" = 7 ] && [ "$(awk -F'\t' 'NR == 1 { print $6 } NR == 2 { print $6 }' <<<"$out" | tr '\n' ,)" = "5 samples,2 pairs," ] &&
   [ "$(awk -F'\t' '$3 == "perf: hopeless" { print NF ":" $6 }' <<<"$out")" = "6:" ] &&
   ok "history lists baseline + 6 experiments with what each measured" || bad "history: $out"
+reverted=$(git log --format=%h --grep='^Verdict: reverted' --reverse HEAD | tr '\n' ' ')
+[ "$(awk -F'\t' '{ print $1 }' <<<"$out" | tr '\n' ' ')" = "- - $(cut -d' ' -f1-3 <<<"$reverted") - $(cut -d' ' -f4 <<<"$reverted") " ] &&
+  ok "history names reverted commits and marks the others -" || bad "history commits: $out"
+
+# A squash merge drops every trailer, but history.tsv comes along: history and
+# report on the squashed branch print what they printed on the run's branch.
+run_branch=$(git branch --show-current)
+hist_before=$out
+rep_before=$(ex report 2>&1)
+git switch --quiet -c squashed main
+git merge --squash --quiet "$run_branch" >/dev/null
+git commit --quiet -m "squash the run"
+[ -z "$(git log --grep='^Auto-Research: ' --format=%h HEAD)" ] || bad "squash kept trailers"
+[ "$(ex history)" = "$hist_before" ] && [ "$(ex report 2>&1)" = "$rep_before" ] &&
+  [ "$(ex history | wc -l | tr -d ' ')" = 7 ] && grep -q 'perf: hopeless  \[reverted' <<<"$rep_before" &&
+  grep -q 'perf: score 10 to 8  \[kept\]' <<<"$rep_before" &&
+  ok "after a squash merge, history and report still list every experiment" || bad "squash: $(ex history) / $(ex report 2>&1)"
+
+# Two runs on separate branches both add history.tsv. The skill's
+# .gitattributes merges it with union, so squashing one run and then the other
+# keeps both runs' lines without a conflict, and report shows the newer run.
+git switch --quiet main
+fresh_start
+run_a=$(git branch --show-current)
+experiment "perf: run A" score=8
+code run
+[ $rc -eq 0 ] || bad "union run A rc=$rc $out"
+git switch --quiet main
+fresh_start
+run_b=$(git branch --show-current)
+experiment "perf: run B" calls=4  # score unchanged, so reverted
+code run
+[ $rc -eq 1 ] || bad "union run B rc=$rc $out"
+git switch --quiet -c both main
+git merge --squash --quiet "$run_a" >/dev/null && git commit --quiet -m "squash run A"
+set +e; merge_out=$(git merge --squash "$run_b" 2>&1); merge_rc=$?; set -e
+git commit --quiet -m "squash run B" || git merge --abort 2>/dev/null || git reset --quiet --hard
+[ $merge_rc -eq 0 ] && [ "$(ex history | awk -F'\t' '{ print $3 }' | tr '\n' ,)" = "auto-research(demo): baseline,perf: run A,auto-research(demo): baseline,perf: run B," ] &&
+  [ "$(ex report | grep -c 'auto-research(demo): baseline')" = 1 ] && grep -q 'perf: run B  \[reverted' <<<"$(ex report)" &&
+  ok "two runs' history.tsv lines merge without a conflict; report shows the newer run" || bad "union merge rc=$merge_rc $merge_out / $(cat "$hist") / $(ex report 2>&1)"
+# Merged the other way round, run A's lines come last, and report still shows
+# run B, which started later.
+git switch --quiet -c both-reversed main
+git merge --squash --quiet "$run_b" >/dev/null && git commit --quiet -m "squash run B"
+git merge --squash --quiet "$run_a" >/dev/null && git commit --quiet -m "squash run A"
+[ "$(ex history | awk -F'\t' 'END { print $3 }')" = "perf: run A" ] && grep -q 'perf: run B  \[reverted' <<<"$(ex report)" &&
+  ok "report shows the newest run whatever order the runs were merged in" || bad "reversed merge: $(cat "$hist") / $(ex report 2>&1)"
+
+# NAME may change between runs, so the newest run is found by the start time at
+# the end of its id, not by the whole id: zeta started before alpha.
+git switch --quiet -c renamed main
+mkdir -p "$(dirname "$hist")"
+printf '%s\n' $'auto-research/zeta-20260101-000000\t-\tbaseline\trun zeta\tscore=10\t\t5 samples\t\tx' \
+  $'auto-research/alpha-20260102-000000\t-\tbaseline\trun alpha\tscore=10\t\t5 samples\t\tx' >"$hist"
+git add -f "$hist" && git commit --quiet -m "two runs, renamed"
+grep -q 'run alpha  \[baseline\]' <<<"$(ex report 2>&1)" && ! grep -q 'run zeta' <<<"$(ex report 2>&1)" &&
+  ok "report orders runs by start time even when NAME changed" || bad "renamed run: $(ex report 2>&1)"
+
+# A revert that fails after the verdict is recorded (here a hook rejects its
+# message) must not lose the line: it is already in history.tsv, and the
+# recovery the message gives commits it into the revert, once.
+git switch --quiet -c hookfail main
+fresh_start
+experiment "perf: hook rejects the revert" calls=4
+hooks=$(mktemp -d "${TMPDIR:-/tmp}/auto-research-hooks.XXXXXX")
+# shellcheck disable=SC2016 # $1 is the hook's argument, expanded when it runs
+printf '#!/bin/sh\n! grep -q "This reverts commit" "$1"\n' >"$hooks/prepare-commit-msg"
+chmod +x "$hooks/prepare-commit-msg"
+git config core.hooksPath "$hooks"
+code run
+git config core.hooksPath /dev/null
+rm -rf "$hooks"
+[ $rc -eq 2 ] && grep -q 'the revert is staged and not committed' <<<"$out" && grep -Fq "git add -f -- ':/$hist' && git commit --no-edit --no-verify" <<<"$out" &&
+  [ "$(git status --porcelain -- "$hist")" = "M  $hist" ] && grep -q 'perf: hook rejects the revert' "$hist" &&
+  [ "$(git log -1 --format=%s)" = "perf: hook rejects the revert" ] &&
+  ok "a failed revert commit leaves the revert and its line staged and says how to finish" || bad "failed revert rc=$rc $out / $(git status --porcelain)"
+reverted=$(git rev-parse --short HEAD)
+code run
+[ $rc -eq 2 ] && grep -q 'revert was not committed' <<<"$out" && ok "run refuses until the staged revert is committed" || bad "run before recovery rc=$rc $out"
+(cd "$(dirname "$hist")" && git add -f -- ":/$hist" && git commit --quiet --no-edit --no-verify)
+[ "$(git diff HEAD~1 HEAD -- "$hist" | grep -c '^+[^+]')" = 1 ] && [ "$(grep -c 'perf: hook rejects the revert' "$hist")" = 1 ] &&
+  [ "$(ex history | awk -F'\t' 'END { print $1, $3 }')" = "$reverted perf: hook rejects the revert" ] && [ -z "$(git status --porcelain)" ] &&
+  git log -1 --format=%B | grep -q 'This reverts commit' &&
+  ok "the recovery, run from a subdirectory, commits the revert with the line once" || bad "recovery: $(git diff HEAD~1 HEAD -- "$hist") / $(git status --porcelain)"
+experiment "perf: after the recovery" score=8
+code run
+[ $rc -eq 0 ] && ok "the run continues after the recovery" || bad "after recovery rc=$rc $out"
+
+# An experiment that edits history.tsv itself is still reverted by hand, and
+# the revert takes the edit out and adds the verdict's line once.
+git switch --quiet -c histedit main
+fresh_start
+experiment "perf: edits the record" calls=4
+echo '# note' >>"$hist" && git add -f "$hist" && git commit --quiet --amend --no-edit
+code revert "edits history"
+[ $rc -eq 1 ] && ! grep -q '^# note' "$hist" && [ "$(grep -c 'perf: edits the record' "$hist")" = 1 ] && [ -z "$(git status --porcelain)" ] &&
+  ok "revert of an experiment that edits history.tsv drops the edit and keeps one line" || bad "histedit rc=$rc $out / $(cat "$hist")"
+
+# reject: a reviewer gives up a kept experiment. The revert and a
+# "rejected: <reason>" line go in one commit, the kept line stays, and report
+# leaves the experiment out of its total.
+git switch --quiet -c rejects main
+fresh_start
+rej_run=$(git branch --show-current)
+experiment "perf: kept and stays" score=8
+code run
+[ $rc -eq 0 ] || bad "reject setup 1 rc=$rc $out"
+experiment "perf: kept then rejected" score=6 rejfile=1
+git commit --quiet --amend --no-edit --trailer "Checks-adjusted: note on a rejected one"
+code run
+[ $rc -eq 0 ] && grep -q 'note on a rejected one' <<<"$(ex report)" || bad "reject setup 2 rc=$rc $out"
+rej_c=$(git rev-parse --short HEAD)
+experiment "perf: reverted after it" calls=4  # its revert's line follows the kept line
+code run
+[ $rc -eq 1 ] || bad "reject setup 3 rc=$rc $out"
+head=$(git rev-parse HEAD)
+unchanged() { [ "$(git rev-parse HEAD)" = "$head" ] && [ -z "$(git status --porcelain)" ]; }
+code reject "$rej_c" $' \n\t'
+[ $rc -eq 2 ] && grep -q 'give a reason' <<<"$out" && unchanged && ok "reject refuses an empty reason" || bad "reject empty reason rc=$rc $out"
+code reject "$rej_c"
+[ $rc -eq 2 ] && grep -q 'usage: experiment.sh reject' <<<"$out" && unchanged && ok "reject refuses a missing reason" || bad "reject no reason rc=$rc $out"
+code reject --help "why"
+[ $rc -eq 2 ] && grep -q 'usage: experiment.sh reject' <<<"$out" && unchanged && ok "reject refuses an option as its commit" || bad "reject option rc=$rc $out"
+code reject "$(git rev-parse --short "$rej_c~2")" "not an experiment"
+[ $rc -eq 2 ] && grep -q 'is not a kept experiment of demo' <<<"$out" && unchanged && ok "reject refuses a baseline" || bad "reject baseline rc=$rc $out"
+code reject "$(git rev-parse --short HEAD~1)" "reverted already"
+[ $rc -eq 2 ] && grep -q 'is not a kept experiment of demo' <<<"$out" && unchanged && ok "reject refuses a reverted experiment" || bad "reject reverted rc=$rc $out"
+code reject "$(git rev-parse --short main)" "not ours"
+[ $rc -eq 2 ] && grep -q 'is not a kept experiment of demo' <<<"$out" && unchanged && ok "reject refuses a commit outside any run" || bad "reject main rc=$rc $out"
+echo 99 >score
+code reject "$rej_c" "dirty"
+[ $rc -eq 2 ] && grep -q 'uncommitted changes' <<<"$out" && [ "$(git rev-parse HEAD)" = "$head" ] && [ "$(cat score)" = 99 ] &&
+  ok "reject refuses a dirty tree" || bad "reject dirty rc=$rc $out"
+git checkout -- score
+code reject 0123456789abcdef0123456789abcdef01234567 "gone"
+[ $rc -eq 2 ] && grep -Fq 'git fetch origin pull/<n>/head' <<<"$out" && unchanged && ok "reject of a missing commit says how to fetch it" || bad "reject missing rc=$rc $out"
+kept_line=$(grep -F 'perf: kept then rejected' "$hist")
+code reject "$rej_c" $'too\nclever'
+[ $rc -eq 0 ] && [ "$(git rev-parse HEAD~1)" = "$head" ] && [ "$(cat score)" = 8 ] && [ ! -f rejfile ] && [ -z "$(git status --porcelain)" ] &&
+  [ "$(tr_ Verdict)" = "rejected: too clever" ] && git log -1 --format=%B | grep -q "This reverts commit $(git rev-parse "$rej_c")" &&
+  ! git log -1 --format=%B | grep -q '^#' && grep -Fxq -- "$kept_line" "$hist" &&
+  [ "$(git diff HEAD~1 HEAD -- "$hist" | grep -c '^[-+][^-+]')" = 1 ] &&
+  [ "$(awk -F'\t' 'END { print NF "|" $1 "|" $2 "|" $3 "|" $4 "|" $7 "|" $8 "|" $10 }' "$hist")" = "10|$rej_run|$rej_c|rejected: too clever|perf: kept then rejected||$(cut -f 8 <<<"$kept_line")|$(cut -f 10 <<<"$kept_line")" ] &&
+  ok "reject reverts in one commit, keeps the kept line and appends the rejected one" || bad "reject rc=$rc $out / $(git log -1 --format=%B) / $(cat "$hist")"
+[ "$(ex history | awk -F'\t' '$3 == "perf: kept then rejected" { print $1 "|" $2 }' | tr '\n' ,)" = "-|kept,$rej_c|rejected: too clever," ] &&
+  ok "history shows the kept line, then the rejection with its reason" || bad "history after reject: $(ex history)"
+out=$(ex report)
+grep -q '^score: total gain 2 over 1 kept experiment, not counting 1 rejected in review (estimate: ' <<<"$out" &&
+  grep -q 'perf: kept then rejected  \[kept, rejected in review\]' <<<"$out" && grep -q 'perf: kept then rejected  \[rejected: too clever\]' <<<"$out" &&
+  ! grep -q 'note on a rejected one' <<<"$out" &&
+  ok "report leaves a rejected experiment out of its total and its checks-adjusted list" || bad "report after reject: $out"
+head=$(git rev-parse HEAD)
+code reject "$rej_c" "again"
+[ $rc -eq 2 ] && grep -q 'already rejected' <<<"$out" && unchanged && ok "reject refuses an experiment already rejected" || bad "reject twice rc=$rc $out"
+experiment "perf: after a reject" score=5
+code run
+[ $rc -eq 0 ] && grep -q "constant" <<<"$out" && ok "run accepts the next experiment on top of a reject, measured against the tree the reject left" || bad "run after reject rc=$rc $out"
+after_c=$(git rev-parse --short HEAD)
+# Reverting the first experiment now conflicts on score, which the later one
+# changed: reject undoes the revert and changes nothing.
+head=$(git rev-parse HEAD)
+code reject "$(git log --format=%h --grep='^perf: kept and stays$' HEAD)" "conflicts"
+[ $rc -eq 2 ] && grep -q 'conflicts in .*score.*; nothing changed' <<<"$out" && unchanged && [ ! -e .git/REVERT_HEAD ] &&
+  ok "reject refuses a revert that conflicts outside history.tsv, changing nothing" || bad "reject conflict rc=$rc $out / $(git status --porcelain)"
+# After a squash merge in a clone that never had the run's commits, reject
+# says how to fetch the experiment, and works once it is fetched.
+git switch --quiet -c rej-squashed main
+git merge --squash --quiet "$rej_run" >/dev/null && git commit --quiet -m "squash the reject run"
+git update-ref refs/pull/7/head "$rej_run"
+clone=$(mktemp -d "${TMPDIR:-/tmp}/auto-research-clone.XXXXXX")
+git clone --quiet --no-local --single-branch -b rej-squashed "$repo" "$clone"
+cd "$clone"
+git config user.email test@example.com && git config user.name test && git config core.hooksPath /dev/null
+code reject "$after_c" "regresses startup"
+[ $rc -eq 2 ] && grep -Fq 'git fetch origin pull/<n>/head' <<<"$out" && [ -z "$(git status --porcelain)" ] &&
+  ok "after a squash merge, reject of an unfetched commit says how to fetch it" || bad "squash reject unfetched rc=$rc $out"
+git fetch --quiet origin pull/7/head
+code reject "$after_c" $'regresses\tstartup'
+[ $rc -eq 0 ] && [ "$(cat score)" = 8 ] && [ "$(git log -1 --format=%P)" = "$(git rev-parse HEAD~1)" ] &&
+  [ "$(ex history | awk -F'\t' 'END { print $1 "|" $2 "|" $3 }')" = "$after_c|rejected: regresses startup|perf: after a reject" ] &&
+  grep -q '^score: total gain 2 over 1 kept experiment, not counting 2 rejected in review' <<<"$(ex report)" &&
+  ok "after a squash merge, reject works once the commit is fetched" || bad "squash reject rc=$rc $out / $(ex history) / $(ex report)"
+cd "$repo"
+rm -rf "$clone"
+# A rejection pairs with its kept row by id, so a retry kept after it with the
+# same subject and samples has an id of its own and its Checks-adjusted note
+# still shows.
+git switch --quiet -c retry main
+fresh_start
+experiment "perf: tried twice" score=6
+code run
+[ $rc -eq 0 ] || bad "retry setup 1 rc=$rc $out"
+code reject HEAD "first try"
+[ $rc -eq 0 ] || bad "retry setup 2 rc=$rc $out"
+experiment "perf: tried twice" score=6 retried=1
+git commit --quiet --amend --no-edit --trailer "Checks-adjusted: note on the retry"
+code run
+[ $rc -eq 0 ] || bad "retry setup 3 rc=$rc $out"
+out=$(ex report)
+[ "$(ex history | awk -F'\t' '$3 == "perf: tried twice" { n++ } END { print n }')" = 3 ] &&
+  [ "$(grep -c 'perf: tried twice' "$hist")" = 3 ] && [ "$(awk -F'\t' '$4 == "perf: tried twice" { print $8 }' "$hist" | sort -u | wc -l | tr -d ' ')" = 1 ] &&
+  grep -q '^      Checks-adjusted: note on the retry$' <<<"$out" && grep -q 'perf: tried twice  \[kept, rejected in review\]' <<<"$out" &&
+  grep -q 'perf: tried twice  \[kept\]$' <<<"$out" && grep -q '^score: total gain 4 over 1 kept experiment, not counting 1 rejected in review' <<<"$out" &&
+  ok "a rejection pairs with its own kept row, not a retry kept after it" || bad "retry: $out / $(cat "$hist")"
+
+# A rejection names its kept line by id, so of two kept experiments with the
+# same subject and samples, rejecting the first leaves the second, and its
+# Checks-adjusted note, alone. Fixed sequences give both the same 11/8 pairs:
+# the reference reads 11, off the recorded median, so neither is decided as
+# constant; variant a reads 8 while the first is measured, then 11, 8, 8, 11
+# for the second's reference-first and experiment-first pairs.
+git switch --quiet -c twins main
+fresh_start
+twin_dir=$(mktemp -d "${TMPDIR:-/tmp}/auto-research-twins.XXXXXX")
+printf '11\n%.0s' $(seq 1 20) >"$twin_dir/score.base"
+printf '8\n%.0s' $(seq 1 20) >"$twin_dir/score.a"
+: >"$measure_log"
+experiment "perf: twin" variant=a
+SEQ_DIR=$twin_dir MEASURE_LOG=$measure_log code run
+[ $rc -eq 0 ] || bad "twins setup 1 rc=$rc $out"
+twin1=$(git rev-parse --short HEAD)
+{ printf '8\n%.0s' $(seq 1 "$(grep -cx a "$measure_log")"); printf '11\n8\n8\n11\n%.0s' $(seq 1 10); } >"$twin_dir/score.a"
+experiment "perf: twin" twin2=1
+git commit --quiet --amend --no-edit --trailer "Checks-adjusted: note on the second twin"
+SEQ_DIR=$twin_dir MEASURE_LOG=$measure_log code run
+[ $rc -eq 0 ] || bad "twins setup 2 rc=$rc $out / $(order)"
+[ "$(awk -F'\t' '$4 == "perf: twin" { print $8 }' "$hist" | sort -u | wc -l | tr -d ' ')" = 1 ] &&
+  [ "$(awk -F'\t' '$4 == "perf: twin" && $10 != "" { print $10 }' "$hist" | sort -u | wc -l | tr -d ' ')" = 2 ] ||
+  bad "twins: expected two kept lines with the same samples and different ids: $(cat "$hist")"
+code reject "$twin1" "first twin"
+out=$(ex report)
+[ -f twin2 ] && grep -q '^      Checks-adjusted: note on the second twin$' <<<"$out" &&
+  [ "$(grep -c 'perf: twin  \[kept, rejected in review\]' <<<"$out")" = 1 ] && grep -q 'perf: twin  \[kept\]$' <<<"$out" &&
+  [ "$(awk '/perf: twin  \[kept/ { print ($0 ~ /rejected in review/) ? "r" : "k" }' <<<"$out" | tr -d '\n')" = rk ] &&
+  ok "a rejection names its kept line by id, not by subject and samples" || bad "twins: $out / $(cat "$hist")"
+rm -rf "$twin_dir"
+
+# reject's guards: an operation in progress, a local file the revert would
+# overwrite, and a conflict list too long for a pipe. The first experiment adds
+# keepme and many files with long names; the second deletes keepme and
+# changes them all.
+git switch --quiet -c reject-guards main
+fresh_start
+guards_run=$(git branch --show-current)
+mkdir many
+long=$(printf 'x%.0s' $(seq 1 70))
+for i in $(seq 1 1200); do echo a >"many/$i-$long"; done
+experiment "perf: adds many" score=8 keepme=tracked
+code run
+[ $rc -eq 0 ] || bad "guards setup 1 rc=$rc $out"
+adds_c=$(git rev-parse --short HEAD)
+for f in many/*; do echo b >"$f"; done
+git rm --quiet keepme
+experiment "perf: deletes keepme" score=6
+code run
+[ $rc -eq 0 ] || bad "guards setup 2 rc=$rc $out"
+dels_c=$(git rev-parse --short HEAD)
+head=$(git rev-parse HEAD)
+# An empty merge left uncommitted keeps the status clean but leaves MERGE_HEAD.
+git switch --quiet -c empty-side
+git commit --quiet --allow-empty -m "empty side"
+git switch --quiet "$guards_run"
+git merge --quiet --no-commit --no-ff empty-side >/dev/null 2>&1 || true
+git rev-parse --quiet --verify MERGE_HEAD >/dev/null || bad "guards: the merge left no MERGE_HEAD"
+code reject "$dels_c" "mid-merge"
+[ $rc -eq 2 ] && grep -q 'a merge is in progress' <<<"$out" && unchanged && git rev-parse --quiet --verify MERGE_HEAD >/dev/null &&
+  ok "reject refuses while a merge is in progress, changing nothing" || bad "reject mid-merge rc=$rc $out"
+git merge --abort
+# A rebase stopped at an edit leaves no MERGE_HEAD, only its directory.
+GIT_SEQUENCE_EDITOR="sed -i.bak s/^pick/edit/" git rebase --quiet -i HEAD~1 >/dev/null 2>&1 || true
+[ -d .git/rebase-merge ] || bad "guards: the rebase did not stop"
+code reject "$dels_c" "mid-rebase"
+[ $rc -eq 2 ] && grep -q 'a rebase or git am is in progress (rebase-merge exists)' <<<"$out" && [ "$(git rev-parse HEAD)" = "$head" ] &&
+  [ -z "$(git status --porcelain)" ] && [ -d .git/rebase-merge ] &&
+  ok "reject refuses while a rebase is in progress, changing nothing" || bad "reject mid-rebase rc=$rc $out"
+git rebase --abort
+[ "$(git branch --show-current)" = "$guards_run" ] || bad "guards: rebase --abort left $(git branch --show-current)"
+# Reverting an empty commit leaves REVERT_HEAD and a clean status.
+git revert --quiet --no-commit empty-side
+git rev-parse --quiet --verify REVERT_HEAD >/dev/null || bad "guards: the revert left no REVERT_HEAD"
+code reject "$dels_c" "mid-revert"
+[ $rc -eq 2 ] && grep -q 'a revert is in progress' <<<"$out" && unchanged && git rev-parse --quiet --verify REVERT_HEAD >/dev/null &&
+  ok "reject refuses while a revert is in progress, changing nothing" || bad "reject mid-revert rc=$rc $out"
+git revert --abort
+# Picking several commits stops at the first empty one; a reset then clears
+# CHERRY_PICK_HEAD but leaves the sequencer directory.
+e1=$(git commit-tree "HEAD^{tree}" -p HEAD -m e1)
+e2=$(git commit-tree "HEAD^{tree}" -p "$e1" -m e2)
+git cherry-pick "$e1" "$e2" >/dev/null 2>&1 || true
+git reset --quiet --hard
+[ -d .git/sequencer ] && ! git rev-parse --quiet --verify CHERRY_PICK_HEAD >/dev/null || bad "guards: no bare sequencer left"
+code reject "$dels_c" "mid-sequence"
+[ $rc -eq 2 ] && grep -q 'sequence is left over (sequencer exists); finish it, or drop it with git cherry-pick --quit' <<<"$out" && unchanged && [ -d .git/sequencer ] &&
+  ok "reject refuses while a cherry-pick sequence is left over, changing nothing" || bad "reject mid-sequence rc=$rc $out"
+git cherry-pick --quit
+# An ignored local file where the revert brings back keepme is not overwritten.
+echo local >keepme
+echo keepme >>.git/info/exclude
+code reject "$dels_c" "ignored collision"
+[ $rc -eq 2 ] && grep -q 'brings back keepme' <<<"$out" && [ "$(cat keepme)" = local ] && unchanged &&
+  ok "reject refuses to overwrite an ignored file the revert would bring back" || bad "reject ignored collision rc=$rc $out / $(cat keepme)"
+rm keepme
+sed -i.bak '/^keepme$/d' .git/info/exclude && rm .git/info/exclude.bak
+# Reverting the first conflicts on every file in many/, a list longer than a
+# pipe holds; reject still undoes the revert.
+code reject "$adds_c" "too many conflicts"
+[ $rc -eq 2 ] && grep -q 'conflicts in .*many/.*; nothing changed' <<<"$out" && unchanged && [ ! -e .git/REVERT_HEAD ] &&
+  [ -z "$(git ls-files --unmerged)" ] && ! grep -q 'too many conflicts' "$hist" &&
+  ok "reject undoes a revert with a long conflict list, changing nothing" || bad "reject long conflicts rc=$rc $out / $(git status --porcelain | head -3)"
+code reject "$dels_c" "now it can"
+[ $rc -eq 0 ] && [ "$(cat keepme)" = tracked ] && [ -z "$(git status --porcelain)" ] &&
+  ok "reject brings the deleted file back once nothing is in its way" || bad "reject after collision rc=$rc $out"
+
+# A kept line recorded before history.tsv had the id column cannot be rejected:
+# report could not tell which kept line the rejection names.
+git switch --quiet -c no-id main
+fresh_start
+experiment "perf: before ids" score=8
+code run
+[ $rc -eq 0 ] || bad "no-id setup rc=$rc $out"
+n=$(wc -l <"$hist")
+awk -F'\t' -v OFS='\t' -v n="$n" 'NR == n { $10 = "" } 1' "$hist" >"$hist.new" && mv "$hist.new" "$hist"
+git commit --quiet --amend --no-edit "$hist"
+head=$(git rev-parse HEAD)
+code reject HEAD "old line"
+[ $rc -eq 2 ] && grep -q 'has no id' <<<"$out" && unchanged &&
+  ok "reject refuses a kept line with no id, changing nothing" || bad "reject no id rc=$rc $out"
+
+# The revert can write a path the experiment's own diff does not show: a file
+# HEAD deleted after the experiment changed it, or one the experiment deleted
+# under a directory HEAD renamed since.
+git switch --quiet -c reject-moved main
+mkdir old && echo stay >old/stay && echo gone >old/gone && echo v1 >modf
+git add -A && git commit --quiet -m "moved setup"
+fresh_start
+git rm --quiet old/gone
+experiment "perf: drops old/gone" score=8 modf=v2
+code run
+[ $rc -eq 0 ] || bad "moved setup rc=$rc $out"
+moved_c=$(git rev-parse --short HEAD)
+git mv old new && git rm --quiet modf && git commit --quiet -m "rename old, drop modf"
+head=$(git rev-parse HEAD)
+for p in new/gone modf; do
+  echo local >"$p" && echo "$p" >>.git/info/exclude
+  code reject "$moved_c" "moved"
+  [ $rc -eq 2 ] && grep -q "brings back $p," <<<"$out" && [ "$(cat "$p")" = local ] && unchanged &&
+    ok "reject refuses to overwrite an ignored $p the revert would write" || bad "reject moved $p rc=$rc $out / $(cat "$p")"
+  rm -f "$p"
+  { grep -vFx -- "$p" .git/info/exclude || true; } >.git/info/exclude.new && mv .git/info/exclude.new .git/info/exclude
+done
+
+# Before any run there is no history.tsv: history prints nothing, report refuses.
+git switch --quiet main
+code history
+[ $rc -eq 0 ] && [ -z "$out" ] && ok "history with no history.tsv prints nothing" || bad "history, no file rc=$rc $out"
+code report
+[ $rc -eq 2 ] && grep -q 'no run recorded in .*history.tsv' <<<"$out" && ok "report with no history.tsv says no run is recorded" || bad "report, no file rc=$rc $out"
+
+# A broad ignore rule must not keep history.tsv out of the verdict commits, and
+# no byte in a subject (here a unit separator and a CR) can split a field.
+git switch --quiet -c ignored main
+echo '*.tsv' >.gitignore
+git add .gitignore && git commit --quiet -m "ignore tsv"
+fresh_start
+experiment $'perf: odd\037sub\rject' calls=4
+code run
+[ $rc -eq 1 ] && git ls-files --error-unmatch "$hist" >/dev/null 2>&1 &&
+  [ "$(awk -F'\t' 'END { print NF "|" $4 }' "$hist")" = "10|perf: odd sub ject" ] &&
+  ok "history.tsv is committed under an ignore rule and a subject cannot split its fields" || bad "ignored/odd subject rc=$rc $out / $(cat -v "$hist")"
+git switch --quiet "$run_branch"
 
 code run
 [ $rc -eq 2 ] && grep -q 'already settled' <<<"$out" && [ ! -f broken ] && ok "the revert commit is not a new experiment" || bad "run on revert rc=$rc $out"
@@ -269,7 +662,7 @@ code run
 r1=$rc o1=$out
 experiment "perf: stacked" score=2
 code run
-[ $r1 -eq 2 ] && grep -q 'revert never happened' <<<"$o1" && [ $rc -eq 2 ] && grep -q "HEAD^ was judged reverted" <<<"$out" && ok "unfinished revert blocks the next run" || bad "unfinished revert r1=$r1 rc=$rc $o1 $out"
+[ $r1 -eq 2 ] && grep -q 'revert was not committed' <<<"$o1" && [ $rc -eq 2 ] && grep -q "HEAD^ was judged reverted" <<<"$out" && ok "unfinished revert blocks the next run" || bad "unfinished revert r1=$r1 rc=$rc $o1 $out"
 git reset --quiet --hard HEAD~1 && git revert --no-edit --quiet HEAD >/dev/null
 
 experiment "perf: precise" score=1.23456789012
@@ -435,7 +828,7 @@ for ((i = 1; i <= 101; i++)); do
 done | git fast-import --quiet
 experiment "perf: after a long run" variant=long score=1
 measured
-[ $rc -eq 0 ] && [ "$(tr_ Verdict)" = kept ] && ok "a run with 101 records reads its history without SIGPIPE" || bad "long history rc=$rc $out"
+[ $rc -eq 0 ] && [ "$(tr_ Verdict)" = kept ] && ok "a run with 101 records reads its trailers without SIGPIPE" || bad "long history rc=$rc $out"
 
 # --- scenarios: one fixed sequence per metric type -------------------------
 # The ADR's metric types: noisy timings, deterministic values, counts near
