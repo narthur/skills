@@ -81,8 +81,8 @@ Usage: experiment.sh <command>
                  (pairs whose gain beats MIN_GAIN, as the keep rule counts).
                  The total sums the kept experiments' median pair gains, an
                  estimate, leaving out those rejected in review.
-                 Experiments with a Checks-adjusted trailer are listed
-                 first, for human review.
+                 Experiments with a Checks-adjusted trailer, except those
+                 rejected in review, are listed first, for human review.
 
 Exit codes: 0 kept / ok, 1 reverted, 2 usage or state error,
 3 protected files changed since start, or the experiment edits history.tsv,
