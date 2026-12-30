@@ -67,10 +67,9 @@ Usage: experiment.sh <command>
                  a merge, cherry-pick, revert, rebase or git am in progress,
                  an empty REASON, a commit that is not a kept experiment of
                  this skill, one already rejected, a kept line with no id
-                 (recorded before history.tsv had one), a local untracked or
-                 ignored file where
-                 the revert would bring back a path, or a revert that
-                 conflicts outside history.tsv.
+                 (recorded before history.tsv had an id column), a local
+                 untracked or ignored file where the revert would bring back
+                 a path, or a revert that conflicts outside history.tsv.
   history        Every record in history.tsv (baselines and experiments, all
                  runs), oldest first, tab-separated: commit (the short hash
                  of a reverted or rejected experiment, '-' for a baseline or
@@ -351,8 +350,8 @@ record() { # amend HEAD's message with trailers; $@ = "Key: value" pairs
 # line's id is the hash the experiment's commit had before its line was amended
 # in, which names that experiment and no other (its final hash cannot be in its
 # own line). A rejected line copies its kept line's id; other lines leave it
-# empty. Lines
-# starting with # are comments. Tabs and newlines inside a value become spaces.
+# empty. Lines starting with # are comments. Tabs and newlines inside a value
+# become spaces.
 hist_header=$'# run\tcommit\tverdict\tsubject\tmetrics\tchecks-adjusted\tmeasured\tsamples\tconf\tid'
 # ':/' makes the path work from any directory in the repository.
 hist_fail="verdict recorded in trailers but not in $hist_rel; make sure it holds the line once, then run: git add -f -- ':/$hist_rel' && git commit --amend --no-edit"
@@ -758,7 +757,7 @@ cmd_reject() {
   id=$(printf '%s\n' "$kept" | cut -f 10)
   [ -n "$id" ] || die "$short's kept line in $hist_rel has no id, so report could not tell which kept line a rejection names; nothing changed"
   history_lines | awk -F'\t' -v id="$id" '
-    $3 ~ /^rejected/ && $10 == id { found = 1 }
+    $3 ~ /^rejected/ && $10 "" == id { found = 1 }
     END { exit !found }' && die "$short is already rejected in $hist_rel; nothing changed"
   grep -Fxq -- "$kept" "$hist" 2>/dev/null ||
     die "$short's kept line is not in $hist_rel at HEAD; nothing changed. If the experiment was reverted by hand, revert that revert first (git revert <its hash>), then run reject again"
