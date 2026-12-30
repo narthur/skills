@@ -64,9 +64,11 @@ Usage: experiment.sh <command>
                  after a squash merge, as long as COMMIT is in the repository
                  (fetch it from the run's pull request: git fetch origin
                  pull/<n>/head). Refuses, changing nothing, on a dirty tree,
-                 an empty REASON, a commit that is not a kept experiment of
-                 this skill, one already rejected, or a revert that conflicts
-                 outside history.tsv.
+                 a merge, cherry-pick or revert in progress, an empty REASON,
+                 a commit that is not a kept experiment of this skill, one
+                 already rejected, a local untracked or ignored file where
+                 the revert would bring back a path, or a revert that
+                 conflicts outside history.tsv.
   history        Every record in history.tsv (baselines and experiments, all
                  runs), oldest first, tab-separated: commit (the short hash
                  of a reverted or rejected experiment, '-' for a baseline or
@@ -343,13 +345,16 @@ record() { # amend HEAD's message with trailers; $@ = "Key: value" pairs
 }
 
 # history.tsv columns: run, commit, verdict, subject, metrics, checks-adjusted,
-# measured, samples, conf (git hash-object of auto-research.conf). Lines
+# measured, samples, conf (git hash-object of auto-research.conf), id. The id
+# is set on kept lines only: the hash the experiment's commit had before its
+# line was amended in, which names that experiment and no other (its final hash
+# cannot be in its own line). A rejected line copies its kept line's id. Lines
 # starting with # are comments. Tabs and newlines inside a value become spaces.
-hist_header=$'# run\tcommit\tverdict\tsubject\tmetrics\tchecks-adjusted\tmeasured\tsamples\tconf'
+hist_header=$'# run\tcommit\tverdict\tsubject\tmetrics\tchecks-adjusted\tmeasured\tsamples\tconf\tid'
 # ':/' makes the path work from any directory in the repository.
 hist_fail="verdict recorded in trailers but not in $hist_rel; make sure it holds the line once, then run: git add -f -- ':/$hist_rel' && git commit --amend --no-edit"
 revert_fail="verdict recorded, but the revert is staged and not committed. Make sure $hist_rel holds HEAD's line once, then run: git add -f -- ':/$hist_rel' && git commit --no-edit --no-verify"
-write_history() { # $1 = commit whose trailers make the line, $2 = commit column, $3 = run, $4 = failure message; appends the line to the file only
+write_history() { # $1 = commit whose trailers make the line, $2 = commit column, $3 = run, $4 = failure message, $5 = id; appends the line to the file only
   local f v line="$3"$'\t'"$2" fail=${4:-$hist_fail}
   # One git log per field, so no byte inside a value can be read as a separator.
   for f in Verdict %s Metric Checks-adjusted Measured Samples; do
@@ -359,7 +364,7 @@ write_history() { # $1 = commit whose trailers make the line, $2 = commit column
   done
   v=$(git hash-object "$conf") || die "$fail"
   { [ -s "$hist" ] || printf '%s\n' "$hist_header" >"$hist"; } || die "$fail"
-  printf '%s\t%s\n' "$line" "$v" >>"$hist" || die "$fail"
+  printf '%s\t%s\t%s\n' "$line" "$v" "${5:-}" >>"$hist" || die "$fail"
 }
 append_history() { # same arguments as write_history; amends the line into HEAD
   write_history "$@"
@@ -548,10 +553,14 @@ check_interrupted() { # refuse while an earlier run's reference may still be che
   die "an earlier run was stopped while the reference's files were checked out over experiment $was, so the files and index may be the reference's; do not commit them. If HEAD is still that experiment, restore it with: git read-tree -u --reset $was (this discards uncommitted changes to tracked files). If HEAD has moved on, check the files, then delete $swap_mark"
 }
 
-ignored_collisions() { # paths the reference tracks, the experiment does not, and that exist on disk untracked
+# Paths the reference tracks, the experiment does not, and that exist on disk
+# untracked. $1 = the experiment, $2 = the reference (default: run's $head and
+# $ref_commit). Whether a path is tracked now is read from the index, which is
+# HEAD's on the clean tree run and reject require.
+ignored_collisions() {
   local p q nl=$'\n'
   local seen=$nl
-  git diff -z --name-only --no-renames --diff-filter=A "$head" "$ref_commit" |
+  git diff -z --name-only --no-renames --diff-filter=A "${1:-$head}" "${2:-$ref_commit}" |
     while IFS= read -r -d '' p; do
       # A local file or symlink where the reference has a directory (sub
       # holding sub/f) is replaced by that directory, unless the experiment
@@ -670,7 +679,7 @@ cmd_run() {
   trailers+=("Measured: $k pair$([ "$k" -eq 1 ] || echo s)")
   if [ "$verdict" = keep ]; then
     record "$key" "Verdict: kept" "${trailers[@]}"
-    append_history HEAD - "$(run_id "$start")"
+    append_history HEAD - "$(run_id "$start")" "$hist_fail" "$(git rev-parse --short=12 HEAD)"
     echo "VERDICT: kept"
     streak_hint
     exit 0
@@ -708,15 +717,22 @@ cmd_revert() {
 # revert and the new line go in one commit, but history.tsv keeps HEAD's
 # version first: the experiment's commit is where its kept line was added, so
 # reverting it would take that line out. The kept line stays and the rejected
-# line follows it, with the experiment's run, subject and samples, which is how
-# report tells which kept line it rejects.
+# line follows it, with the experiment's run, subject and samples, and the kept
+# line's id, which is how report tells which kept line it rejects.
 cmd_reject() {
   [ $# -eq 2 ] && [ "${1#-}" = "$1" ] || die "usage: experiment.sh reject <commit> \"<reason>\""
-  local reason c short kept run_col subj samples line fail
+  local reason c short kept run_col subj samples id line fail collide
   reason=$(printf '%s' "$2" | tr '\n\r\t\037' '    ')
   [[ $reason =~ [^[:space:]] ]] || die "give a reason: experiment.sh reject <commit> \"<reason>\""
   check_interrupted
   [ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes; commit or stash them first"
+  # A clean status does not rule out a merge, cherry-pick or revert waiting to
+  # be committed; reject's commit would complete it.
+  local op
+  for op in merge:MERGE_HEAD cherry-pick:CHERRY_PICK_HEAD revert:REVERT_HEAD; do
+    ! git rev-parse --quiet --verify "${op#*:}" >/dev/null ||
+      die "a ${op%%:*} is in progress (${op#*:} exists); finish it or run git ${op%%:*} --abort first; nothing changed"
+  done
   c=$(git rev-parse --verify --quiet "$1^{commit}") ||
     die "commit $1 not found. After a squash merge, the experiment's commit is only in the run's pull request; fetch it with git fetch origin pull/<n>/head, where <n> is that pull request's number, then run reject again"
   short=$(git rev-parse --short "$c")
@@ -731,17 +747,25 @@ cmd_reject() {
   run_col=$(printf '%s\n' "$kept" | cut -f 1)
   subj=$(printf '%s\n' "$kept" | cut -f 4)
   samples=$(printf '%s\n' "$kept" | cut -f 8)
+  id=$(printf '%s\n' "$kept" | cut -f 10)
+  [ -n "$id" ] || die "$short's kept line in $hist_rel has no id, so report could not tell which kept line a rejection names; nothing changed"
   history_lines | awk -F'\t' -v c="$c" '
     $3 ~ /^rejected/ && $2 != "-" && $2 != "" && index(c, $2) == 1 { found = 1 }
     END { exit !found }' && die "$short is already rejected in $hist_rel; nothing changed"
   grep -Fxq -- "$kept" "$hist" 2>/dev/null ||
     die "$short's kept line is not in $hist_rel at HEAD; nothing changed. If the experiment was reverted by hand, revert that revert first (git revert <its hash>), then run reject again"
+  # git revert overwrites an ignored file where it brings back a path the
+  # experiment deleted (it refuses only for untracked, unignored files).
+  collide=$(ignored_collisions "$c" "$c^")
+  [ -z "$collide" ] || die "reverting $short brings back ${collide% }, which $short deleted, and a local untracked or ignored file is there that the revert would overwrite or delete. Move it aside and run reject again; nothing changed"
   if ! git revert --no-commit --quiet "$c" >/dev/null 2>&1; then
     # A conflict on history.tsv alone is expected when later lines follow the
     # kept one; HEAD's version replaces it below. Any other failure is undone.
     local conflicts
     conflicts=$(git diff --name-only --diff-filter=U)
-    if [ -z "$conflicts" ] || printf '%s\n' "$conflicts" | grep -qvFx -- "$hist_rel"; then
+    # A here-string, not a pipe: grep -q stops reading at its first match, and
+    # under pipefail the writer's SIGPIPE would make a long list read as false.
+    if [ -z "$conflicts" ] || grep -qvFx -- "$hist_rel" <<<"$conflicts"; then
       conflicts=$(printf '%s' "$conflicts" | tr '\n' ' ')
       git revert --abort >/dev/null 2>&1 || git reset --quiet --hard HEAD
       die "git revert $short failed${conflicts:+ with conflicts in $conflicts}; nothing changed. Revert it by hand, keeping $hist_rel as it is at HEAD, or resolve what blocks the revert and run reject again"
@@ -749,7 +773,7 @@ cmd_reject() {
   fi
   fail="the revert of $short and its rejected line are staged but not committed. Make sure $hist_rel ends with that line once, then run: git add -f -- ':/$hist_rel' && git commit --no-edit --no-verify --cleanup=strip --trailer $(printf '%q' "$key") --trailer $(printf '%q' "Verdict: rejected: $reason")"
   git checkout HEAD -- "$hist" || die "$fail"
-  line=$run_col$'\t'$short$'\t'"rejected: $reason"$'\t'$subj$'\t\t\t\t'$samples$'\t'$(git hash-object "$conf") || die "$fail"
+  line=$run_col$'\t'$short$'\t'"rejected: $reason"$'\t'$subj$'\t\t\t\t'$samples$'\t'$(git hash-object "$conf")$'\t'$id || die "$fail"
   printf '%s\n' "$line" >>"$hist" || die "$fail"
   git add -f -- "$hist" || die "$fail"
   # The trailers make the commit settled, so run accepts an experiment on top.
@@ -774,21 +798,20 @@ cmd_report() {
   # put an older run's lines last.
   run=$(history_lines | awk -F'\t' '$3 == "baseline" { print substr($1, length($1) - 14) "\t" $1 }' | LC_ALL=C sort | tail -n 1 | cut -f 2)
   [ -n "$run" ] || die "no run recorded in $hist_rel"
-  # history's columns, then Samples.
-  rows=$(history_lines | awk -F'\t' -v OFS='\t' -v r="$run" '$1 == r { print $2, $3, $4, $5, $6, $7, $8 }')
+  # history's columns, then samples and id.
+  rows=$(history_lines | awk -F'\t' -v OFS='\t' -v r="$run" '$1 == r { print $2, $3, $4, $5, $6, $7, $8, $10 }')
   # Pair gains and wins are recomputed with the conf as it is now. run refuses
   # a conf change mid-run, but report does not, so say when they would differ
   # from the settings the verdicts used.
   [ "$(history_lines | awk -F'\t' -v r="$run" '$1 == r && $3 == "baseline" { print $9 }')" = "$(git hash-object "$conf")" ] ||
     echo "warning: auto-research.conf changed since the run started; pair gains and wins below use the current MAIN_DIRECTION and MIN_GAIN, which may not be the ones the verdicts used." >&2
   local adjusted match_rejects
-  # A rejected line copies its kept line's subject and samples and follows it,
-  # so it rejects the nearest kept row above it with both; gone[NR] marks that
-  # row. A retry kept after the rejection is a row of its own.
+  # A rejected line copies its kept line's id, which no other kept line has;
+  # gone[NR] marks that kept row. A retry kept after the rejection has its own.
   # shellcheck disable=SC2016 # an awk program
-  match_rejects='{ k = $3 "\t" $7
-    if ($2 ~ /^kept/) open_[k] = open_[k] " " NR
-    else if ($2 ~ /^rejected/ && open_[k] != "") { m = split(open_[k], s, " "); gone[s[m]] = 1; sub(/ [0-9]+$/, "", open_[k]) } }'
+  match_rejects='$8 != "" {
+    if ($2 ~ /^kept/) kept_[$8] = NR
+    else if ($2 ~ /^rejected/ && ($8 in kept_)) gone[kept_[$8]] = 1 }'
   # A kept experiment rejected in review is reverted, so nothing to review.
   adjusted=$(printf '%s\n' "$rows" | awk -F'\t' "$match_rejects"'
     { a[NR] = $0 }
