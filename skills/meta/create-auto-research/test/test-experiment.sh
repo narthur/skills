@@ -1483,13 +1483,41 @@ SETUP_TOUCH_AT=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
   ok "a SETUP_CMD failure leaves a local edit to an assume-unchanged file alone" ||
   bad "setup fail with assume-unchanged rc=$rc deps=$(cat deps) $out"
 git update-index --no-assume-unchanged deps && git checkout -- deps .gitignore
+# The restore runs no hooks: a failing post-checkout hook does not turn a
+# restored file into a failed restore.
+hooks=$(mktemp -d "${TMPDIR:-/tmp}/auto-research-hooks.XXXXXX")
+printf '#!/bin/sh\nexit 1\n' >"$hooks/post-checkout" && chmod +x "$hooks/post-checkout"
+git config core.hooksPath "$hooks"
+: >"$check_log"
+SETUP_TOUCH_AT=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
+git config --unset core.hooksPath
+[ $rc -eq 6 ] && grep -Fq 'restored the tracked files it changed: .gitignore' <<<"$out" && ! grep -qx touched .gitignore &&
+  ok "a failing post-checkout hook does not stop SETUP_CMD's changes being put back" || bad "setup restore with hook rc=$rc $out"
+rm -rf "$hooks"
+# A plain SETUP_CMD failure that changed nothing does not touch the index, so
+# a held index lock does not turn it into a failed restore.
+touch .git/index.lock
+: >"$check_log"
+SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
+rm -f .git/index.lock
+[ $rc -eq 6 ] && grep -Fq 'SETUP_CMD failed on the experiment; nothing recorded' <<<"$out" &&
+  ok "a SETUP_CMD failure that changed nothing ignores a held index lock" || bad "setup fail with lock rc=$rc $out"
 # When the tracked files cannot be put back, the failure says so and how to
 # recover.
 : >"$check_log"
 SETUP_TOUCH_AT=1 SETUP_LOCK=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
-[ $rc -eq 6 ] && grep -Fq 'could not be restored; nothing recorded. Run: git reset --hard HEAD' <<<"$out" &&
+[ $rc -eq 6 ] && grep -Fq 'after changing tracked files, and they could not be restored; nothing recorded. Run: git reset --hard HEAD' <<<"$out" &&
   ok "a SETUP_CMD failure whose changes cannot be put back says how to recover" || bad "setup restore fail rc=$rc $out"
 rm -f .git/index.lock && git checkout -- .gitignore
+# The same when the index resets but the checkout fails: a required smudge
+# filter that fails.
+git config filter.boom.clean cat && git config filter.boom.smudge false && git config filter.boom.required true
+echo '.gitignore filter=boom' >>.git/info/attributes
+: >"$check_log"
+SETUP_TOUCH_AT=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
+git config --remove-section filter.boom && sed -i.bak '/filter=boom/d' .git/info/attributes && rm .git/info/attributes.bak && git checkout -- .gitignore
+[ $rc -eq 6 ] && grep -Fq 'after changing tracked files, and they could not be restored' <<<"$out" && ! grep -q 'restored the tracked files' <<<"$out" &&
+  ok "a SETUP_CMD failure whose checkout back fails says so, not that it restored" || bad "setup checkout fail rc=$rc $out"
 : >"$check_log"
 measured
 [ $rc -eq 0 ] && [ "$(tr_ Samples | cut -d';' -f1)" = "deps=2/1,2/1" ] && ok "the run after a SETUP_CMD failure measures normally" || bad "after setup fail rc=$rc $(tr_ Samples) $out"

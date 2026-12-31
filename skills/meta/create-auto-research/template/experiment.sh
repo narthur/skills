@@ -405,24 +405,22 @@ run_id() { # $1 = the run's baseline commit
 run_setup() { # $1 = where, for messages; brings untracked state in line with the tracked files
   [ -n "$SETUP_CMD" ] || return 0
   echo "setup ($1): $SETUP_CMD" >&2
-  local hint="" changed restored=""
+  local hint="" changed="" restored=""
   case $1 in pair*) hint="; untracked files may be the reference's until SETUP_CMD runs again" ;; esac
   bash -c "$SETUP_CMD" </dev/null >&2 && return 0
   # The tracked files matched HEAD before setup at every call site, so any
   # change to them is setup's: put them back. Unstage first, so a file setup
   # staged that was untracked stays on disk, then check out only the changed
   # paths, so files git does not check (assume-unchanged) keep local edits.
+  # Hooks are off: a post-checkout hook must not fail or change the restore.
   # With the reference checked out (swapped), the EXIT trap restores the
   # experiment instead.
-  if [ "$swapped" = 0 ]; then
-    git reset -q ||
-      die "SETUP_CMD failed on $1, and the index could not be reset, so its changes to tracked files could not be restored; nothing recorded. Run: git reset --hard HEAD" 6
-    changed=$(git diff --name-only HEAD -- | tr '\n' ' ')
-    if [ -n "$changed" ]; then
-      git diff -z --name-only HEAD -- | git --literal-pathspecs checkout -q HEAD --pathspec-from-file=- --pathspec-file-nul ||
-        die "SETUP_CMD failed on $1 after changing tracked files (${changed% }), and they could not be restored; nothing recorded. Run: git reset --hard HEAD" 6
-      restored="; restored the tracked files it changed: ${changed% }"
-    fi
+  if [ "$swapped" = 0 ] && ! git diff --quiet HEAD --; then
+    { git reset -q && changed=$(git diff --name-only HEAD -- | tr '\n' ' ') &&
+      { [ -z "$changed" ] || git diff -z --name-only HEAD -- |
+        git -c core.hooksPath=/dev/null --literal-pathspecs checkout -q HEAD --pathspec-from-file=- --pathspec-file-nul; }; } ||
+      die "SETUP_CMD failed on $1 after changing tracked files, and they could not be restored; nothing recorded$hint. Run: git reset --hard HEAD" 6
+    [ -z "$changed" ] || restored="; restored the tracked files it changed: ${changed% }"
   fi
   die "SETUP_CMD failed on $1; nothing recorded$restored$hint" 6
 }
@@ -723,7 +721,8 @@ cmd_run() {
     record "$key" "Verdict: kept" "${trailers[@]}"
     append_history HEAD - "$(run_id "$start")" "$hist_fail" "$(git rev-parse --short=12 HEAD)"
     echo "VERDICT: kept"
-    # Echo the trailer as recorded, so a misspelled or misplaced one shows now.
+    # Echo the trailer as recorded; loop.md says a missing line means it was
+    # misspelled or misplaced.
     local approval
     approval=$(hist_field HEAD Needs-approval) || true
     [ -z "$approval" ] || echo "needs approval: $approval"
