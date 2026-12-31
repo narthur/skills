@@ -22,7 +22,9 @@ Usage: experiment.sh <command>
                  line for the run. Prints each metric's spread and what an
                  experiment will cost. Needs a clean tree with this skill
                  committed. Refuses (exit 2) when setup, the checks or
-                 measuring move HEAD or leave files changed.
+                 measuring move HEAD or leave files changed. Warns on stderr
+                 when HEAD has kept Needs-approval experiments, not rejected,
+                 that origin/HEAD lacks: report will not list them.
   run            Evaluate HEAD, exactly one experiment commit on top of the
                  baseline, a kept experiment or a revert. Needs a clean tree
                  (untracked files included). Verifies protected files are
@@ -457,6 +459,32 @@ streak_hint() { # failures in a row since the last kept experiment or baseline
   fi
 }
 
+# Kept Needs-approval experiments that a new run would start on top of: lines
+# in HEAD's history.tsv that are kept, carry a needs-approval value, have no
+# rejected line, and are not in the default branch's history.tsv. report lists
+# only the newest run, so these would merge with the new run unlisted. Prints
+# "subject<TAB>needs-approval" per experiment.
+# The default branch is origin/HEAD as last fetched; its tip's file is read,
+# not the merge-base's, so a run squash-merged there counts as merged. A line
+# matches by its id, or by the whole line for a seeded one without an id (a
+# merge copies lines unchanged). Without origin/HEAD (no remote, or one cloned
+# without it; git remote set-head origin --auto sets it) the check is skipped:
+# with nothing to compare against, every kept line ever merged would be listed,
+# and a warning that always fires would be ignored.
+stacked_approvals() {
+  local def
+  def=$(git rev-parse -q --verify 'refs/remotes/origin/HEAD^{commit}') || return 0
+  { git show "$def:$hist_rel" 2>/dev/null | awk '{ print "D\t" $0 }' || true
+    git show "HEAD:$hist_rel" 2>/dev/null | awk '{ print "H\t" $0 }' || true; } |
+    awk -F'\t' '
+      $2 ~ /^#/ || NF < 5 { next }
+      { k = ($11 != "" ? $11 : substr($0, 3)) }
+      $4 ~ /^rejected/ { if ($11 != "") rej[$11] = 1; next }
+      $1 == "D" { if ($4 ~ /^kept/) merged[k] = 1; next }
+      $4 ~ /^kept/ && $12 != "" { n++; key[n] = k; out[n] = $5 "\t" $12 }
+      END { for (i = 1; i <= n; i++) if (!(key[i] in merged) && !(key[i] in rej)) print out[i] }'
+}
+
 # --- commands ------------------------------------------------------------
 
 cmd_start() {
@@ -465,8 +493,9 @@ cmd_start() {
   git ls-files --error-unmatch "$skill_rel/auto-research.conf" >/dev/null 2>&1 &&
     [ -z "$(git status --porcelain -- "$skill_rel")" ] ||
     die "commit this skill first: the protected-file check compares against git"
-  local head t0 t1 check_s setup_s i samples="" times=""
+  local head t0 t1 check_s setup_s i samples="" times="" stacked
   head=$(git rev-parse HEAD)
+  stacked=$(stacked_approvals)
   t0=$(now)
   run_setup "the current code"
   t1=$(now)
@@ -551,6 +580,11 @@ cmd_start() {
   append_history HEAD - "$branch"
   echo "branch: $branch"
   printf '%s\n' "$stats" | awk -F'\t' '$1 == "show" { print $2 }'
+  # A warning, not a refusal: stacking runs is allowed (ADR 0004).
+  [ -z "$stacked" ] || {
+    echo "warning: this run starts on top of kept experiments that need approval and are not on $(git symbolic-ref -q --short refs/remotes/origin/HEAD). They will not appear in this run's report; approve or reject each before merging:"
+    printf '%s\n' "$stacked" | awk -F'\t' '{ print "  " $1 "\n      Needs-approval: " $2 }'
+  } >&2
 }
 
 unchanged_since() { # $1 = HEAD when evaluation began; refuse to record if setup, checks or measuring changed anything

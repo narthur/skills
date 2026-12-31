@@ -10,7 +10,8 @@
 # history.tsv (a squash merge keeps every record, a revert keeps its own line
 # even when its commit fails, report picks the newest run by start time, a
 # missing or seeded file; ADR 0003), and the Needs-approval trailer (recorded
-# in history.tsv, listed first by report; ADR 0004).
+# in history.tsv, listed first by report, warned about by start when a run
+# starts on top of an unmerged one; ADR 0004).
 # Nothing here is random.
 # Run both: bash test/test-experiment.sh
 #           BASH_BIN=/bin/bash /bin/bash test/test-experiment.sh   (bash 3.2)
@@ -464,6 +465,47 @@ git switch --quiet -c approval-squashed main
 git merge --squash --quiet "$appr_run" >/dev/null && git commit --quiet -m "squash the approval run"
 [ -z "$(git log --grep='^Needs-approval: ' --format=%h HEAD)" ] && [ "$(ex report)" = "$rep_before" ] &&
   ok "after a squash merge, report still lists what needs approval" || bad "squashed needs-approval: $(ex report)"
+
+# A run started on top of an unmerged run inherits its kept Needs-approval
+# experiments, which report (newest run only) won't list, so start warns on
+# stderr and goes on. Rejected and reverted ones, and ones already on
+# origin/HEAD (squash-merged included), are not named. Without origin/HEAD the
+# check is skipped.
+stack_warn='warning: this run starts on top of kept experiments that need approval'
+git switch --quiet -c stack-noremote "$appr_run"
+fresh_start
+[ $rc -eq 0 ] && ! grep -q "$stack_warn" <<<"$out" &&
+  ok "start skips the stacked Needs-approval check without origin/HEAD" || bad "stack without origin/HEAD rc=$rc $out"
+git update-ref refs/remotes/origin/main main
+git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git switch --quiet -c stack-unmerged "$appr_run"
+fresh_start
+[ $rc -eq 0 ] && grep -q '^branch: auto-research/demo-' <<<"$out" &&
+  [ "$(grep -A 2 "$stack_warn" <<<"$out")" = "$stack_warn and are not on origin/main. They will not appear in this run's report; approve or reject each before merging:
+  perf: visible change
+      Needs-approval: the toolbar loses its icons" ] &&
+  ! grep -q 'dialogs lose their animation\|drops the toast library' <<<"$out" &&
+  ok "start warns about a stacked kept Needs-approval experiment, not a rejected or reverted one" || bad "stack warn rc=$rc $out"
+[ "$(ex report 2>&1 | grep -c 'the toolbar loses its icons')" = 0 ] || bad "stacked run's report should not list run 1's experiment"
+git update-ref refs/remotes/origin/main approval-squashed
+git switch --quiet -c stack-merged "$appr_run"
+fresh_start
+[ $rc -eq 0 ] && ! grep -q "$stack_warn" <<<"$out" &&
+  ok "start does not warn about a Needs-approval experiment already squash-merged into origin/HEAD" || bad "stack merged rc=$rc $out"
+git update-ref refs/remotes/origin/main main
+git switch --quiet -c stack-rejected main
+fresh_start
+experiment "perf: flagged then rejected" score=8
+git commit --quiet --amend --no-edit --trailer "Needs-approval: the header turns grey"
+code run
+[ $rc -eq 0 ] || bad "stack rejected setup rc=$rc $out"
+code reject "$(git rev-parse --short HEAD)" "grey is wrong"
+[ $rc -eq 0 ] || bad "stack rejected reject rc=$rc $out"
+fresh_start
+[ $rc -eq 0 ] && ! grep -q "$stack_warn" <<<"$out" &&
+  ok "start does not warn about a stacked Needs-approval experiment rejected in review" || bad "stack rejected rc=$rc $out"
+git symbolic-ref --delete refs/remotes/origin/HEAD
+git update-ref -d refs/remotes/origin/main
 
 # A history.tsv seeded by hand before the 11th column existed (10 columns, a
 # baseline line without samples, a kept line without an id): start appends to

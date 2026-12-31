@@ -45,3 +45,11 @@ Nathan decided on 2026-12-31 ("Sure, template feature."). The reason given with 
 - The trailer is still self-reported: nothing detects an unlabelled visible change. The taskratchet run showed this (one visible change carried no trailer). A screenshot guard was considered there and not chosen, as too slow per measurement.
 - `report` still prints no commit hash for kept rows (their line is inside their own commit). `loop.md` gives `git log --oneline --grep='^Verdict: kept$'` to find the hash `reject` needs.
 - Not covered: `reject` on kept lines seeded by hand without an id. Nathan left this out on 2026-12-31; only his two repos have such lines.
+
+## Addendum: stacked runs (2026-12-31)
+
+A review of this branch found that `report` lists Needs-approval experiments only for the newest run. If run 1 keeps one and isn't merged, and run 2 starts from run 1's branch, run 2's branch carries it but run 2's `report` doesn't list it, so it could merge unapproved. Three options were offered: no change, a `report` that lists every run on the branch, or a warning from `start` when it happens. Nathan chose the warning: "Let's do the middle option. I don't know what my workflow long-term will be."
+
+- `start` warns on stderr, and goes on, when HEAD's `history.tsv` has kept Needs-approval experiments that are not rejected and not in `origin/HEAD`'s `history.tsv`. It names each one with its Needs-approval value. `report` is unchanged.
+- It compares against `origin/HEAD`'s tip as last fetched, not the merge-base, so a run squash-merged there counts as merged. Lines match by id, or whole line for a seeded line without one.
+- Without `origin/HEAD` the check is skipped, since every kept line ever merged would otherwise be listed. (The builder's choice, not Nathan's.)
