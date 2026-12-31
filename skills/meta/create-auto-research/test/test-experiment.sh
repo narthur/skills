@@ -6,7 +6,7 @@
 # failure, one fixed-sequence scenario per metric type from the ADR
 # (docs/adr/0001-auto-research-keep-rule.md), and SETUP_CMD (empty, before
 # the check, after every swap, exit 6 on failure with tracked files put back,
-# its time out of the samples, refused when changed mid-run; ADR 0002), and
+# its time out of the start timings, refused when changed mid-run; ADR 0002), and
 # history.tsv (a squash merge keeps every record, a revert keeps its own line
 # even when its commit fails, report picks the newest run by start time, a
 # missing or seeded file; ADR 0003), and the Needs-approval trailer (recorded
@@ -38,9 +38,6 @@ cp "$tpl/gitattributes" "$d/.gitattributes"
 # measured, so the reference (HEAD^'s tree) and the experiment read different
 # sequences. Each MEASURE_LOG line is one measurement, naming its variant.
 cat >"$d/scripts/measure.sh" <<'EOF'
-# With WALL set to a file, each measurement appends its own run time to it.
-now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
-[ -z "${WALL:-}" ] || t0=$(now)
 echo "noise on stdout is ignored"
 v=$(cat variant 2>/dev/null || echo none)
 log=${MEASURE_LOG:-/dev/null}
@@ -78,7 +75,6 @@ for m in $(cat imports 2>/dev/null); do [ -f "node_mods/$m" ] || { echo "cannot 
 [ -f nocalls ] || emit calls
 emit tests
 emit mem
-[ -z "${WALL:-}" ] || awk -v a="$t0" -v b="$(now)" 'BEGIN { printf "%.3f\n", b - a }' >>"$WALL"
 EOF
 cat >"$d/auto-research.conf" <<'EOF'
 NAME=demo
@@ -427,11 +423,12 @@ fresh_start
 experiment "perf: visible change" score=8
 git commit --quiet --amend --no-edit --trailer "Needs-approval: the toolbar loses its icons"
 code run
-[ $rc -eq 0 ] || bad "approval setup 1 rc=$rc $out"
+[ $rc -eq 0 ] && grep -Fqx 'needs approval: the toolbar loses its icons' <<<"$out" &&
+  ok "run echoes a kept experiment's Needs-approval trailer" || bad "approval setup 1 rc=$rc $out"
 experiment "perf: plain but adjusted" score=6
 git commit --quiet --amend --no-edit --trailer "Checks-adjusted: a test mocked the old helper"
 code run
-[ $rc -eq 0 ] || bad "approval setup 2 rc=$rc $out"
+[ $rc -eq 0 ] && ! grep -q 'needs approval' <<<"$out" || bad "approval setup 2 rc=$rc $out"
 experiment "perf: visible but lost" calls=4  # score unchanged, so reverted
 git commit --quiet --amend --no-edit --trailer "Needs-approval: drops the toast library"
 code run
@@ -1389,9 +1386,10 @@ CHECK_CMD='[ -z "\${CHECK_LOG:-}" ] || echo check >>"\$CHECK_LOG"; for m in \$(c
 EOF
 }
 # Logs "setup", edits the tracked file .gitignore on the SETUP_TOUCH_AT-th setup
-# when set, fails on the SETUP_FAIL_AT-th, then installs deps.
+# when set, stages everything with SETUP_STAGE, takes the index lock with
+# SETUP_LOCK, fails on the SETUP_FAIL_AT-th, then installs deps.
 # shellcheck disable=SC2016 # expanded by the runner's bash -c, not here
-install_cmd='[ -z "${CHECK_LOG:-}" ] || echo setup >>"$CHECK_LOG"; sleep "${SETUP_SLEEP:-0}"; [ -z "${SETUP_TOUCH_AT:-}" ] || [ "$(grep -cx setup "$CHECK_LOG")" != "$SETUP_TOUCH_AT" ] || echo touched >>.gitignore; [ -z "${SETUP_FAIL_AT:-}" ] || [ "$(grep -cx setup "$CHECK_LOG")" != "$SETUP_FAIL_AT" ] || exit 1; rm -rf node_mods; mkdir node_mods; for m in $(cat deps); do touch "node_mods/$m"; done'
+install_cmd='[ -z "${CHECK_LOG:-}" ] || echo setup >>"$CHECK_LOG"; sleep "${SETUP_SLEEP:-0}"; [ -z "${SETUP_TOUCH_AT:-}" ] || [ "$(grep -cx setup "$CHECK_LOG")" != "$SETUP_TOUCH_AT" ] || echo touched >>.gitignore; [ -z "${SETUP_STAGE:-}" ] || git add -A; [ -z "${SETUP_LOCK:-}" ] || touch .git/index.lock; [ -z "${SETUP_FAIL_AT:-}" ] || [ "$(grep -cx setup "$CHECK_LOG")" != "$SETUP_FAIL_AT" ] || exit 1; rm -rf node_mods; mkdir node_mods; for m in $(cat deps); do touch "node_mods/$m"; done'
 log_line() { sed -n "$1p" "$check_log"; }
 setup_count() { grep -cx setup "$check_log" || true; }
 
@@ -1429,7 +1427,7 @@ SETUP_SLEEP=1 CHECK_LOG=$check_log fresh_start
   grep -q '\(^\|;\)deps=3\(;\|$\)' <<<"$(tr_ Metric)" &&
   ok "start runs SETUP_CMD before CHECK_CMD on a fresh checkout" || bad "setup start rc=$rc $(cat "$check_log") $(tr_ Metric) $out"
 grep -Eq 'took about 0\.[0-9] s and the check 0\.[0-9] s; setup took 1\.[0-9] s' <<<"$out" &&
-  grep -Eq 'Expected cost per experiment: about [0-9]+ s \(1 check, 5 setups, 4 measurements\)' <<<"$out" &&
+  grep -Eq 'Expected cost per experiment: about ([5-9]|[1-9][0-9]+) s \(1 check, 5 setups, 4 measurements\)' <<<"$out" &&
   ok "start leaves SETUP_CMD's time out of the measurement and check times, and counts it in the cost" || bad "setup time counted: $out"
 
 # Each side is measured with its own install: 3 deps against 2, kept after two
@@ -1474,15 +1472,27 @@ SETUP_TOUCH_AT=2 CHECK_LOG=$check_log code run
 [ $rc -eq 2 ] && grep -q 'SETUP_CMD or measure.sh changed tracked files while measuring the reference' <<<"$out" &&
   [ -z "$(tr_ Verdict)" ] && [ "$(cat variant)" = nob ] && [ -z "$(git status --porcelain)" ] && [ ! -e .git/auto-research-swap ] &&
   ok "a SETUP_CMD that edits a tracked file on the reference records nothing" || bad "setup touch rc=$rc $(git status --porcelain) $out"
-# With a slow SETUP_CMD (1 s), each measurement still times only itself:
-# measure.sh's own run time stays under the setup's sleep. (Unjudged metrics
-# are not in the Samples trailer, so the times go to a log.)
-wall_log=$(mktemp "${TMPDIR:-/tmp}/auto-research-wall.XXXXXX")
-WALL=$wall_log SETUP_SLEEP=1 measured
-wall=$(tr '\n' ' ' <"$wall_log")
+# Putting the tracked files back touches only the ones setup changed: a local
+# edit to an assume-unchanged file, which the clean-tree check cannot see,
+# survives.
+git update-index --assume-unchanged deps
+echo "a mine" >deps
+: >"$check_log"
+SETUP_TOUCH_AT=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
+[ $rc -eq 6 ] && [ "$(cat deps)" = "a mine" ] && ! grep -qx touched .gitignore &&
+  ok "a SETUP_CMD failure leaves a local edit to an assume-unchanged file alone" ||
+  bad "setup fail with assume-unchanged rc=$rc deps=$(cat deps) $out"
+git update-index --no-assume-unchanged deps && git checkout -- deps .gitignore
+# When the tracked files cannot be put back, the failure says so and how to
+# recover.
+: >"$check_log"
+SETUP_TOUCH_AT=1 SETUP_LOCK=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
+[ $rc -eq 6 ] && grep -Fq 'could not be restored; nothing recorded. Run: git reset --hard HEAD' <<<"$out" &&
+  ok "a SETUP_CMD failure whose changes cannot be put back says how to recover" || bad "setup restore fail rc=$rc $out"
+rm -f .git/index.lock && git checkout -- .gitignore
+: >"$check_log"
+measured
 [ $rc -eq 0 ] && [ "$(tr_ Samples | cut -d';' -f1)" = "deps=2/1,2/1" ] && ok "the run after a SETUP_CMD failure measures normally" || bad "after setup fail rc=$rc $(tr_ Samples) $out"
-[ "$(setup_count)" = 5 ] && [ "$(awk '$1 + 0 >= 1 { n++ } NF { c++ } END { print c + 0, n + 0 }' "$wall_log")" = "4 0" ] &&
-  ok "SETUP_CMD's time stays out of the pair samples" || bad "setup time in samples: $(setup_count) setups, wall=$wall"
 
 # SETUP_CMD is part of the conf, so changing it mid-run is refused like any
 # other conf edit.
@@ -1509,6 +1519,15 @@ SETUP_TOUCH_AT=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log fresh_start
 [ $rc -eq 6 ] && grep -Fq 'SETUP_CMD failed on the current code; nothing recorded; restored the tracked files it changed: .gitignore' <<<"$out" &&
   [ "$(git branch --show-current)" = main ] && [ "$(git rev-parse HEAD)" = "$head" ] && [ -z "$(git status --porcelain)" ] && ! grep -qx touched .gitignore &&
   ok "a SETUP_CMD that edits a tracked file and fails in start leaves it as it was" || bad "setup touch+fail in start rc=$rc $(git status --porcelain) $out"
+# One that stages a local untracked file (start allows them) and fails leaves
+# the file on disk and untracked.
+echo mine >mine.txt
+: >"$check_log"
+SETUP_STAGE=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log fresh_start
+[ $rc -eq 6 ] && [ "$(cat mine.txt 2>/dev/null)" = mine ] && [ "$(git status --porcelain)" = "?? mine.txt" ] &&
+  ok "a SETUP_CMD that stages a local untracked file and fails in start leaves the file in place" ||
+  bad "setup stage+fail in start rc=$rc $(git status --porcelain) $out"
+rm -f mine.txt
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

@@ -2,7 +2,7 @@
 
 This is the procedure for an auto-research run. It is the same in every project: `create-auto-research` copies it unchanged next to `experiment.sh`. What is specific to this project (the metric, its guards, the rules for measuring, which changes need approval, the profiling command) is in the skill's `SKILL.md`, one folder up. Where the two differ, `SKILL.md` wins.
 
-`<skill>` below stands for the skill's folder, `.claude/skills/<name>/`. Run the commands from the repository root. Other paths, such as PROTECT entries in `auto-research.conf`, are relative to the repository root.
+`<skill>` below stands for the skill's folder, `.claude/skills/<name>/`, which holds `SKILL.md`, `auto-research.conf`, `history.tsv` and `scripts/` (with `experiment.sh` and `measure.sh`). Run the commands from the repository root. PROTECT entries in `auto-research.conf` are relative to the repository root.
 
 ## How it decides
 
