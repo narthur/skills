@@ -481,12 +481,12 @@ git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 git switch --quiet -c stack-unmerged "$appr_run"
 fresh_start
 [ $rc -eq 0 ] && grep -q '^branch: auto-research/demo-' <<<"$out" &&
-  [ "$(grep -A 2 "$stack_warn" <<<"$out")" = "$stack_warn and are not on origin/main. They will not appear in this run's report; approve or reject each before merging:
+  [ "$(sed -n "/^$stack_warn/,\$p" <<<"$out")" = "$stack_warn and are not on origin/main. They will not appear in this run's report; approve or reject each before merging:
   perf: visible change
       Needs-approval: the toolbar loses its icons" ] &&
-  ! grep -q 'dialogs lose their animation\|drops the toast library' <<<"$out" &&
-  ok "start warns about a stacked kept Needs-approval experiment, not a rejected or reverted one" || bad "stack warn rc=$rc $out"
-[ "$(ex report 2>&1 | grep -c 'the toolbar loses its icons')" = 0 ] || bad "stacked run's report should not list run 1's experiment"
+  ok "start warns, last, about only the stacked kept Needs-approval experiment: not a rejected, reverted or unflagged one" || bad "stack warn rc=$rc $out"
+rep=$(ex report) && grep -q '\[baseline\]' <<<"$rep" && ! grep -q 'the toolbar loses its icons' <<<"$rep" ||
+  bad "stacked run's report should not list run 1's experiment: $rep"
 git update-ref refs/remotes/origin/main approval-squashed
 git switch --quiet -c stack-merged "$appr_run"
 fresh_start
@@ -498,12 +498,27 @@ fresh_start
 experiment "perf: flagged then rejected" score=8
 git commit --quiet --amend --no-edit --trailer "Needs-approval: the header turns grey"
 code run
-[ $rc -eq 0 ] || bad "stack rejected setup rc=$rc $out"
+[ $rc -eq 0 ] && grep -Fqx 'needs approval: the header turns grey' <<<"$out" || bad "stack rejected setup rc=$rc $out"
 code reject "$(git rev-parse --short HEAD)" "grey is wrong"
 [ $rc -eq 0 ] || bad "stack rejected reject rc=$rc $out"
 fresh_start
 [ $rc -eq 0 ] && ! grep -q "$stack_warn" <<<"$out" &&
   ok "start does not warn about a stacked Needs-approval experiment rejected in review" || bad "stack rejected rc=$rc $out"
+# Seeded lines without an id match origin/HEAD's by the whole line.
+seeded_line() { printf '%s\t' auto-research/demo-20240101-000000 - kept "$1" 'score=9;calls=5' '' '' '' x ''; printf '%s\n' "$2"; }
+git switch --quiet -c stack-seeded-default main
+mkdir -p "$(dirname "$hist")"
+{ printf '%s\n' $'# run\tcommit\tverdict\tsubject\tmetrics\tchecks-adjusted\tmeasured\tsamples\tconf\tid\tneeds-approval'
+  seeded_line "perf: seeded and merged" "a merged colour"; } >"$hist"
+git add -f "$hist" && git commit --quiet -m "seed merged"
+git update-ref refs/remotes/origin/main HEAD
+git switch --quiet -c stack-seeded
+seeded_line "perf: seeded, not merged" "a pending colour" >>"$hist"
+git add -f "$hist" && git commit --quiet -m "seed pending"
+fresh_start
+[ $rc -eq 0 ] && [ "$(sed -n "/^$stack_warn/,\$p" <<<"$out" | tail -n +2)" = "  perf: seeded, not merged
+      Needs-approval: a pending colour" ] &&
+  ok "start matches seeded lines without an id against origin/HEAD by the whole line" || bad "stack seeded rc=$rc $out"
 git symbolic-ref --delete refs/remotes/origin/HEAD
 git update-ref -d refs/remotes/origin/main
 

@@ -459,11 +459,11 @@ streak_hint() { # failures in a row since the last kept experiment or baseline
   fi
 }
 
-# Kept Needs-approval experiments that a new run would start on top of: lines
-# in HEAD's history.tsv that are kept, carry a needs-approval value, have no
-# rejected line, and are not in the default branch's history.tsv. report lists
-# only the newest run, so these would merge with the new run unlisted. Prints
-# "subject<TAB>needs-approval" per experiment.
+# Warns on stderr about kept Needs-approval experiments that a new run starts
+# on top of: lines in HEAD's history.tsv that are kept, carry a needs-approval
+# value, have no rejected line, and are not in the default branch's
+# history.tsv. report lists only the newest run, so these would merge with the
+# new run unlisted. A warning, not a refusal: stacking runs is allowed (ADR 0004).
 # The default branch is origin/HEAD as last fetched; its tip's file is read,
 # not the merge-base's, so a run squash-merged there counts as merged. A line
 # matches by its id, or by the whole line for a seeded one without an id (a
@@ -471,18 +471,21 @@ streak_hint() { # failures in a row since the last kept experiment or baseline
 # without it; git remote set-head origin --auto sets it) the check is skipped:
 # with nothing to compare against, every kept line ever merged would be listed,
 # and a warning that always fires would be ignored.
-stacked_approvals() {
-  local def
-  def=$(git rev-parse -q --verify 'refs/remotes/origin/HEAD^{commit}') || return 0
-  { git show "$def:$hist_rel" 2>/dev/null | awk '{ print "D\t" $0 }' || true
-    git show "HEAD:$hist_rel" 2>/dev/null | awk '{ print "H\t" $0 }' || true; } |
-    awk -F'\t' '
-      $2 ~ /^#/ || NF < 5 { next }
-      { k = ($11 != "" ? $11 : substr($0, 3)) }
-      $4 ~ /^rejected/ { if ($11 != "") rej[$11] = 1; next }
-      $1 == "D" { if ($4 ~ /^kept/) merged[k] = 1; next }
-      $4 ~ /^kept/ && $12 != "" { n++; key[n] = k; out[n] = $5 "\t" $12 }
-      END { for (i = 1; i <= n; i++) if (!(key[i] in merged) && !(key[i] in rej)) print out[i] }'
+warn_stacked_approvals() {
+  local default_tip list
+  default_tip=$(git rev-parse -q --verify 'refs/remotes/origin/HEAD^{commit}') || return 0
+  # As in cmd_reject: the first file is the default branch's, the second HEAD's.
+  list=$(awk -F'\t' '
+    /^#/ || NF < 4 { next }
+    $3 ~ /^rejected/ { if ($10 != "") rej[$10] = 1; next }
+    $3 !~ /^kept/ { next }
+    { k = ($10 != "" ? $10 : $0) }
+    FILENAME == ARGV[1] { merged[k] = 1; next }
+    $11 != "" { n++; key[n] = k; out[n] = "  " $4 "\n      Needs-approval: " $11 }
+    END { for (i = 1; i <= n; i++) if (!(key[i] in merged) && !(key[i] in rej)) print out[i] }' \
+    <(git show "$default_tip:$hist_rel" 2>/dev/null) <(git show "HEAD:$hist_rel" 2>/dev/null))
+  [ -z "$list" ] ||
+    printf '%s\n' "warning: this run starts on top of kept experiments that need approval and are not on $(git symbolic-ref -q --short refs/remotes/origin/HEAD). They will not appear in this run's report; approve or reject each before merging:" "$list" >&2
 }
 
 # --- commands ------------------------------------------------------------
@@ -493,9 +496,8 @@ cmd_start() {
   git ls-files --error-unmatch "$skill_rel/auto-research.conf" >/dev/null 2>&1 &&
     [ -z "$(git status --porcelain -- "$skill_rel")" ] ||
     die "commit this skill first: the protected-file check compares against git"
-  local head t0 t1 check_s setup_s i samples="" times="" stacked
+  local head t0 t1 check_s setup_s i samples="" times=""
   head=$(git rev-parse HEAD)
-  stacked=$(stacked_approvals)
   t0=$(now)
   run_setup "the current code"
   t1=$(now)
@@ -580,11 +582,7 @@ cmd_start() {
   append_history HEAD - "$branch"
   echo "branch: $branch"
   printf '%s\n' "$stats" | awk -F'\t' '$1 == "show" { print $2 }'
-  # A warning, not a refusal: stacking runs is allowed (ADR 0004).
-  [ -z "$stacked" ] || {
-    echo "warning: this run starts on top of kept experiments that need approval and are not on $(git symbolic-ref -q --short refs/remotes/origin/HEAD). They will not appear in this run's report; approve or reject each before merging:"
-    printf '%s\n' "$stacked" | awk -F'\t' '{ print "  " $1 "\n      Needs-approval: " $2 }'
-  } >&2
+  warn_stacked_approvals
 }
 
 unchanged_since() { # $1 = HEAD when evaluation began; refuse to record if setup, checks or measuring changed anything
