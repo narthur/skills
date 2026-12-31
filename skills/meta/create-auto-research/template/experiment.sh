@@ -415,7 +415,7 @@ run_setup() { # $1 = where, for messages; brings untracked state in line with th
   # Hooks are off: a post-checkout hook must not fail or change the restore.
   # With the reference checked out (swapped), the EXIT trap restores the
   # experiment instead.
-  if [ "$swapped" = 0 ] && ! git diff --quiet HEAD --; then
+  if [ "$swapped" = 0 ] && ! { git diff --quiet HEAD -- && git diff --cached --quiet HEAD --; }; then
     { git reset -q && changed=$(git diff --name-only HEAD -- | tr '\n' ' ') &&
       { [ -z "$changed" ] || git diff -z --name-only HEAD -- |
         git -c core.hooksPath=/dev/null --literal-pathspecs checkout -q HEAD --pathspec-from-file=- --pathspec-file-nul; }; } ||
