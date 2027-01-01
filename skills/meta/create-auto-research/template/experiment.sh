@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Fixed auto-research runner. create-auto-research copies this file into every
-# project unchanged; project specifics live in ../auto-research.conf and
-# ./measure.sh. Tested by create-auto-research/test/test-experiment.sh.
+# Fixed auto-research runner. create-auto-research copies this file, and the
+# agents' procedure next to it (./loop.md), into every project unchanged;
+# project specifics live in ../auto-research.conf, ./measure.sh and
+# ../SKILL.md. Tested by create-auto-research/test/test-experiment.sh.
 # Works on macOS's bash 3.2. Results are git commit trailers, which the run
 # itself reads, and one line per verdict in ../history.tsv, which history and
 # report read and which survives any merge method, squash included.
-# Design: docs/adr/0001-auto-research-keep-rule.md and
-# docs/adr/0003-auto-research-history-file.md in the skills repo.
+# Design: docs/adr/0001 to 0004 (auto-research-*) in the skills repo.
 set -euo pipefail
 # The runner's own awk reads decimal points in the C locale: a comma-decimal
 # locale makes awk read "1.3" as 1. CHECK_CMD and measure.sh keep the caller's.
@@ -22,7 +22,9 @@ Usage: experiment.sh <command>
                  line for the run. Prints each metric's spread and what an
                  experiment will cost. Needs a clean tree with this skill
                  committed. Refuses (exit 2) when setup, the checks or
-                 measuring move HEAD or leave files changed.
+                 measuring move HEAD or leave files changed. Warns on stderr
+                 when HEAD has kept Needs-approval experiments, not rejected,
+                 that origin/HEAD lacks: report will not list them.
   run            Evaluate HEAD, exactly one experiment commit on top of the
                  baseline, a kept experiment or a revert. Needs a clean tree
                  (untracked files included). Verifies protected files are
@@ -78,25 +80,33 @@ Usage: experiment.sh <command>
                  kept one, whose line is inside its own commit), verdict,
                  subject, metrics (;-joined medians), checks-adjusted, measured
                  ("5 samples" or "6 pairs"; empty on revert REASON and
-                 reject records, which measure nothing). A rejected line
-                 names the experiment's commit and follows its kept line.
+                 reject records, which measure nothing), needs-approval. A
+                 rejected line names the experiment's commit and follows its
+                 kept line. Says so on stderr when history.tsv does not exist.
   report         The newest run in history.tsv, oldest first: each one's own
                  MAIN_METRIC median, and for experiments the median of their
                  pair gains (the verdict's "median gain") and their pair wins
                  (pairs whose gain beats MIN_GAIN, as the keep rule counts).
                  The total sums the kept experiments' median pair gains, an
                  estimate, leaving out those rejected in review.
-                 Experiments with a Checks-adjusted trailer, except those
-                 rejected in review, are listed first, for human review.
+                 Listed first, for human review: kept experiments with a
+                 Needs-approval trailer, then experiments with a
+                 Checks-adjusted trailer, leaving out those rejected in review.
+
+Trailers an agent adds to an experiment commit, recorded in history.tsv:
+  Needs-approval: <what changes>   the change needs a human's approval
+                                   before the run merges
+  Checks-adjusted: <what and why>  a test was changed (see exit 4 below)
 
 Exit codes: 0 kept / ok, 1 reverted, 2 usage or state error,
 3 protected files changed since start, or the experiment edits history.tsv,
 4 CHECK_CMD failed,
 5 measure.sh failed, or a metric is missing, printed twice, not finite,
   past 15 significant digits, or printed on only some measurements of the same code,
-6 SETUP_CMD failed. Nothing is recorded and the experiment's files are restored;
-  its untracked state may be the reference's until SETUP_CMD runs again, as the
-  next start or run does first.
+6 SETUP_CMD failed. Nothing is recorded, and tracked files are put back as they
+  were: the experiment's in run, the current code's in start. In run, untracked
+  state may be the reference's until SETUP_CMD runs again, as the next start or
+  run does first.
 
 On exit 4 there are two ways forward. If the failing test was tied to the old
 implementation and behaviour is unchanged, fix the test, amend the experiment
@@ -348,27 +358,38 @@ record() { # amend HEAD's message with trailers; $@ = "Key: value" pairs
 }
 
 # history.tsv columns: run, commit, verdict, subject, metrics, checks-adjusted,
-# measured, samples, conf (git hash-object of auto-research.conf), id. A kept
-# line's id is the hash the experiment's commit had before its line was amended
-# in, which names that experiment and no other (its final hash cannot be in its
-# own line). A rejected line copies its kept line's id; other lines leave it
-# empty. Lines starting with # are comments. Tabs and newlines inside a value
-# become spaces.
-hist_header=$'# run\tcommit\tverdict\tsubject\tmetrics\tchecks-adjusted\tmeasured\tsamples\tconf\tid'
+# measured, samples, conf (git hash-object of auto-research.conf), id,
+# needs-approval. A kept line's id is the hash the experiment's commit had
+# before its line was amended in, which names that experiment and no other (its
+# final hash cannot be in its own line). A rejected line copies its kept line's
+# id; other lines leave it empty. needs-approval is the experiment's
+# Needs-approval trailer: what it changes that a human must approve before the
+# run merges. Files written before that column existed have 10 columns, and an
+# absent 11th reads as empty. Lines starting with # are comments. Tabs and
+# newlines inside a value become spaces.
+hist_header=$'# run\tcommit\tverdict\tsubject\tmetrics\tchecks-adjusted\tmeasured\tsamples\tconf\tid\tneeds-approval'
 # ':/' makes the path work from any directory in the repository.
 hist_fail="verdict recorded in trailers but not in $hist_rel; make sure it holds the line once, then run: git add -f -- ':/$hist_rel' && git commit --amend --no-edit"
 revert_fail="verdict recorded, but the revert is staged and not committed. Make sure $hist_rel holds HEAD's line once, then run: git add -f -- ':/$hist_rel' && git commit --no-edit --no-verify"
+hist_field() { # $1 = commit, $2 = trailer key or %s; one value, with no tab or newline
+  local f=$2 v
+  [ "$f" = %s ] || f="%(trailers:key=$f,valueonly,unfold,separator=%x3B)"
+  v=$(git log -1 --format="$f" "$1" | tr '\t\r\n\037' '    ') || return 1
+  printf '%s' "${v% }"
+}
 write_history() { # $1 = commit whose trailers make the line, $2 = commit column, $3 = run, $4 = failure message, $5 = id; appends the line to the file only
   local f v line="$3"$'\t'"$2" fail=${4:-$hist_fail}
   # One git log per field, so no byte inside a value can be read as a separator.
   for f in Verdict %s Metric Checks-adjusted Measured Samples; do
-    [ "$f" = %s ] || f="%(trailers:key=$f,valueonly,unfold,separator=%x3B)"
-    v=$(git log -1 --format="$f" "$1" | tr '\t\r\n\037' '    ') || die "$fail"
-    line+=$'\t'"${v% }"
+    v=$(hist_field "$1" "$f") || die "$fail"
+    line+=$'\t'$v
   done
   v=$(git hash-object "$conf") || die "$fail"
+  line+=$'\t'$v$'\t'${5:-}
+  v=$(hist_field "$1" Needs-approval) || die "$fail"
+  line+=$'\t'$v
   { [ -s "$hist" ] || printf '%s\n' "$hist_header" >"$hist"; } || die "$fail"
-  printf '%s\t%s\t%s\n' "$line" "$v" "${5:-}" >>"$hist" || die "$fail"
+  printf '%s\n' "$line" >>"$hist" || die "$fail"
 }
 append_history() { # same arguments as write_history; amends the line into HEAD
   write_history "$@"
@@ -386,9 +407,27 @@ run_id() { # $1 = the run's baseline commit
 run_setup() { # $1 = where, for messages; brings untracked state in line with the tracked files
   [ -n "$SETUP_CMD" ] || return 0
   echo "setup ($1): $SETUP_CMD" >&2
-  local hint=""
+  local hint="" changed="" restored=""
   case $1 in pair*) hint="; untracked files may be the reference's until SETUP_CMD runs again" ;; esac
-  bash -c "$SETUP_CMD" </dev/null >&2 || die "SETUP_CMD failed on $1; nothing recorded$hint" 6
+  bash -c "$SETUP_CMD" </dev/null >&2 && return 0
+  # The tracked files matched HEAD before setup at every call site, so any
+  # change to them is setup's: put them back. Unstage first, so a file setup
+  # staged that was untracked stays on disk, then check out only the changed
+  # paths, so files git does not check (assume-unchanged) keep local edits.
+  # Every git call here runs with hooks off: a post-index-change or
+  # post-checkout hook must not fail or change the restore, and git diff also
+  # writes the index, running post-index-change, when a file's stat is stale.
+  # With the reference checked out (swapped), the EXIT trap restores the
+  # experiment instead.
+  local nh="core.hooksPath=/dev/null"
+  if [ "$swapped" = 0 ] && ! { git -c "$nh" diff --quiet HEAD -- && git -c "$nh" diff --cached --quiet HEAD --; }; then
+    { git -c "$nh" reset -q && changed=$(git -c "$nh" diff --name-only HEAD -- | tr '\n' ' ') &&
+      { [ -z "$changed" ] || git -c "$nh" diff -z --name-only HEAD -- |
+        git -c "$nh" --literal-pathspecs checkout -q HEAD --pathspec-from-file=- --pathspec-file-nul; }; } ||
+      die "SETUP_CMD failed on $1 after changing tracked files, and they could not be restored; nothing recorded$hint. Run: git reset --hard HEAD" 6
+    [ -z "$changed" ] || restored="; restored the tracked files it changed: ${changed% }"
+  fi
+  die "SETUP_CMD failed on $1; nothing recorded$restored$hint" 6
 }
 
 run_checks() {
@@ -421,6 +460,35 @@ streak_hint() { # failures in a row since the last kept experiment or baseline
   if [ "$n" -gt 0 ] && [ $((n % 3)) -eq 0 ]; then
     echo "HINT: re-profile. $n experiments in a row failed; profile again before choosing the next one."
   fi
+}
+
+# Warns on stderr about kept Needs-approval experiments that a new run starts
+# on top of: lines in HEAD's history.tsv that are kept, carry a needs-approval
+# value, have no rejected line, and are not in the default branch's
+# history.tsv. report lists only the newest run, so these would merge with the
+# new run unlisted. A warning, not a refusal: stacking runs is allowed (ADR 0004).
+# The default branch is origin/HEAD as last fetched; its tip's file is read,
+# not the merge-base's, so a run squash-merged there counts as merged. A line
+# matches by its id, or by the whole line for a seeded one without an id (a
+# merge copies lines unchanged). Without origin/HEAD (no remote, or one cloned
+# without it; git remote set-head origin --auto sets it) the check is skipped:
+# with nothing to compare against, every kept line ever merged would be listed,
+# and a warning that always fires would be ignored.
+warn_stacked_approvals() {
+  local default_tip list
+  default_tip=$(git rev-parse -q --verify 'refs/remotes/origin/HEAD^{commit}') || return 0
+  # As in cmd_reject: the first file is the default branch's, the second HEAD's.
+  list=$(awk -F'\t' '
+    /^#/ || NF < 4 { next }
+    $3 ~ /^rejected/ { if ($10 != "") rej[$10] = 1; next }
+    $3 !~ /^kept/ { next }
+    { k = ($10 != "" ? $10 : $0) }
+    FILENAME == ARGV[1] { merged[k] = 1; next }
+    $11 != "" { n++; key[n] = k; out[n] = "  " $4 "\n      Needs-approval: " $11 }
+    END { for (i = 1; i <= n; i++) if (!(key[i] in merged) && !(key[i] in rej)) print out[i] }' \
+    <(git show "$default_tip:$hist_rel" 2>/dev/null) <(git show "HEAD:$hist_rel" 2>/dev/null))
+  [ -z "$list" ] ||
+    printf '%s\n' "warning: this run starts on top of kept experiments that need approval and are not on $(git symbolic-ref -q --short refs/remotes/origin/HEAD). They will not appear in this run's report; approve or reject each before merging:" "$list" >&2
 }
 
 # --- commands ------------------------------------------------------------
@@ -502,9 +570,10 @@ cmd_start() {
       # Setup runs once before the check, then after each swap: 1 + 2 per pair.
       su = has_setup ? setup_s : 0
       lo_c = ck + su * (1 + 2 * lo_p) + 2 * lo_p * ms; hi_c = ck + su * (1 + 2 * hi_p) + 2 * hi_p * ms
-      lo_s = has_setup ? sprintf("%d setups, ", 1 + 2 * lo_p) : ""; hi_s = has_setup ? sprintf("%d to %d setups, ", 1 + 2 * lo_p, 1 + 2 * hi_p) : ""
-      if (lo_p == hi_p) printf "show\tExpected cost per experiment: about %.0f s (1 check, %s%d measurements).\n", lo_c, lo_s, 2 * lo_p
-      else printf "show\tExpected cost per experiment: about %.0f s to %.0f s (1 check, %s%d to %d measurements).\n", lo_c, hi_c, hi_s, 2 * lo_p, 2 * hi_p
+      # Labels, not seconds: "5 setups, " or "11 to 17 setups, ".
+      lo_setups = has_setup ? sprintf("%d setups, ", 1 + 2 * lo_p) : ""; range_setups = has_setup ? sprintf("%d to %d setups, ", 1 + 2 * lo_p, 1 + 2 * hi_p) : ""
+      if (lo_p == hi_p) printf "show\tExpected cost per experiment: about %.0f s (1 check, %s%d measurements).\n", lo_c, lo_setups, 2 * lo_p
+      else printf "show\tExpected cost per experiment: about %.0f s to %.0f s (1 check, %s%d to %d measurements).\n", lo_c, hi_c, range_setups, 2 * lo_p, 2 * hi_p
     }')
   local branch
   branch="auto-research/$NAME-$(date +%Y%m%d-%H%M%S)"
@@ -516,6 +585,7 @@ cmd_start() {
   append_history HEAD - "$branch"
   echo "branch: $branch"
   printf '%s\n' "$stats" | awk -F'\t' '$1 == "show" { print $2 }'
+  warn_stacked_approvals
 }
 
 unchanged_since() { # $1 = HEAD when evaluation began; refuse to record if setup, checks or measuring changed anything
@@ -686,6 +756,11 @@ cmd_run() {
     record "$key" "Verdict: kept" "${trailers[@]}"
     append_history HEAD - "$(run_id "$start")" "$hist_fail" "$(git rev-parse --short=12 HEAD)"
     echo "VERDICT: kept"
+    # Echo the trailer as recorded; loop.md says a missing line means it was
+    # misspelled or misplaced.
+    local approval
+    approval=$(hist_field HEAD Needs-approval) || true
+    [ -z "$approval" ] || echo "needs approval: $approval"
     streak_hint
     exit 0
   fi
@@ -805,8 +880,11 @@ history_lines() { # history.tsv without comments; nothing when there is no file 
   awk '!/^#/ && NF' "$hist"
 }
 
-cmd_history() { # columns: commit, verdict, subject, metrics, checks-adjusted, measured
-  history_lines | awk -F'\t' -v OFS='\t' '{ print $2, $3, $4, $5, $6, $7 }'
+cmd_history() { # columns: commit, verdict, subject, metrics, checks-adjusted, measured, needs-approval
+  # No file is not the same as no records: say so, or an empty list would read
+  # as "nothing tried before".
+  [ -f "$hist" ] || { echo "no records: $hist_rel does not exist yet; start creates it" >&2; return 0; }
+  history_lines | awk -F'\t' -v OFS='\t' '{ print $2, $3, $4, $5, $6, $7, $11 }'
 }
 
 cmd_report() {
@@ -817,14 +895,14 @@ cmd_report() {
   # put an older run's lines last.
   run=$(history_lines | awk -F'\t' '$3 == "baseline" { print substr($1, length($1) - 14) "\t" $1 }' | LC_ALL=C sort | tail -n 1 | cut -f 2)
   [ -n "$run" ] || die "no run recorded in $hist_rel"
-  # history's columns, then samples and id.
-  rows=$(history_lines | awk -F'\t' -v OFS='\t' -v r="$run" '$1 == r { print $2, $3, $4, $5, $6, $7, $8, $10 }')
+  # history's first six columns, then samples, id and needs-approval.
+  rows=$(history_lines | awk -F'\t' -v OFS='\t' -v r="$run" '$1 == r { print $2, $3, $4, $5, $6, $7, $8, $10, $11 }')
   # Pair gains and wins are recomputed with the conf as it is now. run refuses
   # a conf change mid-run, but report does not, so say when they would differ
   # from the settings the verdicts used.
   [ "$(history_lines | awk -F'\t' -v r="$run" '$1 == r && $3 == "baseline" { print $9 }')" = "$(git hash-object "$conf")" ] ||
     echo "warning: auto-research.conf changed since the run started; pair gains and wins below use the current MAIN_DIRECTION and MIN_GAIN, which may not be the ones the verdicts used." >&2
-  local adjusted match_rejects
+  local approval adjusted match_rejects
   # A rejected line copies its kept line's id, which no other kept line has;
   # gone[NR] marks that kept row. A retry kept after the rejection has its own.
   # shellcheck disable=SC2016 # an awk program
@@ -832,6 +910,21 @@ cmd_report() {
     if ($2 ~ /^kept/) kept_[$8] = NR
     else if ($2 ~ /^rejected/ && ($8 in kept_)) gone[kept_[$8]] = 1 }'
   # A kept experiment rejected in review is reverted, so nothing to review.
+  # Only a kept one needs approval: a reverted one changes nothing.
+  approval=$(printf '%s\n' "$rows" | awk -F'\t' "$match_rejects"'
+    { a[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        split(a[i], f, "\t")
+        if (f[9] == "" || f[2] !~ /^kept/ || gone[i]) continue
+        print "  " f[3] "\n      Needs-approval: " f[9]
+      }
+    }')
+  if [ -n "$approval" ]; then
+    echo "Needs approval, approve or reject each before merging:"
+    echo "$approval"
+    echo
+  fi
   adjusted=$(printf '%s\n' "$rows" | awk -F'\t' "$match_rejects"'
     { a[NR] = $0 }
     END {
@@ -875,7 +968,7 @@ cmd_report() {
     }
     BEGIN { printf "%-9s %-12s %-10s %-5s %s\n", "commit", "median", "pair gain", "wins", "subject  [verdict]" }
     # Read every row first, so a kept row knows whether a later line rejects it.
-    { n++; for (i = 1; i <= 7; i++) row[n, i] = $i }
+    { n++; for (i = 1; i <= 9; i++) row[n, i] = $i }
     END {
       for (r = 1; r <= n; r++) {
         v = get(row[r, 4], main); gain = "-"; wins = "-"; vd = row[r, 2]
@@ -898,6 +991,9 @@ cmd_report() {
             else { total += mg; nkept++ }
           }
         }
+        # Outside the samples branch, so a seeded kept row without pairs is
+        # marked too, as the list above the table lists it.
+        if (vd ~ /^kept/ && !gone[r] && row[r, 9] != "") vd = vd ", needs approval"
         printf "%-9s %-12s %-10s %-5s %s  [%s]\n", row[r, 1], (v == "" ? "-" : v), gain, wins, row[r, 3], vd
       }
       if (nkept || nrej) printf "\n%s: total gain %s over %d kept experiment%s%s (estimate: the sum of each kept experiment'"'"'s median pair gain)\n",

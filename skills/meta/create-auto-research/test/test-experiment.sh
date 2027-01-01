@@ -5,9 +5,13 @@
 # checks-adjusted, the report and history, restoring the experiment after a
 # failure, one fixed-sequence scenario per metric type from the ADR
 # (docs/adr/0001-auto-research-keep-rule.md), and SETUP_CMD (empty, before
-# the check, after every swap, exit 6 on failure; ADR 0002), and history.tsv
-# (a squash merge keeps every record, a revert keeps its own line even when
-# its commit fails, report picks the newest run by start time; ADR 0003).
+# the check, after every swap, exit 6 on failure with tracked files put back,
+# its time out of the start timings, refused when changed mid-run; ADR 0002), and
+# history.tsv (a squash merge keeps every record, a revert keeps its own line
+# even when its commit fails, report picks the newest run by start time, a
+# missing or seeded file; ADR 0003), and the Needs-approval trailer (recorded
+# in history.tsv, listed first by report, warned about by start when a run
+# starts on top of an unmerged one; ADR 0004).
 # Nothing here is random.
 # Run both: bash test/test-experiment.sh
 #           BASH_BIN=/bin/bash /bin/bash test/test-experiment.sh   (bash 3.2)
@@ -86,6 +90,12 @@ echo 5 >calls
 echo base >variant
 git add -A && git commit --quiet -m init
 
+# loop.md is copied into every project unchanged, so it has no placeholders,
+# and the SKILL.md the template generates sends the agent to it.
+# shellcheck disable=SC2016 # backquotes are markdown here
+! grep -q '{{' "$tpl/loop.md" && grep -q 'Follow `scripts/loop.md`' "$tpl/SKILL.md.tmpl" &&
+  ok "loop.md has no placeholders and SKILL.md.tmpl points at it" || bad "loop.md placeholders or pointer"
+
 ex() { "$bash_bin" "$d/scripts/experiment.sh" "$@"; }
 experiment() { # $1 subject, then file=value pairs
   local subject=$1 kv
@@ -152,7 +162,7 @@ measured
 # The reverted experiment's line is in the revert commit, not in the commit it
 # reverts, so it stays; it names the reverted commit.
 line=$(git diff HEAD~1 HEAD -- "$hist" | sed -n 's/^+\([^+]\)/\1/p')
-[ "$(printf '%s\n' "$line" | awk -F'\t' '{ print NF, $2, $3, $4 }')" = "10 $(git rev-parse --short HEAD~1) reverted (score gain 0.5 not past MIN_GAIN 1) perf: score 8 to 7.5" ] &&
+[ "$(printf '%s\n' "$line" | awk -F'\t' '{ print NF, $2, $3, $4 }')" = "11 $(git rev-parse --short HEAD~1) reverted (score gain 0.5 not past MIN_GAIN 1) perf: score 8 to 7.5" ] &&
   git cat-file -e HEAD~1:"$hist" && ! git show HEAD~1:"$hist" | grep -q 'perf: score 8 to 7.5' && grep -Fxq -- "$line" "$hist" &&
   ok "a reverted experiment's line lands in its revert and survives it" || bad "reverted line: $line / $(cat "$hist")"
 # Every line of the run carries the baseline's run id and the conf's blob hash.
@@ -219,7 +229,7 @@ mv "$d/auto-research.conf.bak" "$d/auto-research.conf"
 
 out=$(ex history)
 [ "$(wc -l <<<"$out" | tr -d ' ')" = 7 ] && [ "$(awk -F'\t' 'NR == 1 { print $6 } NR == 2 { print $6 }' <<<"$out" | tr '\n' ,)" = "5 samples,2 pairs," ] &&
-  [ "$(awk -F'\t' '$3 == "perf: hopeless" { print NF ":" $6 }' <<<"$out")" = "6:" ] &&
+  [ "$(awk -F'\t' '$3 == "perf: hopeless" { print NF ":" $6 }' <<<"$out")" = "7:" ] &&
   ok "history lists baseline + 6 experiments with what each measured" || bad "history: $out"
 reverted=$(git log --format=%h --grep='^Verdict: reverted' --reverse HEAD | tr '\n' ' ')
 [ "$(awk -F'\t' '{ print $1 }' <<<"$out" | tr '\n' ' ')" = "- - $(cut -d' ' -f1-3 <<<"$reverted") - $(cut -d' ' -f4 <<<"$reverted") " ] &&
@@ -405,6 +415,151 @@ code reject "$after_c" $'regresses\tstartup'
   ok "after a squash merge, reject works once the commit is fetched" || bad "squash reject rc=$rc $out / $(ex history) / $(ex report)"
 cd "$repo"
 rm -rf "$clone"
+# Needs-approval: an experiment may carry the trailer, history.tsv records it
+# in its 11th column, and report lists the kept ones first, before the
+# Checks-adjusted ones, leaving out reverted and rejected ones. A squash merge
+# drops the trailer but not the list.
+git switch --quiet -c approval main
+fresh_start
+experiment "perf: visible change" score=8
+git commit --quiet --amend --no-edit --trailer "Needs-approval: the toolbar loses its icons"
+code run
+[ $rc -eq 0 ] && grep -Fqx 'needs approval: the toolbar loses its icons' <<<"$out" &&
+  ok "run echoes a kept experiment's Needs-approval trailer" || bad "approval setup 1 rc=$rc $out"
+experiment "perf: plain but adjusted" score=6
+git commit --quiet --amend --no-edit --trailer "Checks-adjusted: a test mocked the old helper"
+code run
+[ $rc -eq 0 ] && ! grep -q 'needs approval' <<<"$out" || bad "approval setup 2 rc=$rc $out"
+experiment "perf: visible but lost" calls=4  # score unchanged, so reverted
+git commit --quiet --amend --no-edit --trailer "Needs-approval: drops the toast library"
+code run
+[ $rc -eq 1 ] || bad "approval setup 3 rc=$rc $out"
+experiment "perf: visible, rejected in review" score=4
+git commit --quiet --amend --no-edit --trailer "Needs-approval: dialogs lose their animation"
+code run
+[ $rc -eq 0 ] || bad "approval setup 4 rc=$rc $out"
+appr_rej=$(git rev-parse --short HEAD)
+[ "$(awk -F'\t' '$4 == "perf: visible change" { print NF "|" $11 }' "$hist")" = "11|the toolbar loses its icons" ] &&
+  [ "$(awk -F'\t' '$4 == "perf: plain but adjusted" { print NF "|" $11 }' "$hist")" = "11|" ] &&
+  [ "$(head -n 1 "$hist" | awk -F'\t' '{ print NF, $11 }')" = "11 needs-approval" ] &&
+  ok "history.tsv records the Needs-approval trailer in its 11th column" || bad "needs-approval column: $(cat "$hist")"
+[ "$(ex history | awk -F'\t' '$3 ~ /^perf: visible/ { print $2 "|" $7 }' | sed 's/ (.*)|/|/' | tr '\n' ,)" = "kept|the toolbar loses its icons,reverted|drops the toast library,kept|dialogs lose their animation," ] &&
+  ok "history prints the Needs-approval column" || bad "history needs-approval: $(ex history)"
+out=$(ex report)
+[ "$(head -n 5 <<<"$out")" = "Needs approval, approve or reject each before merging:
+  perf: visible change
+      Needs-approval: the toolbar loses its icons
+  perf: visible, rejected in review
+      Needs-approval: dialogs lose their animation" ] &&
+  [ "$(grep -n '^Checks adjusted' <<<"$out" | cut -d: -f1)" -gt 5 ] && ! grep -q 'drops the toast library' <<<"$out" &&
+  grep -q 'perf: visible change  \[kept, needs approval\]' <<<"$out" && grep -q 'perf: plain but adjusted  \[kept\]' <<<"$out" &&
+  ok "report lists kept Needs-approval experiments first, before Checks-adjusted, without reverted ones" || bad "report needs-approval: $out"
+code reject "$appr_rej" "the animation matters"
+out=$(ex report)
+[ $rc -eq 0 ] && grep -q 'perf: visible change$' <<<"$out" && ! grep -q 'dialogs lose their animation' <<<"$out" &&
+  grep -q 'perf: visible, rejected in review  \[kept, rejected in review\]' <<<"$out" &&
+  ok "report leaves a rejected experiment out of the Needs-approval list" || bad "report after rejecting a needs-approval one rc=$rc $out"
+appr_run=$(git branch --show-current)
+rep_before=$out
+git switch --quiet -c approval-squashed main
+git merge --squash --quiet "$appr_run" >/dev/null && git commit --quiet -m "squash the approval run"
+[ -z "$(git log --grep='^Needs-approval: ' --format=%h HEAD)" ] && [ "$(ex report)" = "$rep_before" ] &&
+  ok "after a squash merge, report still lists what needs approval" || bad "squashed needs-approval: $(ex report)"
+
+# A run started on top of an unmerged run inherits its kept Needs-approval
+# experiments, which report (newest run only) won't list, so start warns on
+# stderr and goes on. Rejected and reverted ones, and ones already on
+# origin/HEAD (squash-merged included), are not named. Without origin/HEAD the
+# check is skipped.
+stack_warn='warning: this run starts on top of kept experiments that need approval'
+git switch --quiet -c stack-noremote "$appr_run"
+fresh_start
+[ $rc -eq 0 ] && ! grep -q "$stack_warn" <<<"$out" &&
+  ok "start skips the stacked Needs-approval check without origin/HEAD" || bad "stack without origin/HEAD rc=$rc $out"
+git update-ref refs/remotes/origin/main main
+git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git switch --quiet -c stack-unmerged "$appr_run"
+fresh_start
+[ $rc -eq 0 ] && grep -q '^branch: auto-research/demo-' <<<"$out" &&
+  [ "$(sed -n "/^$stack_warn/,\$p" <<<"$out")" = "$stack_warn and are not on origin/main. They will not appear in this run's report; approve or reject each before merging:
+  perf: visible change
+      Needs-approval: the toolbar loses its icons" ] &&
+  ok "start warns, last, about only the stacked kept Needs-approval experiment: not a rejected, reverted or unflagged one" || bad "stack warn rc=$rc $out"
+rep=$(ex report) && grep -q '\[baseline\]' <<<"$rep" && ! grep -q 'the toolbar loses its icons' <<<"$rep" ||
+  bad "stacked run's report should not list run 1's experiment: $rep"
+git update-ref refs/remotes/origin/main approval-squashed
+git switch --quiet -c stack-merged "$appr_run"
+fresh_start
+[ $rc -eq 0 ] && ! grep -q "$stack_warn" <<<"$out" &&
+  ok "start does not warn about a Needs-approval experiment already squash-merged into origin/HEAD" || bad "stack merged rc=$rc $out"
+git update-ref refs/remotes/origin/main main
+git switch --quiet -c stack-rejected main
+fresh_start
+experiment "perf: flagged then rejected" score=8
+git commit --quiet --amend --no-edit --trailer "Needs-approval: the header turns grey"
+code run
+[ $rc -eq 0 ] && grep -Fqx 'needs approval: the header turns grey' <<<"$out" || bad "stack rejected setup rc=$rc $out"
+code reject "$(git rev-parse --short HEAD)" "grey is wrong"
+[ $rc -eq 0 ] || bad "stack rejected reject rc=$rc $out"
+fresh_start
+[ $rc -eq 0 ] && ! grep -q "$stack_warn" <<<"$out" &&
+  ok "start does not warn about a stacked Needs-approval experiment rejected in review" || bad "stack rejected rc=$rc $out"
+# Seeded lines without an id match origin/HEAD's by the whole line.
+seeded_line() { printf '%s\t' auto-research/demo-20240101-000000 - kept "$1" 'score=9;calls=5' '' '' '' x ''; printf '%s\n' "$2"; }
+git switch --quiet -c stack-seeded-default main
+mkdir -p "$(dirname "$hist")"
+{ printf '%s\n' $'# run\tcommit\tverdict\tsubject\tmetrics\tchecks-adjusted\tmeasured\tsamples\tconf\tid\tneeds-approval'
+  seeded_line "perf: seeded and merged" "a merged colour"; } >"$hist"
+git add -f "$hist" && git commit --quiet -m "seed merged"
+git update-ref refs/remotes/origin/main HEAD
+git switch --quiet -c stack-seeded
+seeded_line "perf: seeded, not merged" "a pending colour" >>"$hist"
+git add -f "$hist" && git commit --quiet -m "seed pending"
+fresh_start
+[ $rc -eq 0 ] && [ "$(sed -n "/^$stack_warn/,\$p" <<<"$out" | tail -n +2)" = "  perf: seeded, not merged
+      Needs-approval: a pending colour" ] &&
+  ok "start matches seeded lines without an id against origin/HEAD by the whole line" || bad "stack seeded rc=$rc $out"
+git symbolic-ref --delete refs/remotes/origin/HEAD
+git update-ref -d refs/remotes/origin/main
+
+# A history.tsv seeded by hand before the 11th column existed (10 columns, a
+# baseline line without samples, a kept line without an id): start appends to
+# it without a second header, history and report read both kinds of line, and
+# report shows only the newer run.
+git switch --quiet -c seeded main
+mkdir -p "$(dirname "$hist")"
+printf '%s\n' $'# run\tcommit\tverdict\tsubject\tmetrics\tchecks-adjusted\tmeasured\tsamples\tconf\tid' \
+  $'auto-research/demo-20250101-000000\t-\tbaseline\told baseline\tscore=12;calls=5\t\t\t\tx\t' \
+  $'auto-research/demo-20250101-000000\t-\tkept\tperf: old kept\tscore=11;calls=5\t\t\t\tx\t' \
+  $'auto-research/demo-20250101-000000\tabc1234\treverted (broke tests)\tperf: old reverted\t\t\t\t\tx\t' >"$hist"
+git add -f "$hist" && git commit --quiet -m "seed history"
+out=$(ex report)
+grep -q 'old baseline  \[baseline\]' <<<"$out" && grep -q 'perf: old kept  \[kept\]' <<<"$out" && ! grep -q 'Needs approval' <<<"$out" &&
+  ok "report reads a seeded 10-column history.tsv" || bad "seeded report: $out"
+fresh_start
+experiment "perf: new and visible" score=8
+git commit --quiet --amend --no-edit --trailer "Needs-approval: a new colour"
+code run
+[ $rc -eq 0 ] || bad "seeded setup rc=$rc $out"
+[ "$(grep -c '^#' "$hist")" = 1 ] &&
+  [ "$(ex history | awk -F'\t' '{ print $1 "|" $3 "|" $7 }' | tr '\n' ,)" = "-|old baseline|,-|perf: old kept|,abc1234|perf: old reverted|,-|auto-research(demo): baseline|,-|perf: new and visible|a new colour," ] &&
+  ok "start and run append to a seeded history.tsv, and history reads old and new lines" || bad "seeded history: $(cat "$hist")"
+out=$(ex report)
+! grep -q 'old baseline' <<<"$out" && grep -q 'perf: new and visible  \[kept, needs approval\]' <<<"$out" &&
+  grep -q '^      Needs-approval: a new colour$' <<<"$out" &&
+  ok "report shows the newer run after a seeded one" || bad "seeded report after a run: $out"
+# A seeded kept line with a Needs-approval value but no samples is marked in
+# its row, as it is in the list above the table.
+git switch --quiet -c seeded-approval main
+mkdir -p "$(dirname "$hist")"
+printf '%s\n' $'# run\tcommit\tverdict\tsubject\tmetrics\tchecks-adjusted\tmeasured\tsamples\tconf\tid\tneeds-approval' \
+  $'auto-research/demo-20250101-000000\t-\tbaseline\tseeded baseline\tscore=12;calls=5\t\t\t\tx\t\t' \
+  $'auto-research/demo-20250101-000000\t-\tkept\tperf: seeded visible\tscore=11;calls=5\t\t\t\tx\t\ta seeded colour' >"$hist"
+git add -f "$hist" && git commit --quiet -m "seed approval"
+out=$(ex report)
+grep -q 'perf: seeded visible  \[kept, needs approval\]' <<<"$out" && grep -q '^      Needs-approval: a seeded colour$' <<<"$out" &&
+  ok "report marks a seeded Needs-approval row without samples" || bad "seeded approval report: $out"
+
 # A rejection pairs with its kept row by id, so a retry kept after it with the
 # same subject and samples has an id of its own and its Checks-adjusted note
 # still shows.
@@ -572,10 +727,14 @@ for p in new/gone modf; do
   { grep -vFx -- "$p" .git/info/exclude || true; } >.git/info/exclude.new && mv .git/info/exclude.new .git/info/exclude
 done
 
-# Before any run there is no history.tsv: history prints nothing, report refuses.
+# Before any run there is no history.tsv: history prints no records and says
+# why on stderr, since an empty list would read as "nothing tried before";
+# report refuses.
 git switch --quiet main
-code history
-[ $rc -eq 0 ] && [ -z "$out" ] && ok "history with no history.tsv prints nothing" || bad "history, no file rc=$rc $out"
+[ ! -e "$hist" ] || bad "main already has $hist"
+set +e; hout=$(ex history 2>/dev/null); herr=$(ex history 2>&1 >/dev/null); hrc=$?; set -e
+[ $hrc -eq 0 ] && [ -z "$hout" ] && grep -q 'no records: .*history.tsv does not exist yet; start creates it' <<<"$herr" &&
+  ok "history with no history.tsv prints no records and says so on stderr" || bad "history, no file rc=$hrc '$hout' '$herr'"
 code report
 [ $rc -eq 2 ] && grep -q 'no run recorded in .*history.tsv' <<<"$out" && ok "report with no history.tsv says no run is recorded" || bad "report, no file rc=$rc $out"
 
@@ -588,7 +747,7 @@ fresh_start
 experiment $'perf: odd\037sub\rject' calls=4
 code run
 [ $rc -eq 1 ] && git ls-files --error-unmatch "$hist" >/dev/null 2>&1 &&
-  [ "$(awk -F'\t' 'END { print NF "|" $4 }' "$hist")" = "10|perf: odd sub ject" ] &&
+  [ "$(awk -F'\t' 'END { print NF "|" $4 }' "$hist")" = "11|perf: odd sub ject" ] &&
   ok "history.tsv is committed under an ignore rule and a subject cannot split its fields" || bad "ignored/odd subject rc=$rc $out / $(cat -v "$hist")"
 git switch --quiet "$run_branch"
 
@@ -1070,7 +1229,7 @@ measured
 experiment "perf: multi-line reason" variant=dec score=1.2
 code revert $'two\nlines\tand a tab'
 [ $rc -eq 1 ] && [ "$(verdict)" = "reverted (two lines and a tab)" ] &&
-  [ "$(ex history | awk -F'\t' '$2 ~ /two lines/ { print NF ":" $2 }')" = "6:reverted (two lines and a tab)" ] &&
+  [ "$(ex history | awk -F'\t' '$2 ~ /two lines/ { print NF ":" $2 }')" = "7:reverted (two lines and a tab)" ] &&
   ok "a revert reason with a newline or tab is recorded on one line" || bad "multi-line revert: rc=$rc $(verdict) $out"
 
 # The two-pair shortcut needs the reference to match the record. Here the
@@ -1294,10 +1453,12 @@ SETUP_CMD='$1'
 CHECK_CMD='[ -z "\${CHECK_LOG:-}" ] || echo check >>"\$CHECK_LOG"; for m in \$(cat imports); do test -f "node_mods/\$m"; done'
 EOF
 }
-# Logs "setup", fails on the SETUP_FAIL_AT-th setup when set, edits the tracked
-# file .gitignore on the SETUP_TOUCH_AT-th, then installs deps.
+# Logs "setup", edits the tracked file .gitignore on the SETUP_TOUCH_AT-th setup
+# when set, stages everything with SETUP_STAGE, takes the index lock with
+# SETUP_LOCK, makes the tracked file deps stat-dirty with SETUP_RESTAT, fails
+# on the SETUP_FAIL_AT-th, then installs deps.
 # shellcheck disable=SC2016 # expanded by the runner's bash -c, not here
-install_cmd='[ -z "${CHECK_LOG:-}" ] || echo setup >>"$CHECK_LOG"; sleep "${SETUP_SLEEP:-0}"; [ -z "${SETUP_FAIL_AT:-}" ] || [ "$(grep -cx setup "$CHECK_LOG")" != "$SETUP_FAIL_AT" ] || exit 1; [ -z "${SETUP_TOUCH_AT:-}" ] || [ "$(grep -cx setup "$CHECK_LOG")" != "$SETUP_TOUCH_AT" ] || echo touched >>.gitignore; rm -rf node_mods; mkdir node_mods; for m in $(cat deps); do touch "node_mods/$m"; done'
+install_cmd='[ -z "${CHECK_LOG:-}" ] || echo setup >>"$CHECK_LOG"; sleep "${SETUP_SLEEP:-0}"; [ -z "${SETUP_TOUCH_AT:-}" ] || [ "$(grep -cx setup "$CHECK_LOG")" != "$SETUP_TOUCH_AT" ] || echo touched >>.gitignore; [ -z "${SETUP_STAGE:-}" ] || git add -A; [ -z "${SETUP_RESTAT:-}" ] || touch -t 200001010000 deps; [ -z "${SETUP_LOCK:-}" ] || touch .git/index.lock; [ -z "${SETUP_FAIL_AT:-}" ] || [ "$(grep -cx setup "$CHECK_LOG")" != "$SETUP_FAIL_AT" ] || exit 1; rm -rf node_mods; mkdir node_mods; for m in $(cat deps); do touch "node_mods/$m"; done'
 log_line() { sed -n "$1p" "$check_log"; }
 setup_count() { grep -cx setup "$check_log" || true; }
 
@@ -1335,7 +1496,7 @@ SETUP_SLEEP=1 CHECK_LOG=$check_log fresh_start
   grep -q '\(^\|;\)deps=3\(;\|$\)' <<<"$(tr_ Metric)" &&
   ok "start runs SETUP_CMD before CHECK_CMD on a fresh checkout" || bad "setup start rc=$rc $(cat "$check_log") $(tr_ Metric) $out"
 grep -Eq 'took about 0\.[0-9] s and the check 0\.[0-9] s; setup took 1\.[0-9] s' <<<"$out" &&
-  grep -Eq 'Expected cost per experiment: about [0-9]+ s \(1 check, 5 setups, 4 measurements\)' <<<"$out" &&
+  grep -Eq 'Expected cost per experiment: about ([5-9]|[1-9][0-9]+) s \(1 check, 5 setups, 4 measurements\)' <<<"$out" &&
   ok "start leaves SETUP_CMD's time out of the measurement and check times, and counts it in the cost" || bad "setup time counted: $out"
 
 # Each side is measured with its own install: 3 deps against 2, kept after two
@@ -1360,6 +1521,19 @@ for at in 1 2 3; do
     ok "a SETUP_CMD failing on $where records nothing and leaves the experiment checked out" ||
     bad "setup fail at $at rc=$rc $(cat variant) $(git status --porcelain) $(cat "$check_log") $out"
 done
+# A SETUP_CMD that edits a tracked file and then fails puts the tracked files
+# back wherever it fails: before the first swap and back on the experiment
+# itself, on the reference through the EXIT trap that restores the experiment.
+for at in 1 2 3; do
+  case $at in 1) where="the experiment" ;; 2) where="pair 1/8, reference" ;; 3) where="pair 1/8, back to the experiment" ;; esac
+  : >"$check_log"
+  SETUP_TOUCH_AT=$at SETUP_FAIL_AT=$at CHECK_LOG=$check_log code run
+  [ $rc -eq 6 ] && grep -Fq "SETUP_CMD failed on $where; nothing recorded" <<<"$out" && [ -z "$(tr_ Verdict)" ] &&
+    [ "$(cat variant)" = nob ] && [ -z "$(git status --porcelain)" ] && ! grep -qx touched .gitignore && [ ! -e .git/auto-research-swap ] &&
+    { [ $at = 2 ] || grep -Fq "restored the tracked files it changed: .gitignore" <<<"$out"; } &&
+    ok "a SETUP_CMD that edits a tracked file and fails on $where leaves the tracked files as they were" ||
+    bad "setup touch+fail at $at rc=$rc $(git status --porcelain) $out"
+done
 # A SETUP_CMD that edits a tracked file on the reference is refused, and the
 # experiment is restored.
 : >"$check_log"
@@ -1367,8 +1541,72 @@ SETUP_TOUCH_AT=2 CHECK_LOG=$check_log code run
 [ $rc -eq 2 ] && grep -q 'SETUP_CMD or measure.sh changed tracked files while measuring the reference' <<<"$out" &&
   [ -z "$(tr_ Verdict)" ] && [ "$(cat variant)" = nob ] && [ -z "$(git status --porcelain)" ] && [ ! -e .git/auto-research-swap ] &&
   ok "a SETUP_CMD that edits a tracked file on the reference records nothing" || bad "setup touch rc=$rc $(git status --porcelain) $out"
+# Putting the tracked files back touches only the ones setup changed: a local
+# edit to an assume-unchanged file, which the clean-tree check cannot see,
+# survives.
+git update-index --assume-unchanged deps
+echo "a mine" >deps
+: >"$check_log"
+SETUP_TOUCH_AT=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
+[ $rc -eq 6 ] && [ "$(cat deps)" = "a mine" ] && ! grep -qx touched .gitignore &&
+  ok "a SETUP_CMD failure leaves a local edit to an assume-unchanged file alone" ||
+  bad "setup fail with assume-unchanged rc=$rc deps=$(cat deps) $out"
+git update-index --no-assume-unchanged deps && git checkout -- deps .gitignore
+# The restore runs no hooks: a failing post-checkout hook does not turn a
+# restored file into a failed restore, and the reset does not run
+# post-index-change, even with a tracked file's stat made stale (SETUP_RESTAT),
+# which makes git diff write the index. git ignores that hook's status, so it
+# logs instead, and only once setup has started: other commands in run write
+# the index too.
+hooks=$(mktemp -d "${TMPDIR:-/tmp}/auto-research-hooks.XXXXXX")
+printf '#!/bin/sh\nexit 1\n' >"$hooks/post-checkout" && chmod +x "$hooks/post-checkout"
+# shellcheck disable=SC2016 # $CHECK_LOG is expanded when the hook runs
+printf '#!/bin/sh\n! grep -qx setup "$CHECK_LOG" || echo ran >>"%s/index-hook.log"\n' "$hooks" >"$hooks/post-index-change" && chmod +x "$hooks/post-index-change"
+git config core.hooksPath "$hooks"
+: >"$check_log"
+SETUP_RESTAT=1 SETUP_TOUCH_AT=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
+git config --unset core.hooksPath
+[ $rc -eq 6 ] && grep -Fq 'restored the tracked files it changed: .gitignore' <<<"$out" && ! grep -qx touched .gitignore &&
+  ok "a failing post-checkout hook does not stop SETUP_CMD's changes being put back" || bad "setup restore with hook rc=$rc $out"
+[ ! -s "$hooks/index-hook.log" ] && ok "the restore's reset runs no post-index-change hook" || bad "post-index-change ran: $(cat "$hooks/index-hook.log")"
+rm -rf "$hooks"
+# A plain SETUP_CMD failure that changed nothing does not touch the index, so
+# a held index lock does not turn it into a failed restore.
+touch .git/index.lock
+: >"$check_log"
+SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
+rm -f .git/index.lock
+[ $rc -eq 6 ] && grep -Fq 'SETUP_CMD failed on the experiment; nothing recorded' <<<"$out" &&
+  ok "a SETUP_CMD failure that changed nothing ignores a held index lock" || bad "setup fail with lock rc=$rc $out"
+# When the tracked files cannot be put back, the failure says so and how to
+# recover.
+: >"$check_log"
+SETUP_TOUCH_AT=1 SETUP_LOCK=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
+[ $rc -eq 6 ] && grep -Fq 'after changing tracked files, and they could not be restored; nothing recorded. Run: git reset --hard HEAD' <<<"$out" &&
+  ok "a SETUP_CMD failure whose changes cannot be put back says how to recover" || bad "setup restore fail rc=$rc $out"
+rm -f .git/index.lock && git checkout -- .gitignore
+# The same when the index resets but the checkout fails: a required smudge
+# filter that fails.
+git config filter.boom.clean cat && git config filter.boom.smudge false && git config filter.boom.required true
+echo '.gitignore filter=boom' >>.git/info/attributes
+: >"$check_log"
+SETUP_TOUCH_AT=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
+git config --remove-section filter.boom && sed -i.bak '/filter=boom/d' .git/info/attributes && rm .git/info/attributes.bak && git checkout -- .gitignore
+[ $rc -eq 6 ] && grep -Fq 'after changing tracked files, and they could not be restored' <<<"$out" && ! grep -q 'restored the tracked files' <<<"$out" &&
+  ok "a SETUP_CMD failure whose checkout back fails says so, not that it restored" || bad "setup checkout fail rc=$rc $out"
+: >"$check_log"
 measured
 [ $rc -eq 0 ] && [ "$(tr_ Samples | cut -d';' -f1)" = "deps=2/1,2/1" ] && ok "the run after a SETUP_CMD failure measures normally" || bad "after setup fail rc=$rc $(tr_ Samples) $out"
+
+# SETUP_CMD is part of the conf, so changing it mid-run is refused like any
+# other conf edit.
+experiment "perf: change the setup mid-run" variant=newsetup
+sed -i.bak "s/^SETUP_CMD=.*/SETUP_CMD='true'/" "$d/auto-research.conf" && rm "$d/auto-research.conf.bak"
+git add -A && git commit --quiet --amend --no-edit
+code run
+[ $rc -eq 3 ] && grep -q 'protected files changed' <<<"$out" && grep -q 'auto-research.conf' <<<"$out" &&
+  ok "an experiment that changes SETUP_CMD is refused" || bad "SETUP_CMD tamper rc=$rc $out"
+git reset --quiet --hard HEAD~1
 
 # A failing SETUP_CMD in start exits 6 before the check, makes no branch and
 # commits nothing.
@@ -1379,6 +1617,21 @@ SETUP_FAIL_AT=1 CHECK_LOG=$check_log fresh_start
 [ $rc -eq 6 ] && grep -Fq 'SETUP_CMD failed on the current code; nothing recorded' <<<"$out" && ! grep -qx check "$check_log" &&
   [ "$(git branch --show-current)" = main ] && [ "$(git rev-parse HEAD)" = "$head" ] &&
   ok "a SETUP_CMD failing in start records nothing" || bad "setup fail in start rc=$rc $(git branch --show-current) $out"
+# One that edits a tracked file before failing in start leaves it as it was.
+: >"$check_log"
+SETUP_TOUCH_AT=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log fresh_start
+[ $rc -eq 6 ] && grep -Fq 'SETUP_CMD failed on the current code; nothing recorded; restored the tracked files it changed: .gitignore' <<<"$out" &&
+  [ "$(git branch --show-current)" = main ] && [ "$(git rev-parse HEAD)" = "$head" ] && [ -z "$(git status --porcelain)" ] && ! grep -qx touched .gitignore &&
+  ok "a SETUP_CMD that edits a tracked file and fails in start leaves it as it was" || bad "setup touch+fail in start rc=$rc $(git status --porcelain) $out"
+# One that stages a local untracked file (start allows them) and fails leaves
+# the file on disk and untracked.
+echo mine >mine.txt
+: >"$check_log"
+SETUP_STAGE=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log fresh_start
+[ $rc -eq 6 ] && [ "$(cat mine.txt 2>/dev/null)" = mine ] && [ "$(git status --porcelain)" = "?? mine.txt" ] &&
+  ok "a SETUP_CMD that stages a local untracked file and fails in start leaves the file in place" ||
+  bad "setup stage+fail in start rc=$rc $(git status --porcelain) $out"
+rm -f mine.txt
 
 echo "repo left at $repo"
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
