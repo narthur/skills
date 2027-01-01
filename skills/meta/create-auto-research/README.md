@@ -57,13 +57,13 @@ The run's branch is pushed and merged like any other branch. A person reviewing 
 
 `run` measures the code before the experiment (the reference) and the experiment in pairs. For the reference, it checks out the previous commit's files in place, then puts the experiment back, even on an error or interrupt. The setup command runs again after every swap, so each side is measured with its own dependencies.
 
-**Pairs, in alternating order.** The reference goes first in odd pairs and the experiment first in even pairs. A machine that slows down or speeds up during a run then pushes half the pairs each way, and the drift cancels. Noise is measured on every experiment, so there is no noise threshold to configure or recalibrate.
+**Pairs, in alternating order.** The reference goes first in odd pairs and the experiment first in even pairs. A machine that slows down or speeds up during a run then favours each side in about half the pairs, not one side in all of them. This reduces the bias from drift but does not remove it: drift larger than the real gain can still turn pairs against the experiment and get it reverted. Noise is measured on every experiment, so there is no noise threshold to configure or recalibrate.
 
 **A sign test decides.** Each pair's gain is reduced by `MIN_GAIN`, and the runner counts how many pairs favour the experiment. It keeps the experiment when that count is significant in a one-sided sign test at 5%. A sign test ignores how big each gain is, so a single timing spike, such as a garbage-collection pause, counts as one pair going the wrong way, however large it is.
 
 - When the main metric, or a guard with a nonzero limit, varies, keeping an experiment takes 5 to 8 pairs. Measuring stops as soon as the verdict is settled, so a revert can come sooner.
 - With 5 pairs, all 5 must favour the experiment. With 8, one pair may go the wrong way.
-- A metric that repeated exactly in the baseline, such as a byte count, is judged on 2 pairs, as long as the values still repeat. When the main metric and every guard with a nonzero limit repeated, an experiment usually takes 2 pairs.
+- A metric that repeated exactly in the baseline, such as a byte count, is judged on 2 pairs, as long as both reference samples still equal the recorded baseline value and both experiment samples equal each other. Otherwise the sign test decides, which takes more pairs. When the main metric and every guard with a nonzero limit repeated, an experiment usually takes 2 pairs.
 
 **Guards.** Each guard is a metric with a direction and a limit: `fetch_calls:lower:0` means fewer fetch calls is better, and no increase is tolerated. A guard with a nonzero limit reverts the experiment when it is significantly worse than that limit, by the same test. A guard with limit 0 reverts on the first pair in which it got worse, which can end the experiment after one pair.
 
@@ -100,7 +100,7 @@ The file exists because a squash merge drops the per-experiment commits and thei
 
 - **Measuring is set up separately from optimizing.** The runner refuses to record an experiment if the measurement files changed since the baseline, so a measurement change happens between runs and starts a new baseline.
 - **Measured in pairs, judged by a sign test.** See [ADR 0001](../../../docs/adr/0001-auto-research-keep-rule.md).
-- **A setup command runs on every swap**, so an experiment that removes a dependency gets credit for the smaller install too. See [ADR 0002](../../../docs/adr/0002-auto-research-setup-cmd.md).
+- **A setup command runs on every swap**, so each side is measured with its own dependencies, and an experiment that removes a dependency is measured without it. The setup's own time is not measured. See [ADR 0002](../../../docs/adr/0002-auto-research-setup-cmd.md).
 - **A tracked history file**, so the record survives a squash merge. See [ADR 0003](../../../docs/adr/0003-auto-research-history-file.md).
 - **The run procedure is a copied file**, and Needs-approval is a template feature. See [ADR 0004](../../../docs/adr/0004-auto-research-loop-doc-and-needs-approval.md).
 
