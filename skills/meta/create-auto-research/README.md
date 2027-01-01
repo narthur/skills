@@ -61,7 +61,7 @@ The run's branch is pushed and merged like any other branch. A person reviewing 
 
 **A sign test decides.** Each pair's gain is reduced by `MIN_GAIN`, and the runner counts how many pairs favour the experiment. It keeps the experiment when that count is significant in a one-sided sign test at 5%. A sign test ignores how big each gain is, so a single timing spike, such as a garbage-collection pause, counts as one pair going the wrong way, however large it is.
 
-- When the main metric, or a guard with a nonzero limit, varies, an experiment takes 5 to 8 pairs, and measuring stops as soon as the verdict is settled.
+- When the main metric, or a guard with a nonzero limit, varies, keeping an experiment takes 5 to 8 pairs. Measuring stops as soon as the verdict is settled, so a revert can come sooner.
 - With 5 pairs, all 5 must favour the experiment. With 8, one pair may go the wrong way.
 - A metric that repeated exactly in the baseline, such as a byte count, is judged on 2 pairs, as long as the values still repeat. When the main metric and every guard with a nonzero limit repeated, an experiment usually takes 2 pairs.
 
