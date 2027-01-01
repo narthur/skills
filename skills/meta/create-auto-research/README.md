@@ -63,7 +63,7 @@ The run's branch is pushed and merged like any other branch. A person reviewing 
 
 - When the main metric, or a guard with a nonzero limit, varies, keeping an experiment takes 5 to 8 pairs. Measuring stops as soon as the verdict is settled, so a revert can come sooner.
 - With 5 pairs, all 5 must favour the experiment. With 8, one pair may go the wrong way.
-- A metric that repeated exactly in the baseline, such as a byte count, is judged on 2 pairs, as long as both reference samples still equal the recorded baseline value and both experiment samples equal each other. Otherwise the sign test decides, which takes more pairs. When the main metric and every guard with a nonzero limit repeated, an experiment usually takes 2 pairs.
+- A main metric, or a guard with a nonzero limit, that repeated exactly in the baseline, such as a byte count, is judged on 2 pairs, as long as both reference samples equal the value last recorded for that code (the newest kept experiment's, or the baseline's) and both experiment samples equal each other. Otherwise the sign test decides, which takes more pairs. When the main metric and every guard with a nonzero limit repeated, an experiment usually takes 2 pairs.
 
 **Guards.** Each guard is a metric with a direction and a limit: `fetch_calls:lower:0` means fewer fetch calls is better, and no increase is tolerated. A guard with a nonzero limit reverts the experiment when it is significantly worse than that limit, by the same test. A guard with limit 0 reverts on the first pair in which it got worse, which can end the experiment after one pair.
 
