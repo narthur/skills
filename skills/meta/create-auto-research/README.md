@@ -48,7 +48,7 @@ Start a run by invoking the generated skill, optionally with a number of experim
 1. **Baseline.** `experiment.sh start` runs the setup command and the checks, measures the current code five times, and records the baseline in a commit on a new branch, `auto-research/<name>-<timestamp>`.
 2. **History.** `experiment.sh history` lists everything tried in earlier runs. The agent skips ideas that were reverted or rejected, unless the code they touched has changed since. One exception: an idea reverted only because a guard with limit 0 got worse may never have been judged on the main metric, so the agent may retry it without the part that broke the guard.
 3. **Profile.** The agent runs the profiling command and chooses experiments from where the cost actually is.
-4. **Experiments.** For each one, the agent makes one change, commits it as `perf: <what changed>`, and runs `experiment.sh run`. The runner first confirms that the measurement files are unchanged since the baseline, then runs the setup and check commands. An experiment that fails the checks is not measured: the agent either fixes a test that was tied to the old implementation or gives the experiment up. Otherwise the runner measures it and keeps or reverts it. The agent carries on until the requested number of experiments has a verdict, whatever the verdicts are. After three failures in a row, the runner prints a hint to profile again.
+4. **Experiments.** For each one, the agent makes one change, commits it as `perf: <what changed>`, and runs `experiment.sh run`. The runner first confirms that the measurement files are unchanged since the baseline, then runs the setup and check commands. An experiment that fails the checks is not measured: the agent either fixes a test that was tied to the old implementation or gives the experiment up. An experiment that passes the checks is measured, and the runner keeps or reverts it. The agent carries on until the requested number of experiments has a verdict, whatever the verdicts are. After three failures in a row, the runner prints a hint to profile again.
 5. **Report.** `experiment.sh report` summarizes the run for a person to review before the run's branch merges.
 
 The run's branch is pushed and merged like any other branch. A person reviewing it can give up a kept experiment with `experiment.sh reject <commit> "<reason>"`, which reverts it and records the rejection, so later runs don't try the idea again.
@@ -61,9 +61,9 @@ The run's branch is pushed and merged like any other branch. A person reviewing 
 
 **A sign test decides.** Each pair's gain is reduced by `MIN_GAIN`, and the runner counts how many pairs favour the experiment. It keeps the experiment when that count is significant in a one-sided sign test at 5%. A sign test ignores how big each gain is, so a single timing spike, such as a garbage-collection pause, counts as one pair going the wrong way, however large it is.
 
-- A metric that varies is judged on 5 to 8 pairs, and measuring stops as soon as the verdict is settled.
+- When the main metric, or a guard with a nonzero limit, varies, an experiment takes 5 to 8 pairs, and measuring stops as soon as the verdict is settled.
 - With 5 pairs, all 5 must favour the experiment. With 8, one pair may go the wrong way.
-- A metric that repeated exactly in the baseline, such as a byte count, is judged on 2 pairs, as long as the values still repeat. When every judged metric repeated, an experiment usually takes 2 pairs.
+- A metric that repeated exactly in the baseline, such as a byte count, is judged on 2 pairs, as long as the values still repeat. When the main metric and every guard with a nonzero limit repeated, an experiment usually takes 2 pairs.
 
 **Guards.** Each guard is a metric with a direction and a limit: `fetch_calls:lower:0` means fewer fetch calls is better, and no increase is tolerated. A guard with a nonzero limit reverts the experiment when it is significantly worse than that limit, by the same test. A guard with limit 0 reverts on the first pair in which it got worse, which can end the experiment after one pair.
 
@@ -79,7 +79,7 @@ VERDICT: kept
 **Trailers the agent adds.** Two trailers mark experiments a person should look at before merging. The runner can't detect either case, so both depend on the agent labelling honestly.
 
 - **`Checks-adjusted`:** the experiment changed a test. The legitimate case is a test tied to the old implementation, such as one that mocked the replaced function, fixed with behaviour unchanged. Changing what a test asserts about behaviour is never an adjustment, so such an experiment is reverted instead. The agent adds the trailer whenever an experiment commit touches a test.
-- **`Needs-approval`:** the experiment makes a change listed in the project's **Needs approval** section, such as one users can see. The agent may try it, and `report` lists the kept ones first so a person can approve or reject each. `report` covers only the newest run. When a run starts on top of kept Needs-approval experiments that are not on the default branch yet, `start` warns about them instead, and each still needs approval or `reject`.
+- **`Needs-approval`:** the experiment makes a change listed in the project's **Needs approval** section, such as one users can see. The agent may try it, and `report` lists the kept ones first so a person can approve or reject each. `report` covers only the newest run. When a run starts on top of kept Needs-approval experiments that are not on the default branch yet, `start` warns about them instead (only when the repository has an `origin/HEAD` to compare with), and each still needs approval or `reject`.
 
 The design and its reasons are in [ADR 0001](../../../docs/adr/0001-auto-research-keep-rule.md).
 
