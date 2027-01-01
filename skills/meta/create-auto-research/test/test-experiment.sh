@@ -548,6 +548,17 @@ out=$(ex report)
 ! grep -q 'old baseline' <<<"$out" && grep -q 'perf: new and visible  \[kept, needs approval\]' <<<"$out" &&
   grep -q '^      Needs-approval: a new colour$' <<<"$out" &&
   ok "report shows the newer run after a seeded one" || bad "seeded report after a run: $out"
+# A seeded kept line with a Needs-approval value but no samples is marked in
+# its row, as it is in the list above the table.
+git switch --quiet -c seeded-approval main
+mkdir -p "$(dirname "$hist")"
+printf '%s\n' $'# run\tcommit\tverdict\tsubject\tmetrics\tchecks-adjusted\tmeasured\tsamples\tconf\tid\tneeds-approval' \
+  $'auto-research/demo-20250101-000000\t-\tbaseline\tseeded baseline\tscore=12;calls=5\t\t\t\tx\t\t' \
+  $'auto-research/demo-20250101-000000\t-\tkept\tperf: seeded visible\tscore=11;calls=5\t\t\t\tx\t\ta seeded colour' >"$hist"
+git add -f "$hist" && git commit --quiet -m "seed approval"
+out=$(ex report)
+grep -q 'perf: seeded visible  \[kept, needs approval\]' <<<"$out" && grep -q '^      Needs-approval: a seeded colour$' <<<"$out" &&
+  ok "report marks a seeded Needs-approval row without samples" || bad "seeded approval report: $out"
 
 # A rejection pairs with its kept row by id, so a retry kept after it with the
 # same subject and samples has an id of its own and its Checks-adjusted note
@@ -1541,15 +1552,20 @@ SETUP_TOUCH_AT=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
   bad "setup fail with assume-unchanged rc=$rc deps=$(cat deps) $out"
 git update-index --no-assume-unchanged deps && git checkout -- deps .gitignore
 # The restore runs no hooks: a failing post-checkout hook does not turn a
-# restored file into a failed restore.
+# restored file into a failed restore, and the reset does not run
+# post-index-change. git ignores that hook's status, so it logs instead, and
+# only once setup has started: other commands in run write the index too.
 hooks=$(mktemp -d "${TMPDIR:-/tmp}/auto-research-hooks.XXXXXX")
 printf '#!/bin/sh\nexit 1\n' >"$hooks/post-checkout" && chmod +x "$hooks/post-checkout"
+# shellcheck disable=SC2016 # $CHECK_LOG is expanded when the hook runs
+printf '#!/bin/sh\n! grep -qx setup "$CHECK_LOG" || echo ran >>"%s/index-hook.log"\n' "$hooks" >"$hooks/post-index-change" && chmod +x "$hooks/post-index-change"
 git config core.hooksPath "$hooks"
 : >"$check_log"
 SETUP_TOUCH_AT=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
 git config --unset core.hooksPath
 [ $rc -eq 6 ] && grep -Fq 'restored the tracked files it changed: .gitignore' <<<"$out" && ! grep -qx touched .gitignore &&
   ok "a failing post-checkout hook does not stop SETUP_CMD's changes being put back" || bad "setup restore with hook rc=$rc $out"
+[ ! -s "$hooks/index-hook.log" ] && ok "the restore's reset runs no post-index-change hook" || bad "post-index-change ran: $(cat "$hooks/index-hook.log")"
 rm -rf "$hooks"
 # A plain SETUP_CMD failure that changed nothing does not touch the index, so
 # a held index lock does not turn it into a failed restore.

@@ -414,11 +414,12 @@ run_setup() { # $1 = where, for messages; brings untracked state in line with th
   # change to them is setup's: put them back. Unstage first, so a file setup
   # staged that was untracked stays on disk, then check out only the changed
   # paths, so files git does not check (assume-unchanged) keep local edits.
-  # Hooks are off: a post-checkout hook must not fail or change the restore.
+  # Hooks are off for both: a post-index-change or post-checkout hook must not
+  # fail or change the restore.
   # With the reference checked out (swapped), the EXIT trap restores the
   # experiment instead.
   if [ "$swapped" = 0 ] && ! { git diff --quiet HEAD -- && git diff --cached --quiet HEAD --; }; then
-    { git reset -q && changed=$(git diff --name-only HEAD -- | tr '\n' ' ') &&
+    { git -c core.hooksPath=/dev/null reset -q && changed=$(git diff --name-only HEAD -- | tr '\n' ' ') &&
       { [ -z "$changed" ] || git diff -z --name-only HEAD -- |
         git -c core.hooksPath=/dev/null --literal-pathspecs checkout -q HEAD --pathspec-from-file=- --pathspec-file-nul; }; } ||
       die "SETUP_CMD failed on $1 after changing tracked files, and they could not be restored; nothing recorded$hint. Run: git reset --hard HEAD" 6
@@ -985,9 +986,12 @@ cmd_report() {
           # rejected in review is left out.
           if (vd ~ /^kept/) {
             if (gone[r]) { nrej++; vd = vd ", rejected in review" }
-            else { total += mg; nkept++; if (row[r, 9] != "") vd = vd ", needs approval" }
+            else { total += mg; nkept++ }
           }
         }
+        # Outside the samples branch, so a seeded kept row without pairs is
+        # marked too, as the list above the table lists it.
+        if (vd ~ /^kept/ && !gone[r] && row[r, 9] != "") vd = vd ", needs approval"
         printf "%-9s %-12s %-10s %-5s %s  [%s]\n", row[r, 1], (v == "" ? "-" : v), gain, wins, row[r, 3], vd
       }
       if (nkept || nrej) printf "\n%s: total gain %s over %d kept experiment%s%s (estimate: the sum of each kept experiment'"'"'s median pair gain)\n",
