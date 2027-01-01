@@ -18,13 +18,13 @@ Optimizing a metric by hand goes in a loop: profile, guess at a change, measure,
 `create-auto-research` doesn't run experiments. It writes a project skill into the current repo, at `.claude/skills/<name>/`, and that skill runs them. The name is a verb plus the metric, such as `optimize-build-time` or `reduce-bundle-size`.
 
 | File | What it is |
-|---|---|
+| --- | --- |
 | `scripts/experiment.sh` | The runner, copied unchanged from [`template/experiment.sh`](template/experiment.sh). It holds all the logic: the protected-file check, setup and checks, measuring in pairs, the keep rule, trailers, history and the report. `experiment.sh help` describes its interface. |
 | `scripts/loop.md` | The procedure the agent follows in a run, copied unchanged from [`template/loop.md`](template/loop.md). It is the same file in every project. |
 | `scripts/measure.sh` | Written for the project. One call makes one measurement and prints `name=value` lines, such as `build_time=12.4`. [`template/measure.example.sh`](template/measure.example.sh) shows the shape. |
 | `auto-research.conf` | The settings, filled in from [`template/auto-research.conf`](template/auto-research.conf), whose comments define each one. |
 | `SKILL.md` | Filled in from [`template/SKILL.md.tmpl`](template/SKILL.md.tmpl). It holds only what is specific to the project: the metric and guards, the rules for measuring, which changes need approval, and the profiling command. |
-| `.gitattributes` | Merges `history.tsv` with git's union driver, so two runs' records don't conflict. |
+| `.gitattributes` | Merges `history.tsv` with git's union driver, so a local merge keeps both runs' records without a conflict. Whether GitHub's merge button applies the driver is not verified; if it reports a conflict, a local merge resolves it. |
 | `history.tsv` | The record of every verdict. The first run's `start` creates it. |
 
 Keeping `experiment.sh` and `loop.md` identical across projects means a fix to either reaches a project by copying the file again.
@@ -39,16 +39,16 @@ Invoke `create-auto-research` in the repo. It asks one question at a time, each 
 4. **Check command.** The command that proves the project still works, such as the test suite. Then the setup command a fresh checkout needs before the checks pass, such as an offline dependency install.
 5. **Profiling.** The command the agent profiles with at the start of every run.
 6. **Write and commit.** It writes the files and commits them to a branch, `add-<name>-skill`.
-7. **Trial `start`.** It runs `start` once and goes through the output: each metric's spread across five baseline measurements, how many pairs an experiment will take, and what an experiment will cost in seconds and measurements. Then it deletes the branch `start` made. If the output shows a problem, such as a noisy metric that was expected to repeat exactly, the conf or `measure.sh` is fixed first.
+7. **Trial `start`.** It runs `start` once and goes through the output: each metric's spread across five baseline measurements, how many pairs an experiment will take, and what an experiment will cost in seconds and measurements. Then it deletes the branch `start` made. If the output shows a problem, such as a noisy metric that was expected to repeat exactly, the fix to the conf or `measure.sh` is amended into the skill's commit and `start` is tried again.
 
 ## What a run does
 
-Start a run by invoking the generated skill, optionally with a number of experiments: `/optimize-build-time 20`. The default is 10.
+Start a run by invoking the generated skill, optionally with a number of experiments: `/optimize-build-time 20`. The default is 10. `start` needs a clean working tree with the skill committed, so run it from a branch that has the generated skill, such as one with `add-<name>-skill` merged.
 
 1. **Baseline.** `experiment.sh start` runs the setup command and the checks, measures the current code five times, and records the baseline in a commit on a new branch, `auto-research/<name>-<timestamp>`.
-2. **History.** `experiment.sh history` lists everything tried in earlier runs. The agent skips ideas that were reverted or rejected, unless the code they touched has changed since.
+2. **History.** `experiment.sh history` lists everything tried in earlier runs. The agent skips ideas that were reverted or rejected, unless the code they touched has changed since. One exception: an idea reverted only because a guard with limit 0 got worse may never have been judged on the main metric, so the agent may retry it without the part that broke the guard.
 3. **Profile.** The agent runs the profiling command and chooses experiments from where the cost actually is.
-4. **Experiments.** For each one, the agent makes one change, commits it as `perf: <what changed>`, and runs `experiment.sh run`. The runner keeps or reverts it. The agent carries on until the requested number of experiments has a verdict, whatever the verdicts are. After three failures in a row, the runner prints a hint to profile again.
+4. **Experiments.** For each one, the agent makes one change, commits it as `perf: <what changed>`, and runs `experiment.sh run`. The runner first confirms that the measurement files are unchanged since the baseline, then runs the setup and check commands. An experiment that fails the checks is not measured: the agent either fixes a test that was tied to the old implementation or gives the experiment up. Otherwise the runner measures it and keeps or reverts it. The agent carries on until the requested number of experiments has a verdict, whatever the verdicts are. After three failures in a row, the runner prints a hint to profile again.
 5. **Report.** `experiment.sh report` summarizes the run for a person to review before the run's branch merges.
 
 The run's branch is pushed and merged like any other branch. A person reviewing it can give up a kept experiment with `experiment.sh reject <commit> "<reason>"`, which reverts it and records the rejection, so later runs don't try the idea again.
@@ -61,11 +61,11 @@ The run's branch is pushed and merged like any other branch. A person reviewing 
 
 **A sign test decides.** Each pair's gain is reduced by `MIN_GAIN`, and the runner counts how many pairs favour the experiment. It keeps the experiment when that count is significant in a one-sided sign test at 5%. A sign test ignores how big each gain is, so a single timing spike, such as a garbage-collection pause, counts as one pair going the wrong way, however large it is.
 
-- An experiment takes 5 to 8 pairs, and stops as soon as the verdict is settled.
+- A metric that varies is judged on 5 to 8 pairs, and measuring stops as soon as the verdict is settled.
 - With 5 pairs, all 5 must favour the experiment. With 8, one pair may go the wrong way.
-- A metric that repeated exactly in the baseline, such as a byte count, is judged on 2 pairs, as long as the values still repeat.
+- A metric that repeated exactly in the baseline, such as a byte count, is judged on 2 pairs, as long as the values still repeat. When every judged metric repeated, an experiment usually takes 2 pairs.
 
-**Guards.** Each guard is a metric with a direction and a limit: `fetch_calls:lower:0` means fewer fetch calls is better, and no increase is tolerated. A guard reverts the experiment only when it is significantly worse than its limit, by the same test. A guard with limit 0 reverts on the first pair in which it got worse.
+**Guards.** Each guard is a metric with a direction and a limit: `fetch_calls:lower:0` means fewer fetch calls is better, and no increase is tolerated. A guard with a nonzero limit reverts the experiment when it is significantly worse than that limit, by the same test. A guard with limit 0 reverts on the first pair in which it got worse, which can end the experiment after one pair.
 
 A made-up example of the end of `run`'s output, for a kept experiment:
 
@@ -78,8 +78,8 @@ VERDICT: kept
 
 **Trailers the agent adds.** Two trailers mark experiments a person should look at before merging. The runner can't detect either case, so both depend on the agent labelling honestly.
 
-- **`Checks-adjusted`:** the experiment broke a test that was tied to the old implementation, such as one that mocked the replaced function, and the agent fixed the test. Changing what a test asserts about behaviour is never an adjustment, so such an experiment is reverted instead.
-- **`Needs-approval`:** the experiment makes a change listed in the project's **Needs approval** section, such as one users can see. The agent may try it, and `report` lists the kept ones first so a person can approve or reject each.
+- **`Checks-adjusted`:** the experiment changed a test. The legitimate case is a test tied to the old implementation, such as one that mocked the replaced function, fixed with behaviour unchanged. Changing what a test asserts about behaviour is never an adjustment, so such an experiment is reverted instead. The agent adds the trailer whenever an experiment commit touches a test.
+- **`Needs-approval`:** the experiment makes a change listed in the project's **Needs approval** section, such as one users can see. The agent may try it, and `report` lists the kept ones first so a person can approve or reject each. `report` covers only the newest run. When a run starts on top of kept Needs-approval experiments that are not on the default branch yet, `start` warns about them instead, and each still needs approval or `reject`.
 
 The design and its reasons are in [ADR 0001](../../../docs/adr/0001-auto-research-keep-rule.md).
 
@@ -88,7 +88,7 @@ The design and its reasons are in [ADR 0001](../../../docs/adr/0001-auto-researc
 - **Commit trailers.** Every experiment commit carries `Auto-Research: <name>` and a `Verdict` trailer, `kept` or `reverted (<reason>)`. A measured one also carries the medians, the pair samples and the number of pairs. A rejection in review is a commit of its own, with the verdict `rejected: <reason>`.
 - **`history.tsv`.** Every verdict is also one line in this tracked file, in the commit that carries the verdict. For a reverted experiment, the line goes into the revert commit, so the revert doesn't remove it. `history` and `report` read this file.
 
-The file exists because a squash merge drops the per-experiment commits and their trailers from the branch it merges into. The file's lines survive any merge method, so the next run still sees what was tried and what was rejected. The experiments' own commits stay in the run's pull request, and `git fetch origin pull/<n>/head` brings them back when someone needs to see what a reverted experiment changed. See [ADR 0003](../../../docs/adr/0003-auto-research-history-file.md).
+The file exists because a squash merge drops the per-experiment commits and their trailers from the branch it merges into. The file's lines survive a squash merge as well as a merge commit, so the next run still sees what was tried and what was rejected. The experiments' own commits stay in the run's pull request, and `git fetch origin pull/<n>/head` brings them back when someone needs to see what a reverted experiment changed. See [ADR 0003](../../../docs/adr/0003-auto-research-history-file.md).
 
 ## Requirements
 
@@ -107,7 +107,7 @@ The file exists because a squash merge drops the per-experiment commits and thei
 ## Layout
 
 | Path | What's there |
-|---|---|
+| --- | --- |
 | `SKILL.md` | The setup procedure the agent follows |
 | `template/` | The files copied or filled in for each project |
 | `test/test-experiment.sh` | Tests for the runner, including a fixed-sequence scenario for each kind of metric the keep rule was designed for |
