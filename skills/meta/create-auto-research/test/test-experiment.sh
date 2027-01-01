@@ -1455,9 +1455,10 @@ EOF
 }
 # Logs "setup", edits the tracked file .gitignore on the SETUP_TOUCH_AT-th setup
 # when set, stages everything with SETUP_STAGE, takes the index lock with
-# SETUP_LOCK, fails on the SETUP_FAIL_AT-th, then installs deps.
+# SETUP_LOCK, makes the tracked file deps stat-dirty with SETUP_RESTAT, fails
+# on the SETUP_FAIL_AT-th, then installs deps.
 # shellcheck disable=SC2016 # expanded by the runner's bash -c, not here
-install_cmd='[ -z "${CHECK_LOG:-}" ] || echo setup >>"$CHECK_LOG"; sleep "${SETUP_SLEEP:-0}"; [ -z "${SETUP_TOUCH_AT:-}" ] || [ "$(grep -cx setup "$CHECK_LOG")" != "$SETUP_TOUCH_AT" ] || echo touched >>.gitignore; [ -z "${SETUP_STAGE:-}" ] || git add -A; [ -z "${SETUP_LOCK:-}" ] || touch .git/index.lock; [ -z "${SETUP_FAIL_AT:-}" ] || [ "$(grep -cx setup "$CHECK_LOG")" != "$SETUP_FAIL_AT" ] || exit 1; rm -rf node_mods; mkdir node_mods; for m in $(cat deps); do touch "node_mods/$m"; done'
+install_cmd='[ -z "${CHECK_LOG:-}" ] || echo setup >>"$CHECK_LOG"; sleep "${SETUP_SLEEP:-0}"; [ -z "${SETUP_TOUCH_AT:-}" ] || [ "$(grep -cx setup "$CHECK_LOG")" != "$SETUP_TOUCH_AT" ] || echo touched >>.gitignore; [ -z "${SETUP_STAGE:-}" ] || git add -A; [ -z "${SETUP_RESTAT:-}" ] || touch -t 200001010000 deps; [ -z "${SETUP_LOCK:-}" ] || touch .git/index.lock; [ -z "${SETUP_FAIL_AT:-}" ] || [ "$(grep -cx setup "$CHECK_LOG")" != "$SETUP_FAIL_AT" ] || exit 1; rm -rf node_mods; mkdir node_mods; for m in $(cat deps); do touch "node_mods/$m"; done'
 log_line() { sed -n "$1p" "$check_log"; }
 setup_count() { grep -cx setup "$check_log" || true; }
 
@@ -1553,15 +1554,17 @@ SETUP_TOUCH_AT=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
 git update-index --no-assume-unchanged deps && git checkout -- deps .gitignore
 # The restore runs no hooks: a failing post-checkout hook does not turn a
 # restored file into a failed restore, and the reset does not run
-# post-index-change. git ignores that hook's status, so it logs instead, and
-# only once setup has started: other commands in run write the index too.
+# post-index-change, even with a tracked file's stat made stale (SETUP_RESTAT),
+# which makes git diff write the index. git ignores that hook's status, so it
+# logs instead, and only once setup has started: other commands in run write
+# the index too.
 hooks=$(mktemp -d "${TMPDIR:-/tmp}/auto-research-hooks.XXXXXX")
 printf '#!/bin/sh\nexit 1\n' >"$hooks/post-checkout" && chmod +x "$hooks/post-checkout"
 # shellcheck disable=SC2016 # $CHECK_LOG is expanded when the hook runs
 printf '#!/bin/sh\n! grep -qx setup "$CHECK_LOG" || echo ran >>"%s/index-hook.log"\n' "$hooks" >"$hooks/post-index-change" && chmod +x "$hooks/post-index-change"
 git config core.hooksPath "$hooks"
 : >"$check_log"
-SETUP_TOUCH_AT=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
+SETUP_RESTAT=1 SETUP_TOUCH_AT=1 SETUP_FAIL_AT=1 CHECK_LOG=$check_log code run
 git config --unset core.hooksPath
 [ $rc -eq 6 ] && grep -Fq 'restored the tracked files it changed: .gitignore' <<<"$out" && ! grep -qx touched .gitignore &&
   ok "a failing post-checkout hook does not stop SETUP_CMD's changes being put back" || bad "setup restore with hook rc=$rc $out"

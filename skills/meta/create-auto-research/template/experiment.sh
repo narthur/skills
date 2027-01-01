@@ -414,14 +414,16 @@ run_setup() { # $1 = where, for messages; brings untracked state in line with th
   # change to them is setup's: put them back. Unstage first, so a file setup
   # staged that was untracked stays on disk, then check out only the changed
   # paths, so files git does not check (assume-unchanged) keep local edits.
-  # Hooks are off for both: a post-index-change or post-checkout hook must not
-  # fail or change the restore.
+  # Every git call here runs with hooks off: a post-index-change or
+  # post-checkout hook must not fail or change the restore, and git diff also
+  # writes the index, running post-index-change, when a file's stat is stale.
   # With the reference checked out (swapped), the EXIT trap restores the
   # experiment instead.
-  if [ "$swapped" = 0 ] && ! { git diff --quiet HEAD -- && git diff --cached --quiet HEAD --; }; then
-    { git -c core.hooksPath=/dev/null reset -q && changed=$(git diff --name-only HEAD -- | tr '\n' ' ') &&
-      { [ -z "$changed" ] || git diff -z --name-only HEAD -- |
-        git -c core.hooksPath=/dev/null --literal-pathspecs checkout -q HEAD --pathspec-from-file=- --pathspec-file-nul; }; } ||
+  local nh="core.hooksPath=/dev/null"
+  if [ "$swapped" = 0 ] && ! { git -c "$nh" diff --quiet HEAD -- && git -c "$nh" diff --cached --quiet HEAD --; }; then
+    { git -c "$nh" reset -q && changed=$(git -c "$nh" diff --name-only HEAD -- | tr '\n' ' ') &&
+      { [ -z "$changed" ] || git -c "$nh" diff -z --name-only HEAD -- |
+        git -c "$nh" --literal-pathspecs checkout -q HEAD --pathspec-from-file=- --pathspec-file-nul; }; } ||
       die "SETUP_CMD failed on $1 after changing tracked files, and they could not be restored; nothing recorded$hint. Run: git reset --hard HEAD" 6
     [ -z "$changed" ] || restored="; restored the tracked files it changed: ${changed% }"
   fi
