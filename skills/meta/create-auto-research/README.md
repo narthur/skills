@@ -98,7 +98,7 @@ The file exists because a squash merge drops the per-experiment commits and thei
 
 ## Design choices
 
-- **Measuring is set up separately from optimizing.** The agent that runs experiments can't change how they are measured, so a measurement change happens between runs and starts a new baseline.
+- **Measuring is set up separately from optimizing.** The runner refuses to record an experiment if the measurement files changed since the baseline, so a measurement change happens between runs and starts a new baseline.
 - **Measured in pairs, judged by a sign test.** See [ADR 0001](../../../docs/adr/0001-auto-research-keep-rule.md).
 - **A setup command runs on every swap**, so an experiment that removes a dependency gets credit for the smaller install too. See [ADR 0002](../../../docs/adr/0002-auto-research-setup-cmd.md).
 - **A tracked history file**, so the record survives a squash merge. See [ADR 0003](../../../docs/adr/0003-auto-research-history-file.md).
